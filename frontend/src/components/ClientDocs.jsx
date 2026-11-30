@@ -3,7 +3,7 @@
 // every PDF can be downloaded at any time (draft, sent, accepted).
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { LuBold, LuCheck, LuDownload, LuFileText, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
+import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { ConfirmDialog } from '@/lib/hr';
 
@@ -40,6 +40,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
   const [pay, setPay] = useState(null); // { amount, date, reference }
   const [outside, setOutside] = useState(null); // { kind, note, number, title, date, items, gstRate, gst, noGst }
   const [tdsEdit, setTdsEdit] = useState(null); // { index, share }: the TDS of a payment already saved
+  const [preview, setPreview] = useState(null); // { id, title }: a PDF shown in a box (with Download)
   const [busy, setBusy] = useState(false);
   const load = useCallback(
     () =>
@@ -91,7 +92,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
                       <td className="cd-num">₹{inr(b.estimate?.subtotal)}</td>
                       <td className="cd-num">₹{inr(b.estimate?.gst)}</td>
                       <td className="cd-num"><b>₹{inr(b.estimate?.total)}</b></td>
-                      <td className="cd-billact">{b.status !== 'outside' && <><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button><button className="btn ghost sm" onClick={() => setOpen(b._id)}>View</button></>}</td>
+                      <td className="cd-billact"><button className="btn ghost sm" onClick={() => setPreview({ id: b._id, title: `Estimate ${b.number || ''}` })}><LuEye /> Preview</button><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button>{b.status !== 'outside' && <button className="btn ghost sm" onClick={() => setOpen(b._id)}>Details</button>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -168,6 +169,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
         </Modal>
       )}
       {open && <DocEditor id={open} contacts={f.contacts} onClose={() => (setOpen(null), load(), onChanged?.())} />}
+      {preview && <PdfView id={preview.id} title={preview.title} onClose={() => setPreview(null)} />}
     </>
   );
   if (historyOnly || f.account) return <AccountBilling {...{ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay }} />;
@@ -219,6 +221,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
               {f.estimateDraft ? (
                 <>
                   <button className="btn sm" onClick={() => setOpen(f.estimateDraft._id)}>Continue the draft</button>
+                  <button className="btn ghost sm" onClick={() => setPreview({ id: f.estimateDraft._id, title: `Estimate ${f.estimateDraft.number} (draft)` })}><LuEye /> Preview</button>
                   <button className="btn ghost sm" onClick={() => downloadPdf(f.estimateDraft._id)}><LuDownload /> PDF</button>
                 </>
               ) : (
@@ -256,7 +259,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
           {old.map((d) => (
             <div key={d._id} className="row cd-oldrow">
               <span className="small">{d.kind === 'estimate' ? d.number : `Agreement v${d.version}`} · {STATUS[d.status]} · {when(d.sentAt || d.createdAt)}</span>
-              {d.status !== 'outside' && <button className="btn ghost sm" onClick={() => downloadPdf(d._id)}><LuDownload /> PDF</button>}
+              {(d.status !== 'outside' || d.kind === 'estimate') && <button className="btn ghost sm" onClick={() => downloadPdf(d._id)}><LuDownload /> PDF</button>}
             </div>
           ))}
         </details>
@@ -264,6 +267,36 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
 
       {extras}
     </div>
+  );
+}
+
+/** a PDF in a box, with Download (estimates made here or outside the CRM, drafts) */
+function PdfView({ id, title, onClose }) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    let u;
+    getPdf(id, { inline: true })
+      .then((r) => {
+        u = r.url;
+        setUrl(r.url);
+      })
+      .catch((e) => {
+        notify(e.message, 'error');
+        onClose();
+      });
+    return () => u && URL.revokeObjectURL(u);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Modal onClose={onClose} wide>
+      <div className="row cd-between">
+        <h3>{title}</h3>
+        <div className="row">
+          <button type="button" className="btn sm" onClick={() => downloadPdf(id)}><LuDownload /> Download PDF</button>
+          <button type="button" className="btn ghost sm" onClick={onClose}>Close</button>
+        </div>
+      </div>
+      <div className="cd-pdf">{url ? <iframe title={title} src={url} /> : <p className="muted">Making the PDF…</p>}</div>
+    </Modal>
   );
 }
 
@@ -546,7 +579,10 @@ export function DocEditor({ id, contacts = [], onClose }) {
       </div>
 
       {tab === 'pdf' ? (
-        <div className="cd-pdf">{pdf ? <iframe title="PDF" src={pdf} /> : <p className="muted">Making the PDF…</p>}</div>
+        <div className="cd-pdf">
+          <div className="row cd-pdfbar"><button type="button" className="btn ghost sm" onClick={download}><LuDownload /> Download this PDF</button></div>
+          {pdf ? <iframe title="PDF" src={pdf} /> : <p className="muted">Making the PDF…</p>}
+        </div>
       ) : (
         <>
           {!draft && (
@@ -881,6 +917,7 @@ const css = `
 .cd-tabs { display: inline-flex; background: #eef2f6; border-radius: 99px; padding: 3px; }
 .cd-tabs button { border: 0; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 12px; border-radius: 99px; color: #64748b; cursor: pointer; }
 .cd-tabs button.on { background: #fff; color: #0b87a5; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.cd-pdfbar { justify-content: flex-end; margin-bottom: 8px; }
 .cd-pdf iframe { width: 100%; height: 78vh; border: 1px solid rgba(148,163,184,.35); border-radius: 12px; }
 .cd-info { background: #f8fafc; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .cd-info p { margin: 0; overflow-wrap: anywhere; }

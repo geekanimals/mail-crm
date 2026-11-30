@@ -276,7 +276,9 @@ router.put(
 // the PDF, at any time (a draft as it is now; a sent one exactly as sent; an accepted agreement with its acceptance)
 async function pdfOf(d) {
   const company = await Company.findById(d.company).lean();
-  const buf = d.kind === 'estimate' ? await estimatePdf(d) : await agreementPdf(d, company);
+  // a bill saved outside the CRM with only its total: one line, so its PDF still shows the amount
+  const est = d.kind === 'estimate' && !(d.estimate?.items || []).length && d.estimate?.total ? { ...d, estimate: { ...d.estimate, items: [{ desc: d.estimate.title || 'As per the bill', amount: d.estimate.subtotal || d.estimate.total }] } } : d;
+  const buf = d.kind === 'estimate' ? await estimatePdf(est) : await agreementPdf(d, company);
   return { buf, name: fileName(d, company) };
 }
 export async function sendPdf(res, d, inline) {
