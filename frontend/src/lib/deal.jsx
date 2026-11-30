@@ -67,6 +67,9 @@ function StepForm({ deal, step, act }) {
         <div className="dv-row dv-wide"><FilePick dealId={deal._id} file={f.file} onFile={(file) => setF({ ...f, file })} /><button className="dv-btn">Save PO</button></div>
       </form>
     );
+  // the invoice of this step without 18% GST: what the TDS is worked out on (can be changed)
+  const lastInvoice = [...(deal.documents || [])].reverse().find((x) => x.kind === (step === 'advance' ? 'invoice_advance' : 'invoice_final'));
+  const tdsBase0 = lastInvoice?.amount ? String(Math.round(lastInvoice.amount / 1.18)) : '';
   if (step === 'advance' || step === 'final')
     return (
       <div className="dv-col">
@@ -76,11 +79,14 @@ function StepForm({ deal, step, act }) {
           <label>Invoice number<input value={f.number || ''} onChange={set('number')} /></label>
           <div className="dv-row dv-wide"><FilePick dealId={deal._id} file={f.file} onFile={(file) => setF({ ...f, file })} /><button className="dv-btn">Email invoice to client</button></div>
         </form>
-        <form className="dv-form" onSubmit={submit('paid', { amount: f.paid, date: f.date, reference: f.reference })}>
+        <form className="dv-form" onSubmit={submit('paid', { amount: f.paid, date: f.date, reference: f.reference, tdsRate: f.tdsRate, tdsBase: f.tdsBase ?? tdsBase0 })}>
           <b className="dv-wide">2. Payment received</b>
           <label>Amount received (₹) *<input inputMode="decimal" required value={f.paid || ''} onChange={set('paid')} disabled={!invoiceSent} /></label>
           <label>Date *<input type="date" required max={todayStr()} value={f.date || ''} onChange={set('date')} disabled={!invoiceSent} /></label>
           <label>Reference (UTR / cheque)<input value={f.reference || ''} onChange={set('reference')} disabled={!invoiceSent} /></label>
+          <label>TDS they deducted (%)<input inputMode="decimal" value={f.tdsRate || ''} onChange={set('tdsRate')} disabled={!invoiceSent} placeholder="0 if none" /></label>
+          <label>TDS is on (₹, without GST)<input inputMode="decimal" value={f.tdsBase ?? tdsBase0} onChange={set('tdsBase')} disabled={!invoiceSent} /></label>
+          {Number(f.tdsRate) > 0 && <small className="dv-muted dv-wide">TDS ₹{Math.round((Number(String(f.tdsBase ?? tdsBase0).replace(/[,₹\s]/g, '')) || 0) * Number(f.tdsRate) / 100).toLocaleString('en-IN')} – counted as paid on this deal.</small>}
           <div className="dv-row dv-wide"><button className="dv-btn" disabled={!invoiceSent}>Mark payment received</button>{!invoiceSent && <small className="dv-muted">Send the invoice first.</small>}</div>
         </form>
       </div>

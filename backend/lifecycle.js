@@ -65,11 +65,13 @@ export const Deal = model(
           note: { type: String, default: '' },
           emailedTo: { type: String, default: '' },
           emailedAt: Date,
+          doc: String, // the bill on the company page it came from (ClientDoc id)
           by: String,
           at: { type: Date, default: () => new Date() },
         },
       ],
-      payments: [{ kind: { type: String, enum: ['advance', 'final'] }, amount: Number, tds: Number, date: String, reference: String, by: String, at: { type: Date, default: () => new Date() } }], // tds: deducted by the client (counts as paid)
+      // tds: ₹ deducted by the client (counts as paid); tdsRate % on tdsBase (₹ without GST); ref: the company-page payment it came from
+      payments: [{ kind: { type: String, enum: ['advance', 'final'] }, amount: Number, tds: Number, tdsRate: Number, tdsBase: Number, ref: String, date: String, reference: String, by: String, at: { type: Date, default: () => new Date() } }],
       deliverables: [{ text: String, done: { type: Boolean, default: false }, doneAt: Date }],
       report: { text: { type: String, default: '' }, link: { type: String, default: '' } },
       caseStudyLink: { type: String, default: '' },
@@ -211,7 +213,7 @@ export async function startDeal(company, { by = 'Admin', contract, estimateDone 
       const docs = [
         flow.agreement && { kind: 'contract', name: flow.agreement.status === 'outside' ? 'Agreement (outside the CRM)' : `Agreement (accepted${flow.agreement.accepted?.name ? ` by ${flow.agreement.accepted.name}` : ''})`, file: flow.agreement.signedFile?.id ? flow.agreement.signedFile : flow.agreement.file },
         // every bill (campaign 1, campaign 2, a hamper …) goes to the deal with its number and amount
-        ...(flow.bills || (flow.estimate ? [flow.estimate] : [])).map((b) => ({ kind: 'estimate', name: `Estimate ${b.number || ''}${b.estimate?.title ? ` – ${b.estimate.title}` : ''}`.trim(), number: b.number || '', amount: Math.round(b.estimate?.total || 0), file: b.file, emailedTo: b.sentTo || '', emailedAt: b.sentAt })),
+        ...(flow.bills || (flow.estimate ? [flow.estimate] : [])).map((b) => ({ doc: String(b._id), kind: 'estimate', name: `Estimate ${b.number || ''}${b.estimate?.title ? ` – ${b.estimate.title}` : ''}`.trim(), number: b.number || '', amount: Math.round(b.estimate?.total || 0), file: b.file, emailedTo: b.sentTo || '', emailedAt: b.sentAt })),
       ].filter(Boolean);
       for (const d of docs) {
         const f = d.file?.id && mongoose.isValidObjectId(d.file.id) ? await HrFile.findById(d.file.id) : null;
@@ -221,7 +223,7 @@ export async function startDeal(company, { by = 'Admin', contract, estimateDone 
         }
         deal.documents.push({ ...d, file: f ? { id: String(f._id), name: f.name, size: f.size, type: f.type } : undefined, by });
       }
-      for (const p of flow.company?.payments || []) deal.payments.push({ kind: 'advance', amount: p.amount, ...(p.tds ? { tds: p.tds } : {}), date: p.date, reference: p.reference, by: p.by || by });
+      for (const p of flow.company?.payments || []) deal.payments.push({ kind: 'advance', amount: p.amount, ...(p.tds ? { tds: p.tds } : {}), ref: p._id ? String(p._id) : undefined, date: p.date, reference: p.reference, by: p.by || by });
       note(deal, by, `Agreement, estimate ${(flow.bills || []).map((b) => b.number).filter(Boolean).join(', ') || flow.estimate?.number || ''} (₹${Math.round(flow.total || 0).toLocaleString('en-IN')}) and advance ₹${Math.round(flow.paid || 0).toLocaleString('en-IN')} done before the account – starting at Execution`);
     }
     if (estimateDone) {
@@ -344,8 +346,12 @@ export async function stepAction(req, deal, step, body = {}) {
       const amount = money(body.amount);
       if (!amount) throw fail(400, 'Enter the amount received');
       if (!isDayStr(body.date) || body.date > today()) throw fail(400, 'Enter the date the payment came');
-      deal.payments.push({ kind: label, amount, date: body.date, reference: text(body.reference, 120), by });
-      note(deal, by, `${step === 'advance' ? 'Advance' : 'Full'} payment of ₹${amount} received${body.reference ? ` (ref ${text(body.reference, 120)})` : ''}`);
+      // TDS the client deducted (written on their payment): a % on the amount without GST
+      const tdsRate = Math.max(0, Math.min(30, Number(body.tdsRate) || 0));
+      const tdsBase = money(body.tdsBase);
+      const tds = tdsRate && tdsBase ? Math.round((tdsBase * tdsRate) / 100) : 0;
+      deal.payments.push({ kind: label, amount, ...(tds ? { tds, tdsRate, tdsBase } : {}), date: body.date, reference: text(body.reference, 120), by });
+      note(deal, by, `${step === 'advance' ? 'Advance' : 'Full'} payment of ₹${amount} received${tds ? ` + TDS ₹${tds} (${tdsRate}%)` : ''}${body.reference ? ` (ref ${text(body.reference, 120)})` : ''}`);
       return advance(deal, by);
     }
     throw fail(400, 'Unknown action');

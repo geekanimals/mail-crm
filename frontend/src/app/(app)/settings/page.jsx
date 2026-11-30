@@ -95,8 +95,9 @@ export default function SettingsPage() {
   // a link like /settings#linkedin-settings: go to that part once the page has loaded
   useEffect(() => {
     if (!s || !window.location.hash) return;
-    const t = setTimeout(() => document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'start' }), 300);
-    return () => clearTimeout(t);
+    const go = () => document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'start' });
+    const t = [setTimeout(go, 300), setTimeout(go, 1500)]; // again once the parts below have loaded (the page grows)
+    return () => t.forEach(clearTimeout);
   }, [Boolean(s)]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!s) return <p className="muted">Loading…</p>;
 

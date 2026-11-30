@@ -77,7 +77,66 @@ export async function flowFor(companyId) {
     advancePercent: st.advancePercent || 50,
     paymentReceived: paid > 0,
     nextEstimateNumber: await peekEstimateNumber(),
+    account: company.stage === 'account',
+    deal: company.stage === 'account' ? await dealSummary(company._id) : null,
   };
+}
+
+/* ---------------- an account: everything billed and received, kept on its deal too ---------------- */
+async function latestDeal(companyId) {
+  const { Deal } = await import('../lifecycle.js');
+  return Deal.findOne({ company: companyId }).sort({ createdAt: -1 });
+}
+async function dealSummary(companyId) {
+  const d = await latestDeal(companyId);
+  if (!d) return null;
+  const billed = d.documents.filter((x) => x.kind === 'estimate').reduce((n, x) => n + (x.amount || 0), 0);
+  const received = d.payments.reduce((n, p) => n + (p.amount || 0), 0);
+  const tds = d.payments.reduce((n, p) => n + (p.tds || 0), 0);
+  return {
+    _id: d._id,
+    step: d.step,
+    value: d.value || billed,
+    billed,
+    received,
+    tds,
+    balance: Math.max(0, Math.round(((d.value || billed) - received - tds) * 100) / 100),
+    documents: d.documents.filter((x) => ['contract', 'estimate', 'po', 'invoice_advance', 'invoice_final'].includes(x.kind)).map((x) => ({ _id: x._id, kind: x.kind, name: x.name, number: x.number, amount: x.amount, doc: x.doc || '', at: x.at, by: x.by })),
+    payments: d.payments.map((p) => ({ _id: p._id, kind: p.kind, amount: p.amount, tds: p.tds || 0, tdsRate: p.tdsRate || 0, date: p.date, reference: p.reference, ref: p.ref || '', by: p.by })),
+  };
+}
+/** an account's bills and payments made on its company page go to its deal too (so the deal's value and balance are right) */
+export async function syncDeal(companyId) {
+  const company = await Company.findById(companyId).lean();
+  if (company?.stage !== 'account') return;
+  const deal = await latestDeal(companyId);
+  if (!deal) return;
+  const f = await flowFor(companyId);
+  let changed = false;
+  for (const b of f.bills) {
+    const row = deal.documents.find((x) => x.doc === String(b._id));
+    const fields = { kind: 'estimate', doc: String(b._id), name: `Estimate ${b.number || ''}${b.estimate?.title ? ` – ${b.estimate.title}` : ''}`.trim(), number: b.number || '', amount: Math.round(b.estimate?.total || 0) };
+    if (!row) deal.documents.push({ ...fields, file: b.file?.id ? b.file : undefined, by: b.by || 'CRM' });
+    else if (row.amount !== fields.amount || row.name !== fields.name) Object.assign(row, fields);
+    else continue;
+    changed = true;
+  }
+  const convertedAt = company.onboarding?.at ? new Date(company.onboarding.at) : null;
+  for (const p of company.payments || []) {
+    const before = convertedAt && p.at && new Date(p.at) <= convertedAt; // came before the account: copied to the deal when it was converted
+    const row = deal.payments.find((x) => x.ref === String(p._id));
+    if (!row && before) continue;
+    if (!row) deal.payments.push({ kind: deal.payments.some((x) => x.kind === 'advance') ? 'final' : 'advance', amount: p.amount, tds: p.tds || 0, ref: String(p._id), date: p.date, reference: p.reference, by: p.by });
+    else if ((row.tds || 0) !== (p.tds || 0) || row.amount !== p.amount) Object.assign(row, { amount: p.amount, tds: p.tds || 0 });
+    else continue;
+    changed = true;
+  }
+  const billed = deal.documents.filter((x) => x.kind === 'estimate').reduce((n, x) => n + (x.amount || 0), 0);
+  if (billed && billed !== deal.value) {
+    deal.value = billed;
+    changed = true;
+  }
+  if (changed) await deal.save();
 }
 router.get(
   '/company/:id',
@@ -380,9 +439,13 @@ router.post(
       const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : ymdIst();
       const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', number, estimate: { title: str(b.title, 120), date, billTo: { name: company.billing?.legalName || company.name, gst }, noGst, ...t }, outside: { note, by: who(req), at: new Date() }, by: who(req) });
       if (gst) await Company.updateOne({ _id: company._id }, { $set: { 'billing.gst': gst } });
+      await syncDeal(company._id);
       return res.status(201).json(d);
     }
-    const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', fields: {}, outside: { note, by: who(req), at: new Date() }, by: who(req) });
+    // who signed it and when (written on the signed copy)
+    const signedAt = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.signedOn || '') ? new Date(`${req.body.signedOn}T12:00:00+05:30`) : undefined;
+    const accepted = str(req.body?.signedBy, 120) ? { name: str(req.body.signedBy, 120), designation: str(req.body?.designation, 120), at: signedAt || new Date() } : undefined;
+    const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', fields: {}, ...(accepted ? { accepted } : {}), outside: { note, by: who(req), at: new Date() }, by: who(req) });
     res.status(201).json(d);
   })
 );
@@ -425,12 +488,12 @@ export async function recordPayment(companyId, { amount, date, reference, by, td
   if (!(a > 0)) throw fail(400, 'Enter the amount received');
   const f = await flowFor(companyId);
   if (!f) throw fail(404, 'Company not found');
-  if (!f.estimateSent) throw fail(400, 'The estimate must be sent first');
+  if (!f.estimateSent && !(f.account && f.deal?.billed)) throw fail(400, f.account ? 'Add the bill first' : 'The estimate must be sent first');
   const p = { kind: 'advance', amount: a, date: /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : ymdIst(), reference: str(reference, 120), estimate: f.bills.map((b) => b.number).filter(Boolean).join(', '), by, at: new Date() };
   if (tds && typeof tds === 'object') Object.assign(p, await tdsFor(f, tds, share));
   await Company.updateOne({ _id: companyId }, { $push: { payments: p } });
   await Action.updateMany({ kind: 'payment', company: companyId, status: 'open' }, { $set: { status: 'done', decidedBy: by, decidedAt: new Date(), decision: { choice: 'received', ...p } } });
-  await notify('action', null, { text: `Payment ₹${inr(a)} received from ${f.company.name}.${p.tdsAt ? '' : ' Fill in the TDS they deducted on the company page.'} Finish the checklist and create the account.` }).catch(() => {});
+  await notify('action', null, { text: `Payment ₹${inr(a)} received from ${f.company.name}.${p.tdsAt ? '' : ' Fill in the TDS they deducted on the company page.'}${f.account ? '' : ' Finish the checklist and create the account.'}` }).catch(() => {});
   return p;
 }
 // the TDS of a payment already saved (for example one marked received in Needs you): asked on the company page
@@ -446,6 +509,7 @@ router.put(
     Object.assign(p, await tdsFor(f, req.body?.tds || {}, req.body?.share));
     company.markModified('payments');
     await company.save();
+    await syncDeal(company._id);
     res.json(await flowFor(company._id));
   })
 );
@@ -453,6 +517,7 @@ router.post(
   '/company/:id/payment',
   ah(async (req, res) => {
     const p = await recordPayment(checkId(req.params.id), { ...(req.body || {}), by: who(req) });
+    await syncDeal(req.params.id);
     res.json({ payment: p, flow: await flowFor(req.params.id) });
   })
 );

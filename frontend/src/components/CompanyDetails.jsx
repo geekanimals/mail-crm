@@ -246,7 +246,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
           </>
         ) : (
           <>
-          <ClientDocs companyId={id} historyOnly />
+          <ClientDocs companyId={id} historyOnly onChanged={load} />
           <div className="pl-login">
             <b><LuKeyRound /> Client login</b>
             {conv ? (

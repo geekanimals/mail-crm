@@ -68,25 +68,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
       setBusy(false);
     }
   };
-  if (!f) return historyOnly ? null : <div className="cd-box"><p className="small muted">Loading…</p></div>;
-  // an account: only the agreement / estimate made before it (to download), if any
-  if (historyOnly) {
-    const list = f.history.filter((d) => d.status !== 'draft');
-    if (!list.length) return null;
-    return (
-      <div className="cd-box">
-        <style>{css}</style>
-        <b className="cd-title"><LuFileText /> Agreement and estimate</b>
-        {list.map((d) => (
-          <div key={d._id} className="row cd-oldrow">
-            <span className="small">{d.kind === 'estimate' ? `Estimate ${d.number}` : `Agreement${d.version > 1 ? ` v${d.version}` : ''}`} · {STATUS[d.status]}{d.accepted?.name ? ` by ${d.accepted.name}` : ''} · {when(d.accepted?.at || d.sentAt || d.createdAt)}</span>
-            {d.status !== 'outside' && <button className="btn ghost sm" onClick={() => downloadPdf(d._id)}><LuDownload /> PDF</button>}
-          </div>
-        ))}
-        {(f.company.payments || []).map((p, i) => <p key={i} className="small">Advance ₹{inr(p.amount)} received on {p.date}{p.reference ? ` · ${p.reference}` : ''}</p>)}
-      </div>
-    );
-  }
+  if (!f) return <div className="cd-box"><p className="small muted">Loading…</p></div>;
   const a = f.agreement;
   const makeAgreement = async () => {
     const d = await run(() => api(`/api/documents/company/${companyId}/agreement`, { method: 'POST' }));
@@ -96,6 +78,99 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
     const d = await run(() => api(`/api/documents/company/${companyId}/estimate`, { method: 'POST' }));
     if (d?._id) setOpen(d._id);
   };
+  const newBill = () => setOutside({ kind: 'estimate', note: '', number: '', title: '', date: today(), gstRate: 18, items: [{ kind: 'campaign', desc: '', qty: '', rate: '' }], gst: f.company?.billing?.gst || '', noGst: false });
+  const billsTable = (
+<div className="cd-items-wrap">
+              <table className="cd-bills">
+                <thead><tr><th>Number</th><th>For</th><th>Without GST</th><th>GST</th><th>Total</th><th /></tr></thead>
+                <tbody>
+                  {f.bills.map((b) => (
+                    <tr key={b._id}>
+                      <td><b>{b.number || '—'}</b><small className={`cd-chip ${b.status}`}>{b.status === 'outside' ? 'Outside the CRM' : 'Sent'}</small></td>
+                      <td>{b.estimate?.title || '—'}<small>{(b.estimate?.items || []).map((it) => `${lineName(it)} ₹${inr(it.amount)}`).join(' · ')}</small></td>
+                      <td className="cd-num">₹{inr(b.estimate?.subtotal)}</td>
+                      <td className="cd-num">₹{inr(b.estimate?.gst)}</td>
+                      <td className="cd-num"><b>₹{inr(b.estimate?.total)}</b></td>
+                      <td className="cd-billact">{b.status !== 'outside' && <><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button><button className="btn ghost sm" onClick={() => setOpen(b._id)}>View</button></>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                {f.bills.length > 1 && <tfoot><tr><td colSpan={2}><b>All bills</b></td><td className="cd-num">₹{inr(f.subtotal)}</td><td className="cd-num">₹{inr(f.total - f.subtotal)}</td><td className="cd-num"><b>₹{inr(f.total)}</b></td><td /></tr></tfoot>}
+              </table>
+            </div>
+  );
+  const payList = (
+    <>
+          {(f.company.payments || []).map((p, i) => (
+            <div key={i} className="cd-payrow">
+              <p className="small">Received <b>₹{inr(p.amount)}</b> on {p.date}{p.reference ? ` · ${p.reference}` : ''} · by {p.by}</p>
+              {p.tdsAt ? (
+                <p className="small">TDS deducted <b>₹{inr(p.tds)}</b>{p.share && p.share < 100 ? ` (${p.share}% of ₹${inr(p.tdsTotal)} on the bills)` : ''}{(p.tdsLines || []).length ? ` · ${p.tdsLines.map((l) => `${l.rate}% on ${l.desc || l.number}`).join(', ')}` : ' · no TDS'} <button type="button" className="btn ghost sm" onClick={() => setTdsEdit({ index: i, share: p.share || 100 })}>Change</button></p>
+              ) : (
+                <p className="small cd-warn">How much TDS did they deduct? <button type="button" className="btn sm" onClick={() => setTdsEdit({ index: i, share: p.share || (i === 0 ? f.advancePercent : Math.min(100, Math.max(1, Math.round((p.amount / Math.max(1, f.total)) * 100)))) })}>Fill in the TDS</button></p>
+              )}
+              {tdsEdit?.index === i && <TdsForm f={f} share={tdsEdit.share} busy={busy} onCancel={() => setTdsEdit(null)} onSave={async (tds, share) => (await run(() => api(`/api/documents/company/${companyId}/payment/${i}/tds`, { method: 'PUT', body: { tds, share } }), 'TDS saved')) && setTdsEdit(null)} />}
+            </div>
+          ))}
+    </>
+  );
+  const payForm = pay && (
+
+            <form
+              className="cd-payform"
+              onSubmit={async (ev) => {
+                ev.preventDefault();
+                const ok = await run(() => api(`/api/documents/company/${companyId}/payment`, { method: 'POST', body: pay }), 'Payment saved');
+                if (ok) setPay(null);
+              }}
+            >
+              <TdsForm f={f} share={pay.share} inline onChange={(tds, share, expected) => setPay((x) => ({ ...x, tds, share, amount: x.typed ? x.amount : String(expected) }))} />
+              <div className="cd-form">
+                <label className="field">Amount received (₹)<input required inputMode="numeric" value={pay.amount ?? ''} onChange={(ev) => setPay({ ...pay, amount: ev.target.value, typed: true })} /></label>
+                <label className="field">Date<input type="date" value={pay.date} onChange={(ev) => setPay({ ...pay, date: ev.target.value })} /></label>
+                <label className="field">Reference (UTR / cheque)<input value={pay.reference} onChange={(ev) => setPay({ ...pay, reference: ev.target.value })} /></label>
+              </div>
+              <div className="row"><button className="btn sm" disabled={busy}>Save</button><button type="button" className="btn ghost sm" onClick={() => setPay(null)}>Cancel</button></div>
+            </form>
+  );
+  const extras = (
+    <>
+      {outside && (
+        <Modal onClose={() => setOutside(null)} wide={outside.kind === 'estimate'}>
+          <h3>{outside.kind === 'agreement' ? 'Agreement done outside the CRM' : 'Bill (estimate) made outside the CRM'}</h3>
+          <p className="small muted">{f.account ? 'Kept with this account and its deal.' : 'For a deal that was already in progress. The next step opens right away.'}</p>
+          {outside.kind === 'agreement' && (
+            <div className="cd-grid">
+              <label className="field">Signed by (their name)<input value={outside.signedBy || ''} onChange={(ev) => setOutside({ ...outside, signedBy: ev.target.value })} placeholder="e.g. Riya Sharma" /></label>
+              <label className="field">Their designation<input value={outside.designation || ''} onChange={(ev) => setOutside({ ...outside, designation: ev.target.value })} placeholder="e.g. Brand Manager" /></label>
+              <label className="field">Signed on<input type="date" max={today()} value={outside.signedOn || ''} onChange={(ev) => setOutside({ ...outside, signedOn: ev.target.value })} /></label>
+            </div>
+          )}
+          {outside.kind === 'estimate' && (
+            <>
+              <div className="cd-grid">
+                <label className="field">Estimate number (as on that bill)<input required value={outside.number} onChange={(ev) => setOutside({ ...outside, number: ev.target.value.toUpperCase() })} placeholder="EST26-27-015" /></label>
+                <label className="field">Date of the bill<input type="date" value={outside.date} onChange={(ev) => setOutside({ ...outside, date: ev.target.value })} /></label>
+                <label className="field">What was it for?<input value={outside.title} onChange={(ev) => setOutside({ ...outside, title: ev.target.value })} placeholder="Campaign 1, Hamper order …" /></label>
+                <label className="field">GST %<input inputMode="decimal" value={outside.gstRate} onChange={(ev) => setOutside({ ...outside, gstRate: ev.target.value })} /></label>
+              </div>
+              <ItemsEditor items={outside.items} gstRate={outside.gstRate} onChange={(items) => setOutside({ ...outside, items })} />
+              <p className="small muted">TDS is not written on the bill. When their payment comes, press “Payment received”: it asks the TDS % they deducted on each line.</p>
+              <label className="field">Client’s GST number<input value={outside.gst} disabled={outside.noGst} onChange={(ev) => setOutside({ ...outside, gst: ev.target.value.toUpperCase() })} placeholder="29ABCDE1234F1Z5" /></label>
+              <label className="cd-checkline small"><input type="checkbox" checked={outside.noGst} onChange={(ev) => setOutside({ ...outside, noGst: ev.target.checked })} /> The client has no GST number</label>
+            </>
+          )}
+          <label className="field">Note (optional)<input value={outside.note} onChange={(ev) => setOutside({ ...outside, note: ev.target.value })} placeholder="Signed copy received on WhatsApp" /></label>
+          <div className="row cd-end">
+            <button className="btn ghost" onClick={() => setOutside(null)}>Cancel</button>
+            <button className="btn" disabled={busy} onClick={async () => (await run(() => api(`/api/documents/company/${companyId}/outside`, { method: 'POST', body: outside }), 'Saved')) && setOutside(null)}>Save</button>
+          </div>
+        </Modal>
+      )}
+      {open && <DocEditor id={open} contacts={f.contacts} onClose={() => (setOpen(null), load(), onChanged?.())} />}
+    </>
+  );
+  if (historyOnly || f.account) return <AccountBilling {...{ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay }} />;
   const old = f.history.filter((d) => d.status === 'replaced' || (d.kind === 'agreement' && a && d._id !== a._id && d.status !== 'draft'));
 
   return (
@@ -137,26 +212,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
           <b>Estimate{f.bills.length > 1 ? 's' : ''}</b>
           {!f.agreed && <p className="small muted">Opens when the agreement is accepted.</p>}
           {f.agreed && !f.bills.length && !f.estimateDraft && <p className="small muted">The next number is {f.nextEstimateNumber} (you can change it). Make one bill with all the lines, or a separate bill for each campaign or hamper order.</p>}
-          {f.bills.length > 0 && (
-            <div className="cd-items-wrap">
-              <table className="cd-bills">
-                <thead><tr><th>Number</th><th>For</th><th>Without GST</th><th>GST</th><th>Total</th><th /></tr></thead>
-                <tbody>
-                  {f.bills.map((b) => (
-                    <tr key={b._id}>
-                      <td><b>{b.number || '—'}</b><small className={`cd-chip ${b.status}`}>{b.status === 'outside' ? 'Outside the CRM' : 'Sent'}</small></td>
-                      <td>{b.estimate?.title || '—'}<small>{(b.estimate?.items || []).map((it) => `${lineName(it)} ₹${inr(it.amount)}`).join(' · ')}</small></td>
-                      <td className="cd-num">₹{inr(b.estimate?.subtotal)}</td>
-                      <td className="cd-num">₹{inr(b.estimate?.gst)}</td>
-                      <td className="cd-num"><b>₹{inr(b.estimate?.total)}</b></td>
-                      <td className="cd-billact">{b.status !== 'outside' && <><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button><button className="btn ghost sm" onClick={() => setOpen(b._id)}>View</button></>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                {f.bills.length > 1 && <tfoot><tr><td colSpan={2}><b>All bills</b></td><td className="cd-num">₹{inr(f.subtotal)}</td><td className="cd-num">₹{inr(f.total - f.subtotal)}</td><td className="cd-num"><b>₹{inr(f.total)}</b></td><td /></tr></tfoot>}
-              </table>
-            </div>
-          )}
+          {f.bills.length > 0 && billsTable}
           {f.estimateDraft && <p className="small">Draft {f.estimateDraft.number}{f.estimateDraft.estimate?.title ? ` · ${f.estimateDraft.estimate.title}` : ''} · ₹{inr(f.estimateDraft.estimate?.total)} · not sent yet</p>}
           {f.agreed && (
             <div className="row cd-actions">
@@ -181,36 +237,9 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
           <b>Advance payment</b>
           {!f.estimateSent && <p className="small muted">Opens when the estimate is sent.</p>}
           {f.estimateSent && !f.paymentReceived && <p className="small">{f.advancePercent}% advance due: <b>₹{inr(f.advanceDue)}</b> of ₹{inr(f.total)}{f.bills.length > 1 ? ` (${f.bills.length} bills)` : ''}. Also asked in Needs you.</p>}
-          {(f.company.payments || []).map((p, i) => (
-            <div key={i} className="cd-payrow">
-              <p className="small">Received <b>₹{inr(p.amount)}</b> on {p.date}{p.reference ? ` · ${p.reference}` : ''} · by {p.by}</p>
-              {p.tdsAt ? (
-                <p className="small">TDS deducted <b>₹{inr(p.tds)}</b>{p.share && p.share < 100 ? ` (${p.share}% of ₹${inr(p.tdsTotal)} on the bills)` : ''}{(p.tdsLines || []).length ? ` · ${p.tdsLines.map((l) => `${l.rate}% on ${l.desc || l.number}`).join(', ')}` : ' · no TDS'} <button type="button" className="btn ghost sm" onClick={() => setTdsEdit({ index: i, share: p.share || 100 })}>Change</button></p>
-              ) : (
-                <p className="small cd-warn">How much TDS did they deduct? <button type="button" className="btn sm" onClick={() => setTdsEdit({ index: i, share: p.share || (i === 0 ? f.advancePercent : Math.min(100, Math.max(1, Math.round((p.amount / Math.max(1, f.total)) * 100)))) })}>Fill in the TDS</button></p>
-              )}
-              {tdsEdit?.index === i && <TdsForm f={f} share={tdsEdit.share} busy={busy} onCancel={() => setTdsEdit(null)} onSave={async (tds, share) => (await run(() => api(`/api/documents/company/${companyId}/payment/${i}/tds`, { method: 'PUT', body: { tds, share } }), 'TDS saved')) && setTdsEdit(null)} />}
-            </div>
-          ))}
+          {payList}
           {f.estimateSent && !pay && <div className="row cd-actions"><button className={`btn ${f.paymentReceived ? 'ghost' : ''} sm`} onClick={() => setPay({ date: today(), reference: '', share: f.paymentReceived ? 100 : f.advancePercent })}><LuWallet /> {f.paymentReceived ? 'Add another payment' : 'Payment received'}</button></div>}
-          {pay && (
-            <form
-              className="cd-payform"
-              onSubmit={async (ev) => {
-                ev.preventDefault();
-                const ok = await run(() => api(`/api/documents/company/${companyId}/payment`, { method: 'POST', body: pay }), 'Payment saved');
-                if (ok) setPay(null);
-              }}
-            >
-              <TdsForm f={f} share={pay.share} inline onChange={(tds, share, expected) => setPay((x) => ({ ...x, tds, share, amount: x.typed ? x.amount : String(expected) }))} />
-              <div className="cd-form">
-                <label className="field">Amount received (₹)<input required inputMode="numeric" value={pay.amount ?? ''} onChange={(ev) => setPay({ ...pay, amount: ev.target.value, typed: true })} /></label>
-                <label className="field">Date<input type="date" value={pay.date} onChange={(ev) => setPay({ ...pay, date: ev.target.value })} /></label>
-                <label className="field">Reference (UTR / cheque)<input value={pay.reference} onChange={(ev) => setPay({ ...pay, reference: ev.target.value })} /></label>
-              </div>
-              <div className="row"><button className="btn sm" disabled={busy}>Save</button><button type="button" className="btn ghost sm" onClick={() => setPay(null)}>Cancel</button></div>
-            </form>
-          )}
+          {payForm}
         </div>
       </div>
       <div className={`cd-step ${!f.paymentReceived ? 'locked' : ''}`}>
@@ -233,32 +262,69 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
         </details>
       )}
 
-      {outside && (
-        <Modal onClose={() => setOutside(null)} wide={outside.kind === 'estimate'}>
-          <h3>{outside.kind === 'agreement' ? 'Agreement done outside the CRM' : 'Bill (estimate) made outside the CRM'}</h3>
-          <p className="small muted">For a deal that was already in progress. The next step opens right away.</p>
-          {outside.kind === 'estimate' && (
-            <>
-              <div className="cd-grid">
-                <label className="field">Estimate number (as on that bill)<input required value={outside.number} onChange={(ev) => setOutside({ ...outside, number: ev.target.value.toUpperCase() })} placeholder="EST26-27-015" /></label>
-                <label className="field">Date of the bill<input type="date" value={outside.date} onChange={(ev) => setOutside({ ...outside, date: ev.target.value })} /></label>
-                <label className="field">What was it for?<input value={outside.title} onChange={(ev) => setOutside({ ...outside, title: ev.target.value })} placeholder="Campaign 1, Hamper order …" /></label>
-                <label className="field">GST %<input inputMode="decimal" value={outside.gstRate} onChange={(ev) => setOutside({ ...outside, gstRate: ev.target.value })} /></label>
-              </div>
-              <ItemsEditor items={outside.items} gstRate={outside.gstRate} onChange={(items) => setOutside({ ...outside, items })} />
-              <p className="small muted">TDS is not written on the bill. When their payment comes, press “Payment received” in the Advance payment step: it asks the TDS % they deducted on each line.</p>
-              <label className="field">Client’s GST number<input value={outside.gst} disabled={outside.noGst} onChange={(ev) => setOutside({ ...outside, gst: ev.target.value.toUpperCase() })} placeholder="29ABCDE1234F1Z5" /></label>
-              <label className="cd-checkline small"><input type="checkbox" checked={outside.noGst} onChange={(ev) => setOutside({ ...outside, noGst: ev.target.checked })} /> The client has no GST number</label>
-            </>
-          )}
-          <label className="field">Note (optional)<input value={outside.note} onChange={(ev) => setOutside({ ...outside, note: ev.target.value })} placeholder="Signed copy received on WhatsApp" /></label>
-          <div className="row cd-end">
-            <button className="btn ghost" onClick={() => setOutside(null)}>Cancel</button>
-            <button className="btn" disabled={busy} onClick={async () => (await run(() => api(`/api/documents/company/${companyId}/outside`, { method: 'POST', body: outside }), 'Saved')) && setOutside(null)}>Save</button>
+      {extras}
+    </div>
+  );
+}
+
+/* ---------------- an account: the agreement, every bill and every payment in one place (kept on its deal too) ---------------- */
+const DOC_KIND = { contract: 'Agreement', estimate: 'Estimate', po: 'PO', invoice_advance: 'Advance invoice', invoice_final: 'Final invoice' };
+function AccountBilling({ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay }) {
+  const deal = f.deal;
+  const companyTds = (f.company.payments || []).reduce((n, p) => n + (p.tds || 0), 0);
+  const billed = deal ? deal.value : f.total;
+  const received = deal ? deal.received : f.paid;
+  const tds = deal ? deal.tds : companyTds;
+  const balance = Math.max(0, billed - received - tds);
+  const dealDocs = (deal?.documents || []).filter((x) => !x.doc && x.kind !== 'contract'); // added in the deal's steps (not from a bill here)
+  const dealPays = (deal?.payments || []).filter((p) => !p.ref); // marked received in the deal's steps
+  return (
+    <div className="cd-box">
+      <style>{css}</style>
+      <b className="cd-title"><LuFileText /> Agreement, bills and payments</b>
+      <p className="small muted">Everything signed, billed and received for this account. Bills and payments added here also go to its deal{deal ? '' : ' (when it has one)'}.</p>
+      <div className="cd-sum">
+        <div><span>Total billed</span><b>₹{inr(billed)}</b></div>
+        <div><span>Received</span><b>₹{inr(received)}</b></div>
+        <div><span>TDS deducted</span><b>₹{inr(tds)}</b></div>
+        <div className={balance > 0 ? 'due' : 'ok'}><span>Balance</span><b>₹{inr(balance)}</b></div>
+      </div>
+
+      <div className="cd-sec">
+        <b>Agreement</b>
+        {a ? (
+          <p className="small">
+            {a.status === 'accepted' || a.accepted?.name ? <>Signed by <b>{a.accepted?.name}</b>{a.accepted?.designation ? `, ${a.accepted.designation}` : ''}{a.accepted?.at ? ` · ${new Date(a.accepted.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</> : STATUS[a.status]}
+            {a.status === 'outside' ? ' · done outside the CRM' : ''}{a.outside?.note ? ` · ${a.outside.note}` : ''}
+            {a.status !== 'outside' && <> <button className="btn ghost sm" onClick={() => downloadPdf(a._id)}><LuDownload /> PDF</button></>}
+          </p>
+        ) : (
+          <div className="row cd-actions"><span className="small muted">Not saved yet.</span><button className="btn ghost sm" onClick={() => setOutside({ kind: 'agreement', note: '', signedBy: '', designation: '', signedOn: '' })}>Add the signed agreement</button></div>
+        )}
+        {(deal?.documents || []).filter((x) => x.kind === 'contract').map((x) => <p key={x._id} className="small muted">On the deal: {x.name}</p>)}
+      </div>
+
+      <div className="cd-sec">
+        <b>Bills</b>
+        {f.bills.length > 0 ? billsTable : !dealDocs.length && <p className="small muted">No bill saved yet.</p>}
+        {dealDocs.length > 0 && (
+          <div className="cd-dealdocs">
+            <small className="muted">From the deal’s steps</small>
+            {dealDocs.map((x) => <p key={x._id} className="small">{DOC_KIND[x.kind] || x.kind}{x.number ? ` ${x.number}` : ''} · {x.name}{x.amount ? ` · ₹${inr(x.amount)}` : ''}</p>)}
           </div>
-        </Modal>
-      )}
-      {open && <DocEditor id={open} contacts={f.contacts} onClose={() => (setOpen(null), load(), onChanged?.())} />}
+        )}
+        <div className="row cd-actions"><button className="btn ghost sm" onClick={newBill}><LuReceiptIndianRupee /> Add a bill</button></div>
+      </div>
+
+      <div className="cd-sec">
+        <b>Payments</b>
+        {payList}
+        {dealPays.map((p) => <p key={p._id} className="small cd-payrow">Received <b>₹{inr(p.amount)}</b> on {p.date}{p.reference ? ` · ${p.reference}` : ''} · {p.kind === 'advance' ? 'advance' : 'full payment'} (deal){p.tds ? ` · TDS ₹${inr(p.tds)}${p.tdsRate ? ` (${p.tdsRate}%)` : ''}` : ''} · by {p.by}</p>)}
+        {!(f.company.payments || []).length && !dealPays.length && <p className="small muted">No payment saved yet.</p>}
+        {!pay && (f.bills.length > 0 || deal?.billed > 0) && <div className="row cd-actions"><button className="btn ghost sm" onClick={() => setPay({ date: today(), reference: '', share: 100 })}><LuWallet /> Payment received</button></div>}
+        {payForm}
+      </div>
+      {extras}
     </div>
   );
 }
@@ -845,6 +911,16 @@ const css = `
 .cd-items td:nth-child(3) { min-width: 200px; }
 .cd-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cd-items-wrap { overflow-x: auto; }
+.cd-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.cd-sum div { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 9px 12px; display: flex; flex-direction: column; gap: 2px; }
+.cd-sum span { font-size: 12px; color: #64748b; }
+.cd-sum b { font-size: 17px; color: #0e2a33; }
+.cd-sum .due b { color: #b45309; } .cd-sum .ok b { color: #15803d; }
+.cd-sec { border-top: 1px dashed rgba(148,163,184,.35); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.cd-sec > b { font-size: 14px; }
+.cd-sec p { margin: 0; }
+.cd-dealdocs { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+@media (max-width: 700px) { .cd-sum { grid-template-columns: 1fr 1fr; } }
 .cd-items td select { font: inherit; padding: 6px; border-radius: 8px; border: 1px solid rgba(148,163,184,.4); background: #fff; }
 .cd-items tr.cd-sub td:nth-child(3) input { border-style: dashed; }
 .cd-addlines { gap: 6px; flex-wrap: wrap; }
