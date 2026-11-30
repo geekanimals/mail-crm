@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { LuBan, LuBell, LuInbox, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuKanban, LuSparkles, LuLightbulb, LuNewspaper, LuLayoutDashboard, LuLogOut, LuMenu, LuReply, LuSend, LuSettings, LuTrendingUp, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
+import { LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSparkles, LuTrendingUp, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
 import { api, campaignName, getToken, setRole, setToken } from '@/lib/api';
 
 const ICON = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png'; // square logo (always shown)
@@ -16,6 +16,7 @@ const MENU = [
   ['/needs-you', 'Needs you', LuInbox], // the CRM's suggestions waiting for a decision
   ['/contacts', 'Contacts', LuUsers],
   ['/pipeline', 'Pipeline', LuKanban],
+  ['/linkedin', 'LinkedIn', LuLinkedin], // LinkedIn follow-ups board
   ['/deals', 'Deals', LuBriefcase],
   ['/team', 'Employees', LuUserCog],
   ['/replies', 'Replies', LuReply],

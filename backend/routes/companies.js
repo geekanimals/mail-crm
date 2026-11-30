@@ -244,8 +244,9 @@ router.post(
     });
     const missing = items.filter((i) => !i.done).map((i) => i.label);
     if (missing.length) throw fail(400, `Tick everything on the checklist first: ${missing.join(', ')}`);
-    items.push({ label: `Estimate ${flow.estimate?.number || ''}`.trim(), done: true, amount: Math.round(flow.total) });
-    const gstNo = flow.estimate?.estimate?.billTo?.gst;
+    const numbers = flow.bills.map((b) => b.number).filter(Boolean);
+    items.push({ label: `Estimate${numbers.length > 1 ? 's' : ''} ${numbers.join(', ')}`.trim(), done: true, amount: Math.round(flow.total) });
+    const gstNo = flow.bills.map((b) => b.estimate?.billTo?.gst).find(Boolean);
     items.unshift({ label: gstNo ? `GST number ${gstNo}` : 'GST: the client has no GST number', done: true });
     const login = req.body?.email ? await saveClientLogin(c, req.body) : null; // login is optional
     c.onboarding = { items, at: new Date(), by: req.user || 'admin' };

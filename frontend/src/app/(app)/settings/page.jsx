@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import NeedsSettings from '@/components/NeedsSettings';
 import DocSettings from '@/components/DocSettings';
-import { LuCircleCheck, LuMail, LuPause, LuPlay, LuRefreshCw, LuSend, LuZap } from 'react-icons/lu';
+import { LiSettings } from '@/components/LinkedIn';
+import { LuCircleCheck, LuFileText, LuLinkedin, LuMail, LuPause, LuPlay, LuRefreshCw, LuSend, LuZap } from 'react-icons/lu';
 import { api, date, notify } from '@/lib/api';
 
 export default function SettingsPage() {
@@ -91,6 +92,12 @@ export default function SettingsPage() {
     }
   };
 
+  // a link like /settings#linkedin-settings: go to that part once the page has loaded
+  useEffect(() => {
+    if (!s || !window.location.hash) return;
+    const t = setTimeout(() => document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'start' }), 300);
+    return () => clearTimeout(t);
+  }, [Boolean(s)]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!s) return <p className="muted">Loading…</p>;
 
   return (
@@ -102,6 +109,13 @@ export default function SettingsPage() {
           <p>Change these values in the backend <code>.env</code> file and restart the server.</p>
         </div>
       </div>
+      <nav className="st-jump">
+        <a href="#email-settings"><LuMail /> Email</a>
+        <a href="#client-settings"><LuFileText /> Clients</a>
+        <a href="#linkedin-settings"><LuLinkedin /> LinkedIn</a>
+      </nav>
+
+      <h2 className="st-section" id="email-settings"><LuMail /> Email</h2>
 
       <div className={`card st-pause ${s.paused ? 'off' : ''}`}>
         <div>
@@ -137,6 +151,9 @@ export default function SettingsPage() {
           <button className="btn ghost sm" onClick={() => call('/api/replies/check', {}, (r) => r.skipped || `${r.found} new replies`)}><LuRefreshCw /> Check inbox now</button>
         </div>
 
+      </div>
+
+      <div className="st-grid">
         <div className="card">
           <h2>Sending rules</h2>
           <p><span>Daily limit</span>{s.rules.sentToday} / {s.rules.dailyLimit} sent today</p>
@@ -185,29 +202,7 @@ export default function SettingsPage() {
           <button className="btn ghost sm" onClick={() => call('/api/settings/run', {}, (r) => r.reason ? `Nothing sent: ${r.reason}` : `Sent ${r.sent}`)}><LuSend /> Run send queue now</button>
         </div>
 
-        <NeedsSettings />
-
-        <DocSettings />
-
-        <div className="card">
-          <h2>Convert to account: checklist</h2>
-          <p className="muted small">Every item must be ticked before an Opportunity becomes an account. A file can be attached to each.</p>
-          {checklist && (
-            <div className="st-check">
-              {checklist.map((it, i) => (
-                <div key={it} className="st-checkrow">
-                  <span>{i + 1}. {it}</span>
-                  <button className="btn ghost sm" disabled={checklist.length === 1} title={checklist.length === 1 ? 'Keep at least one item' : 'Remove'} onClick={() => saveChecklist(checklist.filter((x) => x !== it))}>Remove</button>
-                </div>
-              ))}
-              <form className="st-gaprow" onSubmit={(e) => { e.preventDefault(); if (newItem.trim()) saveChecklist([...checklist, newItem.trim()]); }}>
-                <input value={newItem} maxLength={80} placeholder="Add an item, e.g. Signed contract" onChange={(e) => setNewItem(e.target.value)} />
-                <button className="btn soft sm" disabled={!newItem.trim()}>Add</button>
-              </form>
-            </div>
-          )}
-        </div>
-
+        <div className="st-stack">
         <div className="card">
           <h2>CC on every email</h2>
           <p className="muted small st-sub">These addresses get a copy (CC) of every email and follow-up. Separate several addresses with commas. Leave empty for no CC. The default is <code>MAIL_CC</code> in .env{s.ccEnv ? ` (${s.ccEnv})` : ''}.</p>
@@ -234,6 +229,12 @@ export default function SettingsPage() {
             <li><LuCircleCheck /> Admin ID & password only from .env</li>
           </ul>
         </div>
+        </div>
+      </div>
+
+      <div className="st-wide">
+        <NeedsSettings />
+
       </div>
 
       <div className="card">
@@ -248,11 +249,45 @@ export default function SettingsPage() {
           ))}
         </div>
       </div>
+
+
+      <h2 className="st-section" id="client-settings"><LuFileText /> Clients: agreement, estimate and account</h2>
+      <div className="st-wide">
+        <DocSettings />
+
+      </div>
+      <div className="st-wide">
+        <div className="card">
+          <h2>Convert to account: checklist</h2>
+          <p className="muted small">Every item must be ticked before an Opportunity becomes an account. A file can be attached to each.</p>
+          {checklist && (
+            <div className="st-check">
+              {checklist.map((it, i) => (
+                <div key={it} className="st-checkrow">
+                  <span>{i + 1}. {it}{/estimate|\bgst\b/i.test(it) && <small className="muted st-auto"> · done in the estimate step (not ticked again)</small>}</span>
+                  <button className="btn ghost sm" disabled={checklist.length === 1} title={checklist.length === 1 ? 'Keep at least one item' : 'Remove'} onClick={() => saveChecklist(checklist.filter((x) => x !== it))}>Remove</button>
+                </div>
+              ))}
+              <form className="st-gaprow" onSubmit={(e) => { e.preventDefault(); if (newItem.trim()) saveChecklist([...checklist, newItem.trim()]); }}>
+                <input value={newItem} maxLength={80} placeholder="Add an item, e.g. Signed contract" onChange={(e) => setNewItem(e.target.value)} />
+                <button className="btn soft sm" disabled={!newItem.trim()}>Add</button>
+              </form>
+            </div>
+          )}
+        </div>
+
+      </div>
+
+      <h2 className="st-section" id="linkedin-settings"><LuLinkedin /> LinkedIn</h2>
+      <LiSettings />
     </>
   );
 }
 
 const css = `
+.st-jump { display: flex; gap: 8px; margin: -8px 0 0; flex-wrap: wrap; }
+.st-jump a { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 99px; background: #fff; border: 1px solid rgba(148,163,184,.3); color: #0e2a33; text-decoration: none; font-weight: 600; font-size: 13.5px; }
+.st-section { display: flex; align-items: center; gap: 8px; font-size: 20px; margin: 14px 0 0; padding-bottom: 8px; border-bottom: 2px solid rgba(50,193,223,.25); scroll-margin-top: 90px; }
 .st-gap { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; background: var(--c-50, #f0fbfe); border: 1px solid var(--c-100); }
 .st-gap > p { margin-bottom: 0 !important; }
 .st-gaprow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -264,9 +299,14 @@ const css = `
 .st-pause.off h2::before { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.18); }
 .st-pause.off { background: rgba(255,247,237,.75); }
 .st-pause h2 { margin-bottom: 4px; }
-.st-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-.st-grid .card p { display: flex; gap: 12px; font-size: 13.5px; margin-bottom: 8px; word-break: break-word; }
-.st-grid .card p span { width: 140px; flex-shrink: 0; color: #64748b; }
+.st-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: start; } /* the page already puts 22px between blocks */
+.st-grid > .card, .st-stack > .card, .st-wide > .card { margin: 0; }
+.st-stack { display: flex; flex-direction: column; gap: 22px; }
+
+/* "Label  value" rows of the email cards (only those, never paragraphs inside editors) */
+.card > p:has(> span:first-child), .st-gap > p:has(> span:first-child) { display: flex; gap: 12px; font-size: 13.5px; margin: 0 0 8px; word-break: break-word; }
+.card > p:has(> span:first-child) > span:first-child, .st-gap > p:has(> span:first-child) > span:first-child { width: 140px; flex-shrink: 0; color: #64748b; }
+.card h2 { margin-bottom: 10px; }
 .st-dot { font-size: 12px; font-weight: 600; color: #e11d48; margin-left: 8px; }
 .st-dot.ok { color: #16a34a; }
 .st-actions { margin: 10px 0; }
@@ -287,4 +327,5 @@ const css = `
 .st-check { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .st-checkrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
 .st-check form input { flex: 1; min-width: 0; }
+.st-auto { font-size: 12px; }
 `;

@@ -34,7 +34,9 @@ export const ClientDoc = model(
         date: String, // YYYY-MM-DD
         billTo: { name: String, address: String, gst: String },
         noGst: Boolean, // the client has no GST number (unregistered)
-        items: [{ _id: false, desc: String, qty: Number, rate: Number, amount: Number }],
+        title: String, // what this bill is for: "Campaign 1", "Hamper order" … (a company can have several bills)
+        // kind: campaign | hamper | courier | other; tds: the TDS % the client deducted on this line (asked when their payment comes)
+        items: [{ _id: false, kind: { type: String, default: 'campaign' }, desc: String, qty: Number, rate: Number, amount: Number, tds: Number }],
         gstRate: { type: Number, default: 18 },
         terms: [String],
         subtotal: Number,
@@ -114,7 +116,7 @@ export const DOC_DEFAULTS = {
   bank: 'HDFC BANK\nCurrent Account No.: 01842560003206\nIFSC Code: HDFC0000184\nINDIRANAGAR BRANCH',
   estimateTerms: ['50% Advance to be done at the earliest to start the campaign', 'All remaining payments will be done within 7 days from the date of Invoice'],
   estimatePrefix: 'EST',
-  estimateStart: { '26-27': 18 }, // the next number of a series (EST26-27-017 was the last made by hand)
+  estimateStart: { '26-27': 17 }, // the next number of a series (changed in Settings → Clients)
   advancePercent: 50,
 };
 // the first version of the template (before the bold phrases of the Google Doc were added): a saved copy of it is upgraded
@@ -183,6 +185,35 @@ export async function takeEstimateNumber() {
   return `${st.estimatePrefix}${fy}-${String(c.seq).padStart(3, '0')}`;
 }
 /** a draft that is deleted gives its number back, but only if it was the last one taken (so no gaps) */
+/** is this estimate number already used (by another estimate made here, or one kept on a deal)? */
+export async function estimateNumberUsed(number, exceptId) {
+  const n = String(number || '').trim();
+  if (!n) return false;
+  const re = new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  if (await ClientDoc.exists({ kind: 'estimate', number: re, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })) return true;
+  const { Deal } = await import('./lifecycle.js');
+  return Boolean(await Deal.exists({ documents: { $elemMatch: { kind: 'estimate', number: re } } }));
+}
+/** a number typed by hand: if it belongs to the running series and is ahead of it, the series moves past it (never repeated) */
+export async function claimEstimateNumber(number) {
+  const m = String(number || '').match(/^(.*?)(\d{2}-\d{2})-(\d+)$/);
+  if (!m) return;
+  const key = `${m[1]}-${m[2]}`;
+  const st = await docSettings();
+  const start = Number(st.estimateStart?.[m[2]]) || 1;
+  await Counter.updateOne({ _id: key }, { $setOnInsert: { seq: start - 1 } }, { upsert: true });
+  await Counter.updateOne({ _id: key, seq: { $lt: Number(m[3]) } }, { $set: { seq: Number(m[3]) } });
+}
+/** Settings: the next number of this year's series (17 -> EST26-27-017). A number already used cannot be next. */
+export async function setNextEstimateNumber(seq) {
+  const n = Math.round(Number(seq));
+  if (!(n >= 1 && n <= 99999)) throw Object.assign(new Error('The next estimate number must be 1 or more'), { status: 400 });
+  const st = await docSettings();
+  const fy = financialYear();
+  const number = `${st.estimatePrefix}${fy}-${String(n).padStart(3, '0')}`;
+  if (await estimateNumberUsed(number)) throw Object.assign(new Error(`${number} is already used by an estimate. Choose a higher number.`), { status: 400 });
+  await Counter.updateOne({ _id: `${st.estimatePrefix}-${fy}` }, { $set: { seq: n - 1 } }, { upsert: true });
+}
 export async function giveBackEstimateNumber(number) {
   const m = String(number || '').match(/^(.*?)(\d{2}-\d{2})-(\d+)$/);
   if (!m) return;
@@ -564,7 +595,9 @@ export function estimateTotals(e) {
       const rate = Number(String(it.rate ?? '').replace(/[,₹\s]/g, '')) || 0;
       const typed = Number(String(it.amount ?? '').replace(/[,₹\s]/g, '')) || 0;
       const amount = Math.round((qty && rate ? qty * rate : typed || rate) * 100) / 100;
-      return { desc: String(it.desc || '').trim().slice(0, 300), qty: qty || undefined, rate: rate || undefined, amount };
+      const kind = ['campaign', 'hamper', 'courier', 'other'].includes(it.kind) ? it.kind : 'campaign';
+      const tds = Number(it.tds);
+      return { kind, desc: String(it.desc || '').trim().slice(0, 300), qty: qty || undefined, rate: rate || undefined, amount, ...(tds > 0 && tds <= 30 ? { tds } : {}) };
     })
     .filter((it) => it.desc || it.amount);
   const subtotal = items.reduce((n, it) => n + it.amount, 0);

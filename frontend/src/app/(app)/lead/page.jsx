@@ -11,7 +11,7 @@ import CompanyDetails, { STAGE } from '@/components/CompanyDetails';
 import PersonDetails from '@/components/PersonDetails';
 import { api, campaignName, date, notify, stepName } from '@/lib/api';
 
-const SUBS = ['overview', 'emails', 'replies', 'sheet'];
+const SUBS = ['overview', 'activity', 'emails', 'replies', 'linkedin', 'sheet'];
 const href = (u) => (!u ? '' : /^https?:\/\//i.test(u) ? u : `https://${u}`);
 
 export default function LeadPage() {
@@ -181,13 +181,15 @@ function Timeline({ people, activity, onOpen }) {
       return undefined;
     }
     let live = true;
-    Promise.all(ids.split(',').map((id) => api(`/api/contacts/${id}`).catch(() => null))).then((all) => {
+    Promise.all(ids.split(',').map((id) => Promise.all([api(`/api/contacts/${id}`), api(`/api/linkedin/contact/${id}`).catch(() => null)]).then(([x, l]) => ({ ...x, li: l?.lead || null })).catch(() => null))).then((all) => {
       if (!live) return;
       const ev = [];
       const nameOf = new Map(all.filter(Boolean).map(({ contact: x }) => [String(x.email || '').toLowerCase(), x.name || x.email]));
       const from = (r, who) => (r.from && nameOf.get(String(r.from).toLowerCase())) || (r.from && r.from.toLowerCase() !== String(r.contact?.email || '').toLowerCase() ? r.from : who);
-      all.filter(Boolean).forEach(({ contact: p, emails, replies }) => {
+      const LI_OUT = new Set(['request_sent', 'message_sent', 'followup_sent']);
+      all.filter(Boolean).forEach(({ contact: p, emails, replies, li }) => {
         const who = p.name || p.email;
+        (li?.history || []).filter((h) => h.type !== 'email_reply').forEach((h) => ev.push({ at: h.at, pid: p._id, sub: 'linkedin', kind: LI_OUT.has(String(h.type).split(':')[0]) ? 'sent' : ['accepted', 'replied'].includes(h.type) ? 'reply' : 'decide', title: `LinkedIn: ${h.text} · ${who}`, text: h.note || '' }));
         ev.push({ at: p.createdAt, pid: p._id, sub: 'overview', kind: 'add', title: p.referredBy ? `${who} added (referral)` : `${who} added`, text: p.referredBy ? `Referred by ${p.referredBy}` : campaignName(p.batch || p.source) || '' });
         (emails || []).forEach((m) => ev.push({ at: m.sentAt, pid: p._id, sub: 'emails', kind: m.status === 'failed' ? 'fail' : 'sent', title: `${stepName(m.step, m.kind)} to ${who}${m.openedAt ? ' · opened' : ''}`, text: m.status === 'failed' ? `Failed: ${m.error}` : m.subject }));
         (replies || []).forEach((r) => ev.push({ at: r.receivedAt, pid: p._id, sub: 'replies', kind: 'reply', title: `Reply from ${from(r, who)}${from(r, who) !== who ? ` (to the email sent to ${who})` : ''}${r.isAutoReply ? ' (auto-reply)' : ''}`, text: r.snippet || r.subject }));

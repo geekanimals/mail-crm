@@ -20,7 +20,11 @@ import {
   estimatePdf,
   estimateTotals,
   fileName,
+  financialYear,
   fillTemplate,
+  claimEstimateNumber,
+  setNextEstimateNumber,
+  estimateNumberUsed,
   giveBackEstimateNumber,
   inWords,
   inr,
@@ -43,16 +47,27 @@ export async function flowFor(companyId) {
   if (!company) return null;
   const st = await docSettings();
   const agreement = docs.find((d) => d.kind === 'agreement' && d.status !== 'replaced') || null;
-  const estimate = docs.find((d) => d.kind === 'estimate' && d.status !== 'replaced') || null;
+  // a company can have several bills (campaign 1, campaign 2, a hamper order …): each is its own estimate with its own number
+  const estimates = docs.filter((d) => d.kind === 'estimate' && d.status !== 'replaced');
+  const estimate = estimates[0] || null; // the newest
+  const bills = estimates.filter((d) => ['sent', 'outside'].includes(d.status)).reverse(); // oldest first
   const agreed = Boolean(agreement && ['accepted', 'outside'].includes(agreement.status));
-  const estimateSent = Boolean(estimate && ['sent', 'outside'].includes(estimate.status));
-  const total = estimate?.estimate?.total || 0;
+  const estimateSent = bills.length > 0;
+  const total = Math.round(bills.reduce((n, d) => n + (d.estimate?.total || 0), 0) * 100) / 100;
+  const subtotal = Math.round(bills.reduce((n, d) => n + (d.estimate?.subtotal || 0), 0) * 100) / 100;
+  // TDS the client deducts: each line's % (set when their payment came), on the amount without GST
+  const tdsTotal = Math.round(bills.reduce((n, d) => n + (d.estimate?.items || []).reduce((m, it) => m + ((it.amount || 0) * (it.tds || 0)) / 100, 0), 0) * 100) / 100;
   const paid = (company.payments || []).reduce((n, p) => n + (p.amount || 0), 0);
   const advanceDue = Math.round((total * (st.advancePercent || 50)) / 100);
   return {
     company: { _id: company._id, name: company.name, stage: company.stage, billing: company.billing || {}, payments: company.payments || [] },
     agreement,
     estimate,
+    estimateDraft: estimates.find((d) => d.status === 'draft') || null,
+    bills,
+    subtotal,
+    tdsTotal,
+    tdsAsked: (company.payments || []).some((p) => p.tdsAt),
     history: docs,
     agreed,
     estimateSent,
@@ -175,8 +190,18 @@ router.put(
       else if (typeof b.html === 'string') d.html = cleanHtml(b.html);
     } else {
       const e = b.estimate || {};
+      // the number can be typed by hand (for example one already used on a bill made outside the CRM): it must be unique
+      if (b.number !== undefined && str(b.number, 40).toUpperCase() !== d.number) {
+        const n = str(b.number, 40).toUpperCase();
+        if (!n) throw fail(400, 'Enter the estimate number');
+        if (await estimateNumberUsed(n, d._id)) throw fail(400, `${n} is already used by another estimate. Choose another number.`);
+        await giveBackEstimateNumber(d.number); // the automatic number goes back if it was the last one taken
+        await claimEstimateNumber(n);
+        d.number = n;
+      }
       const t = estimateTotals({ items: Array.isArray(e.items) ? e.items.slice(0, 30) : d.estimate.items, gstRate: e.gstRate ?? d.estimate.gstRate });
       d.estimate = {
+        title: str(e.title ?? d.estimate.title, 120),
         date: /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : d.estimate.date,
         billTo: { name: str(e.billTo?.name ?? d.estimate.billTo?.name, 300), address: str(e.billTo?.address ?? d.estimate.billTo?.address, 1000), gst: str(e.billTo?.gst ?? d.estimate.billTo?.gst, 40).toUpperCase() },
         terms: Array.isArray(e.terms) ? e.terms.map((x) => str(x, 500)).filter(Boolean).slice(0, 15) : d.estimate.terms,
@@ -274,7 +299,6 @@ router.post(
       // Needs you: "Has the advance come?" (stays until answered)
       const st = await docSettings();
       const due = Math.round((d.estimate.total * (st.advancePercent || 50)) / 100);
-      await Action.updateMany({ kind: 'payment', company: d.company, status: 'open' }, { $set: { status: 'dismissed', decidedBy: 'CRM', decidedAt: new Date(), decision: { note: 'A newer estimate was sent' } } });
       await Action.create({ kind: 'payment', company: d.company, emailAt: d.sentAt, quote: `Estimate ${d.number} sent to ${d.sentTo} on ${dmy(ymdIst(d.sentAt))}.\nTotal ₹${inr(d.estimate.total)} (${inWords(d.estimate.total)}).`, suggestion: { type: 'payment', note: `${st.advancePercent || 50}% advance = ₹${inr(due)}` }, decision: { estimate: d.number, docId: String(d._id), due, total: d.estimate.total } });
     }
     res.json({ ...d.toObject(), reviewUrl: link });
@@ -306,7 +330,8 @@ router.post(
     const st = await docSettings();
     const af = f.agreement?.fields || {};
     const creators = Number(af.creators) || 0;
-    const items = creators ? [{ desc: `${creators} Barter Influencer`, qty: creators, rate: 1000 }, { desc: 'Platform Fees', rate: 10000 }] : [{ desc: '', qty: 1, rate: 0 }];
+    const first = !f.bills.length; // the first bill is filled from the agreement; another bill (campaign 2, a hamper …) starts empty
+    const items = first && creators ? [{ desc: `${creators} Barter Influencer`, qty: creators, rate: 1000 }, { desc: 'Platform Fees', rate: 10000 }] : [{ desc: '', qty: 1, rate: 0 }];
     const to = await defaultTo(company._id);
     const number = await takeEstimateNumber();
     const t = estimateTotals({ items, gstRate: 18 });
@@ -314,7 +339,7 @@ router.post(
       company: company._id,
       kind: 'estimate',
       number,
-      estimate: { date: ymdIst(), billTo: { name: company.billing?.legalName || af.clientName || company.name, address: company.billing?.address || '', gst: company.billing?.gst || '' }, terms: st.estimateTerms, ...t },
+      estimate: { title: first ? 'Campaign' : `Bill ${f.bills.length + 1}`, date: ymdIst(), billTo: { name: company.billing?.legalName || af.clientName || company.name, address: company.billing?.address || '', gst: company.billing?.gst || '' }, terms: st.estimateTerms, ...t },
       mail: {
         to: f.agreement?.mail?.to || to.to,
         cc: f.agreement?.mail?.cc || '',
@@ -336,11 +361,24 @@ router.post(
     const kind = req.body?.kind === 'estimate' ? 'estimate' : 'agreement';
     const note = str(req.body?.note, 500);
     if (kind === 'estimate') {
-      const total = Math.round(Number(String(req.body?.total || '').replace(/[,₹\s]/g, '')) || 0);
-      if (!(total > 0)) throw fail(400, 'Enter the estimate total (with GST)');
-      const noGst = req.body?.noGst === true;
-      const gst = checkGst(req.body?.gst, noGst);
-      const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', number: str(req.body?.number, 40), estimate: { date: ymdIst(), billTo: { name: company.billing?.legalName || company.name, gst }, noGst, items: [], total, subtotal: total, gst: 0 }, outside: { note, by: who(req), at: new Date() }, by: who(req) });
+      // a bill made outside the CRM: its number, what it was for and its lines, like a bill made here (no PDF is made)
+      const b = req.body || {};
+      const number = str(b.number, 40).toUpperCase();
+      if (!number) throw fail(400, 'Enter the estimate number written on that bill');
+      if (await estimateNumberUsed(number)) throw fail(400, `${number} is already used by another estimate. Check the number.`);
+      let t;
+      if (Array.isArray(b.items) && b.items.some((x) => String(x?.desc || '').trim() || Number(String(x?.amount ?? x?.rate ?? '').replace(/[,₹\s]/g, '')))) {
+        t = estimateTotals({ items: b.items.slice(0, 30), gstRate: b.gstRate ?? 18 });
+      } else {
+        const total = Math.round(Number(String(b.total || '').replace(/[,₹\s]/g, '')) || 0); // only the total (older way)
+        t = { items: [], subtotal: total, gstRate: 0, gst: 0, total };
+      }
+      if (!(t.total > 0)) throw fail(400, 'Add the lines of the bill (the total is zero)');
+      const noGst = b.noGst === true;
+      const gst = checkGst(b.gst, noGst);
+      await claimEstimateNumber(number);
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : ymdIst();
+      const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', number, estimate: { title: str(b.title, 120), date, billTo: { name: company.billing?.legalName || company.name, gst }, noGst, ...t }, outside: { note, by: who(req), at: new Date() }, by: who(req) });
       if (gst) await Company.updateOne({ _id: company._id }, { $set: { 'billing.gst': gst } });
       return res.status(201).json(d);
     }
@@ -350,18 +388,67 @@ router.post(
 );
 
 /* ---------------- the payment ---------------- */
-export async function recordPayment(companyId, { amount, date, reference, by }) {
+/**
+ * TDS the client deducted, read from their payment / invoice: a % for each bill line (on the amount without GST).
+ * rates: { "<docId>:<line index>": 2, … }; share: the % of the bills this payment is for (the advance = 50).
+ * The %s are kept on the bill lines (asked again next time with them filled in) and the ₹ worked out for this payment.
+ */
+async function tdsFor(f, rates = {}, share = 100) {
+  const lines = [];
+  for (const d of f.bills) {
+    const doc = await ClientDoc.findById(d._id);
+    let changed = false;
+    (doc.estimate.items || []).forEach((it, i) => {
+      const key = `${doc._id}:${i}`;
+      if (rates[key] !== undefined) {
+        const r = Math.max(0, Math.min(30, Number(rates[key]) || 0));
+        if ((it.tds || 0) !== r) {
+          it.tds = r || undefined;
+          changed = true;
+        }
+      }
+      const rate = it.tds || 0;
+      lines.push({ doc: String(doc._id), number: doc.number, desc: it.desc || '', amount: it.amount || 0, rate, tds: Math.round(((it.amount || 0) * rate) / 100 * 100) / 100 });
+    });
+    if (changed) {
+      doc.markModified('estimate');
+      await doc.save();
+    }
+  }
+  const tdsTotal = Math.round(lines.reduce((n, l) => n + l.tds, 0) * 100) / 100;
+  const sh = Math.max(1, Math.min(100, Number(share) || 100));
+  return { tdsLines: lines.filter((l) => l.rate > 0), tdsTotal, share: sh, tds: Math.round((tdsTotal * sh) / 100), tdsAt: new Date() };
+}
+
+export async function recordPayment(companyId, { amount, date, reference, by, tds, share }) {
   const a = Math.round(Number(String(amount ?? '').replace(/[,₹\s]/g, '')) || 0);
   if (!(a > 0)) throw fail(400, 'Enter the amount received');
   const f = await flowFor(companyId);
   if (!f) throw fail(404, 'Company not found');
   if (!f.estimateSent) throw fail(400, 'The estimate must be sent first');
-  const p = { kind: 'advance', amount: a, date: /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : ymdIst(), reference: str(reference, 120), estimate: f.estimate?.number || '', by, at: new Date() };
+  const p = { kind: 'advance', amount: a, date: /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : ymdIst(), reference: str(reference, 120), estimate: f.bills.map((b) => b.number).filter(Boolean).join(', '), by, at: new Date() };
+  if (tds && typeof tds === 'object') Object.assign(p, await tdsFor(f, tds, share));
   await Company.updateOne({ _id: companyId }, { $push: { payments: p } });
   await Action.updateMany({ kind: 'payment', company: companyId, status: 'open' }, { $set: { status: 'done', decidedBy: by, decidedAt: new Date(), decision: { choice: 'received', ...p } } });
-  await notify('action', null, { text: `Payment ₹${inr(a)} received from ${f.company.name}. Finish the checklist and create the account.` }).catch(() => {});
+  await notify('action', null, { text: `Payment ₹${inr(a)} received from ${f.company.name}.${p.tdsAt ? '' : ' Fill in the TDS they deducted on the company page.'} Finish the checklist and create the account.` }).catch(() => {});
   return p;
 }
+// the TDS of a payment already saved (for example one marked received in Needs you): asked on the company page
+router.put(
+  '/company/:id/payment/:index/tds',
+  ah(async (req, res) => {
+    const company = await Company.findById(checkId(req.params.id));
+    if (!company) throw fail(404, 'Company not found');
+    const i = Number(req.params.index);
+    const p = company.payments?.[i];
+    if (!p) throw fail(404, 'Payment not found');
+    const f = await flowFor(company._id);
+    Object.assign(p, await tdsFor(f, req.body?.tds || {}, req.body?.share));
+    company.markModified('payments');
+    await company.save();
+    res.json(await flowFor(company._id));
+  })
+);
 router.post(
   '/company/:id/payment',
   ah(async (req, res) => {
@@ -396,6 +483,7 @@ router.put(
       st.advancePercent = n;
     }
     await saveDocSettings(st);
+    if (b.nextSeq !== undefined && String(b.nextSeq).trim() !== '' && `${st.estimatePrefix}${financialYear()}-${String(Number(b.nextSeq)).padStart(3, '0')}` !== (await peekEstimateNumber())) await setNextEstimateNumber(b.nextSeq);
     res.json({ ...st, nextEstimateNumber: await peekEstimateNumber() });
   })
 );

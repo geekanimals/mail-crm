@@ -635,6 +635,9 @@ async function handleMessage(client, m) {
   const reply = await markReplied(contact, { enrollment, from, subject, snippet: newText(parsed.text), messageId: env.messageId, at, pipeline: false });
   if (reply) {
     await onReply(contact, verdict, { reply, quote: said, at }).catch((e) => console.error('[needs-you]', e.message));
+    // a phone number in their reply (signature etc.) is saved on this person; LinkedIn follow-ups wait (the talk is on email)
+    await (await import('./phones.js')).addPhonesFromEmail(contact._id, newText(parsed.text), { at }).catch((e) => console.error('[phones]', e.message));
+    await (await import('./linkedin.js')).onEmailReply(contact._id, said).catch((e) => console.error('[linkedin]', e.message));
     // a calendar invite in the email (Google Meet / Zoom / Teams): a meeting suggestion
     for (const ev of invitesIn(parsed)) {
       await suggestMeeting({ contact: await Contact.findById(contact._id).lean(), at: ev.start, source: 'invite', quote: ev.title || said, reply, calendarUid: ev.uid, cancelled: ev.cancelled }).catch((e) => console.error('[invite]', e.message));
@@ -825,6 +828,11 @@ export async function fillCompaniesFromSheets() {
 export function startWorker() {
   cron.schedule('*/5 * * * *', () => runScheduled().catch((e) => console.error('[scheduled]', e.message))); // planned follow-ups from Needs you
   cron.schedule('*/15 * * * *', () => askMeetingOutcomes().catch((e) => console.error('[meetings]', e.message))); // "How was the meeting?"
+  // LinkedIn: one morning note in the bell with today's follow-ups (9:30 IST, or the first run after it)
+  cron.schedule('*/30 * * * *', async () => {
+    const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date()));
+    if (h >= 9 && h < 20) await (await import('./linkedin.js')).linkedinDigest().catch((e) => console.error('[linkedin]', e.message));
+  });
   cron.schedule('7,37 * * * *', () => syncCalendars().catch((e) => console.error('[calendar]', e.message))); // meetings from the calendars (CALENDAR_ICS_URLS)
   setTimeout(() => syncCalendars().catch((e) => console.error('[calendar]', e.message)), 30000);
   setTimeout(async () => {
@@ -833,9 +841,10 @@ export function startWorker() {
         console.log('[referrals] questions made for earlier referrals:', await backfillReferrals());
         await setSetting('referral_actions_v', 2);
       }
-      if ((await getSetting('company_sheet_fill_v', 0)) < 1) {
+      // v2: the company LinkedIn page is found in any column (only empty boxes are filled)
+      if ((await getSetting('company_sheet_fill_v', 0)) < 2) {
         await fillCompaniesFromSheets();
-        await setSetting('company_sheet_fill_v', 1);
+        await setSetting('company_sheet_fill_v', 2);
       }
     } catch (e) {
       console.error('[companies]', e.message);

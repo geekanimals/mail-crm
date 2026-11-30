@@ -14,7 +14,9 @@ const contactSchema = new Schema(
     company: { type: String, default: '' }, // company name as written in the sheet
     companyId: { type: id, ref: 'Company', index: true }, // the company / account this person belongs to
     title: { type: String, default: '' }, // designation
-    phone: { type: String, default: '' },
+    phone: { type: String, default: '' }, // the main number (= phones[0])
+    // every number of this person: from the sheet, typed by hand, or read from their email
+    phones: [{ _id: false, number: String, label: String, source: String, at: Date }],
     linkedin: { type: String, default: '' },
     website: { type: String, default: '' },
     industry: { type: String, default: '' },
@@ -91,7 +93,23 @@ export const Company = model(
       // billing details for the agreement and the estimate (Bill To)
       billing: { legalName: { type: String, default: '' }, address: { type: String, default: '' }, gst: { type: String, default: '' } },
       // payments received before it became an account (the advance after the estimate)
-      payments: [{ kind: { type: String, default: 'advance' }, amount: Number, date: String, reference: String, estimate: String, by: String, at: { type: Date, default: () => new Date() } }],
+      payments: [
+        {
+          kind: { type: String, default: 'advance' },
+          amount: Number,
+          date: String,
+          reference: String,
+          estimate: String,
+          by: String,
+          at: { type: Date, default: () => new Date() },
+          // TDS the client deducted (asked when the payment comes): the % of each bill line (without GST)
+          share: Number, // % of the bills this payment is for (50 = the advance)
+          tds: Number, // TDS deducted on this payment (₹)
+          tdsTotal: Number, // TDS on the whole bills (₹)
+          tdsLines: [{ _id: false, doc: String, number: String, desc: String, amount: Number, rate: Number, tds: Number }],
+          tdsAt: Date,
+        },
+      ],
     },
     { timestamps: true }
   )
@@ -191,11 +209,12 @@ export function companyFromSheet(fields = []) {
     return '';
   };
   const hq = get(['headcount evidence', 'headcount']).match(/\bHQ\s+([^()]+?)\s*(?:\(|$)/i)?.[1]?.replace(/[,\s]+$/, '') || '';
-  const li = get(['linkedin url', 'company linkedin', 'company linkedin url', 'linkedin']);
+  // the company page link, from whichever column has it (a "LinkedIn URL" column often holds the person's profile)
+  const li = fields.map((f) => String(f?.v ?? '').trim()).find((v) => /^(https?:\/\/)?([a-z]{2,3}\.)?linkedin\.com\/(company|school|showcase)\//i.test(v)) || '';
   return {
     industry: get(['service category', 'industry', 'category', 'sector']),
     location: get(['location', 'city', 'hq', 'headquarters']) || hq,
-    linkedin: /linkedin\.com\/company/i.test(li) ? li : '',
+    linkedin: li ? (/^https?:/i.test(li) ? li : `https://${li}`).slice(0, 300) : '',
     website: get(['website', 'company website']),
   };
 }

@@ -26,6 +26,7 @@ import ideaRoutes from './routes/ideas.js';
 import newsletterRoutes from './routes/newsletter.js';
 import newsletterPublic from './routes/newsletter-public.js';
 import documentRoutes from './routes/documents.js';
+import linkedinRoutes from './routes/linkedin.js';
 import agreementPublic from './routes/agreement-public.js';
 import { admin as websiteLeadRoutes, hook as websiteLeadHook } from './routes/website-leads.js';
 import insightsRoutes, { ensureDefaultAccounts, insightsOAuthRoutes, startMetaTimer } from './insights/index.js';
@@ -85,6 +86,7 @@ app.use('/api/companies', ...admin, companyRoutes);
 app.use('/api/team', ...admin, teamRoutes);
 app.use('/api/hr', ...admin, hrRoutes);
 app.use('/api/newsletter', ...admin, newsletterRoutes);
+app.use('/api/linkedin', ...admin, linkedinRoutes); // LinkedIn follow-ups board
 app.use('/api/documents', ...admin, documentRoutes); // agreement -> estimate -> payment before an account
 app.use('/api/website-leads', requireAuth, websiteLeadRoutes); // admin: every form; an employee: the forms given to them (checked inside)
 app.use('/api', ...admin, dashboardRoutes);

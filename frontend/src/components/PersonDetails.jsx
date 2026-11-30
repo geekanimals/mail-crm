@@ -3,8 +3,9 @@
 // planned + sent emails and replies. The same view everywhere: the lead page, and as a side panel.
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { LuExternalLink, LuPause, LuPencil, LuPlay } from 'react-icons/lu';
+import { LuArrowDownLeft, LuArrowUpRight, LuExternalLink, LuLinkedin, LuPause, LuPencil, LuPhone, LuPlay, LuPlus, LuTrash2 } from 'react-icons/lu';
 import { api, campaignName, date, notify, stepName } from '@/lib/api';
+import { LiPerson, liWhen } from '@/components/LinkedIn';
 
 export const DONE = { completed: 'All emails sent', replied: 'Stopped - replied', unsubscribed: 'Stopped - unsubscribed', bounced: 'Stopped - bounced', failed: 'Stopped - error', stopped: 'Stopped' };
 // "Mon, 26 Oct" (+ ", 9:00 am" for the next send)
@@ -43,7 +44,7 @@ export const DETAILS = [
   ['location', 'Location'], ['signal', 'Buying signal'], ['referredBy', 'Referred by'], ['leadDate', 'Lead date'], ['source', 'Source'], ['batch', 'Upload'],
 ];
 export const EDITABLE = [
-  ['name', 'Name'], ['email', 'Email'], ['company', 'Company'], ['title', 'Designation'], ['phone', 'Phone'], ['linkedin', 'LinkedIn'],
+  ['name', 'Name'], ['email', 'Email'], ['company', 'Company'], ['title', 'Designation'], ['linkedin', 'LinkedIn'],
   ['website', 'Website'], ['industry', 'Industry'], ['location', 'Location'], ['signal', 'Buying signal'], ['referredBy', 'Referred by'], ['leadDate', 'Lead date'], ['notes', 'Notes'],
 ];
 // columns from the uploaded sheets that already have their own column in the table
@@ -51,10 +52,17 @@ export const CORE = /^(dm_)?(name|e-?mail|phone|mobile|title|designation|linkedi
 // nicer column names (the CRM only sends emails, so "Email/Linkedin Sent Date" -> "Email Sent Date")
 export const label = (k) => String(k).replace(/\s*\/\s*linked\s*in(?=\s*sent)/i, '').replace(/_/g, ' ').trim();
 export const isUrl = (v) => /^https?:\/\/\S+$/i.test(String(v || '').trim());
+// a link saved without https:// (linkedin.com/in/…) still opens
+const asUrl = (k, v) => (['linkedin', 'website'].includes(k) && v && !isUrl(v) && /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(String(v).trim()) ? `https://${String(v).trim()}` : v);
+const telHref = (n) => `tel:${String(n).replace(/[^\d+]/g, '')}`;
+const waHref = (n) => {
+  const d = String(n).replace(/\D/g, '');
+  return `https://wa.me/${d.length === 10 ? `91${d}` : d}`;
+};
 export const Value = ({ v }) => (isUrl(v) ? <a href={v.trim()} target="_blank" rel="noopener noreferrer" className="ct-link">{v.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)} <LuExternalLink /></a> : <span>{v}</span>);
 
 
-const TABS = [['overview', 'Overview'], ['emails', 'Emails'], ['replies', 'Replies'], ['sheet', 'Sheet details']];
+const TABS = [['overview', 'Overview'], ['activity', 'All activity'], ['emails', 'Emails'], ['replies', 'Replies'], ['linkedin', 'LinkedIn'], ['sheet', 'Sheet details']];
 
 /** inline: a card on the page (the lead page). Otherwise a side panel over the page, closed with onClose.
  *  tab (lead page): show one part at a time (overview / emails / replies / sheet) with a tab bar; onTab changes it.
@@ -84,10 +92,11 @@ export default function PersonDetails({ id, inline = false, onClose, onChanged, 
   };
   const startEdit = () => {
     const oc = open.contact;
-    setEdit({ ...Object.fromEntries(EDITABLE.map(([k]) => [k, oc[k] || ''])), fields: (oc.fields || []).map((f) => ({ k: f.k, v: f.v })) });
+    setEdit({ ...Object.fromEntries(EDITABLE.map(([k]) => [k, oc[k] || ''])), phones: (open.phones || []).map((p) => ({ ...p })), fields: (oc.fields || []).map((f) => ({ k: f.k, v: f.v })) });
     if (tab && tab !== 'overview') onTab?.('overview');
   };
   const setField = (i, v) => setEdit({ ...edit, fields: edit.fields.map((f, j) => (j === i ? { ...f, v } : f)) });
+  const setPhone = (i, patch) => setEdit({ ...edit, phones: edit.phones.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
   const saveEdit = async (e) => {
     e.preventDefault();
     try {
@@ -231,6 +240,19 @@ export default function PersonDetails({ id, inline = false, onClose, onChanged, 
               </label>
             ))}
           </div>
+          <h3>Phone numbers</h3>
+          <p className="muted small">The first number is the main one. Numbers found in their emails are added here on their own.</p>
+          <div className="ct-phones-edit">
+            {edit.phones.map((p, i) => (
+              <div key={i} className="row ct-phone-row">
+                <input value={p.number} placeholder="+91 98765 43210" onChange={(e) => setPhone(i, { number: e.target.value })} />
+                <input value={p.label || ''} placeholder="Label (Mobile, Office, WhatsApp…)" onChange={(e) => setPhone(i, { label: e.target.value })} />
+                {i > 0 && <button type="button" className="btn ghost sm" onClick={() => setEdit({ ...edit, phones: [edit.phones[i], ...edit.phones.filter((_, j) => j !== i)] })}>Make main</button>}
+                <button type="button" className="btn ghost sm" title="Remove" onClick={() => setEdit({ ...edit, phones: edit.phones.filter((_, j) => j !== i) })}><LuTrash2 /></button>
+              </div>
+            ))}
+            <button type="button" className="btn ghost sm" onClick={() => setEdit({ ...edit, phones: [...edit.phones, { number: '', label: '', source: 'manual' }] })}><LuPlus /> Add a number</button>
+          </div>
           {edit.fields.length > 0 && (
             <>
               <h3>All details from the sheet</h3>
@@ -255,13 +277,37 @@ export default function PersonDetails({ id, inline = false, onClose, onChanged, 
           <h3>Details</h3>
           <dl className="ct-dl">
             <dt>Email</dt><dd>{oc.email || '—'}</dd>
-            {DETAILS.filter(([k]) => oc[k]).map(([k, l]) => (
-              <div key={k} className="ct-pair"><dt>{l}</dt><dd><Value v={k === 'source' || k === 'batch' ? campaignName(oc[k]) : oc[k]} /></dd></div>
+            <div className="ct-pair">
+              <dt>Phone</dt>
+              <dd>
+                {!open.phones?.length ? <span className="muted">— <button type="button" className="ct-tablink" onClick={startEdit}>add a number</button></span> : (
+                  <div className="ct-phones">
+                    {open.phones.map((p, i) => (
+                      <span key={i} className="ct-phone">
+                        <a href={telHref(p.number)}><LuPhone /> {p.number}</a>
+                        <a href={waHref(p.number)} target="_blank" rel="noopener noreferrer" className="ct-wa">WhatsApp</a>
+                        {(p.label || p.source === 'email') && <small>{p.label || 'From their email'}{i === 0 && open.phones.length > 1 ? ' · main' : ''}</small>}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </dd>
+            </div>
+            {DETAILS.filter(([k]) => oc[k] && k !== 'phone').map(([k, l]) => (
+              <div key={k} className="ct-pair"><dt>{l}</dt><dd><Value v={k === 'source' || k === 'batch' ? campaignName(oc[k]) : asUrl(k, oc[k])} /></dd></div>
             ))}
           </dl>
           {oc.notes && <><h3>Notes</h3><p className="ct-notes">{oc.notes}</p></>}
         </>
       )}
+
+      {show('linkedin') && !edit && (
+        <>
+          {!tab && <h3><LuLinkedin /> LinkedIn</h3>}
+          <LiPerson contactId={id} name={oc.name || oc.email} onChanged={() => { load(); onChanged?.(); }} />
+        </>
+      )}
+      {tab === 'activity' && <Activity open={open} contactId={id} />}
 
       {tab === 'sheet' && !oc.fields?.length && <p className="muted small">No extra columns from a sheet for this person.</p>}
       {!edit && show('sheet') && oc.fields?.length > 0 && (
@@ -301,7 +347,56 @@ export default function PersonDetails({ id, inline = false, onClose, onChanged, 
   );
 }
 
+/** everything with this person in time order: emails out, replies in, emails by hand, LinkedIn steps */
+function Activity({ open, contactId }) {
+  const [li, setLi] = useState(null);
+  useEffect(() => {
+    api(`/api/linkedin/contact/${contactId}`).then((r) => setLi(r.lead)).catch(() => setLi(null));
+  }, [contactId]);
+  const out = new Set(['request_sent', 'message_sent', 'followup_sent']);
+  const inn = new Set(['accepted', 'replied', 'email_reply']);
+  const items = [
+    ...(open.emails || []).map((m) => ({ at: m.sentAt, dir: 'out', ch: 'Email', title: `${stepName(m.step, m.kind)}${m.status === 'failed' ? ' (failed)' : ''}`, text: m.subject, extra: m.openedAt ? 'opened' : '' })),
+    ...(open.manual || []).map((m) => ({ at: m.sentAt, dir: 'out', ch: 'Email', title: 'Sent by hand', text: [m.subject, m.snippet].filter(Boolean).join(' – ') })),
+    ...(open.replies || []).map((r) => ({ at: r.receivedAt, dir: 'in', ch: 'Email', title: r.isAutoReply ? 'Auto-reply' : 'Their reply', text: r.snippet || r.subject })),
+    ...((li?.history || []).filter((h) => h.type !== 'email_reply').map((h) => ({ at: h.at, dir: out.has(String(h.type).split(':')[0]) ? 'out' : inn.has(h.type) ? 'in' : 'note', ch: 'LinkedIn', title: h.text, text: h.note }))),
+  ].filter((x) => x.at).sort((a, b) => new Date(b.at) - new Date(a.at));
+  const sent = items.filter((x) => x.dir === 'out').length;
+  const got = items.filter((x) => x.dir === 'in').length;
+  return (
+    <div className="ct-activity">
+      <p className="muted small">{sent} sent · {got} received{li ? ` · LinkedIn: ${li.next || li.stage}` : ''}</p>
+      {items.length === 0 && <p className="muted small">Nothing yet.</p>}
+      {items.map((x, i) => (
+        <div key={i} className={`ct-act ${x.dir}`}>
+          <span className="ct-act-ic">{x.dir === 'out' ? <LuArrowUpRight /> : x.dir === 'in' ? <LuArrowDownLeft /> : '•'}</span>
+          <div>
+            <b>{x.ch === 'LinkedIn' ? <LuLinkedin /> : null} {x.title}</b> <small>{x.ch} · {liWhen(x.at)}{x.extra ? ` · ${x.extra}` : ''}</small>
+            {x.text && <p>{x.text}</p>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export const ctCss = `
+.ct-phones { display: flex; flex-direction: column; gap: 4px; }
+.ct-phone { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ct-phone a { display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none; font-weight: 600; }
+.ct-phone a.ct-wa { font-weight: 500; font-size: 12px; color: #15803d; border: 1px solid #bbf7d0; border-radius: 99px; padding: 1px 8px; }
+.ct-phone small { color: #64748b; font-size: 12px; }
+.ct-phones-edit { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.ct-phone-row { gap: 6px; flex-wrap: wrap; }
+.ct-phone-row input { flex: 1 1 160px; padding: 8px 10px; border-radius: 10px; border: 1px solid #cbd5e1; font: inherit; }
+.ct-activity { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ct-act { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 12px; background: #f8fafc; }
+.ct-act.in { background: #f0fdf4; } .ct-act.out { background: #f0f9ff; }
+.ct-act-ic { width: 26px; height: 26px; border-radius: 99px; display: grid; place-items: center; background: #fff; flex: none; color: #0369a1; }
+.ct-act.in .ct-act-ic { color: #15803d; }
+.ct-act b { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; }
+.ct-act small { color: #64748b; font-size: 12px; }
+.ct-act p { margin: 3px 0 0; font-size: 13px; color: #334155; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ct-bounce { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; width: 240px; max-width: 60vw; }
 .ct-bounce b { font-size: 11.5px; color: #b45309; }
 .ct-bounce i { font-style: normal; font-size: 11px; color: #78716c; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

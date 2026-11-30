@@ -35,7 +35,7 @@ export default function DocSettings() {
     () =>
       api('/api/documents/settings/all')
         .then((r) => {
-          setS({ ...r, estimateTermsText: (r.estimateTerms || []).join('\n') });
+          setS({ ...r, estimateTermsText: (r.estimateTerms || []).join('\n'), nextSeq: undefined });
           tpl.current = r.agreementTemplate;
           setInit(r.agreementTemplate);
           setKey((k) => k + 1);
@@ -51,7 +51,7 @@ export default function DocSettings() {
     try {
       await api('/api/documents/settings/all', {
         method: 'PUT',
-        body: { agreementTemplate: tpl.current, agreementFields: s.agreementFields, signatory: s.signatory, geek: s.geek, bank: s.bank, estimateTerms: s.estimateTermsText.split('\n'), advancePercent: s.advancePercent },
+        body: { agreementTemplate: tpl.current, agreementFields: s.agreementFields, signatory: s.signatory, geek: s.geek, bank: s.bank, estimateTerms: s.estimateTermsText.split('\n'), advancePercent: s.advancePercent, ...(s.nextSeq ? { nextSeq: s.nextSeq } : {}) },
       });
       notify('Saved');
       load();
@@ -97,7 +97,10 @@ export default function DocSettings() {
       </div>
 
       <h3>Estimate</h3>
-      <p className="muted small">Next number: <b>{s.nextEstimateNumber}</b> (one series per financial year; a new series starts each April).</p>
+      <p className="muted small">Next number: <b>{s.nextEstimateNumber}</b> (one series per financial year; a new series starts each April). Each estimate can also get its own number by hand when it is made.</p>
+      <div className="ds-grid">
+        <label className="field">Next estimate number (only the last digits)<input inputMode="numeric" value={s.nextSeq ?? String(Number(String(s.nextEstimateNumber || '').match(/(\d+)$/)?.[1]) || '')} onChange={(e) => set('nextSeq', e.target.value.replace(/\D/g, ''))} placeholder="17" /></label>
+      </div>
       <div className="ds-grid">
         <label className="field">Company name<input value={s.geek?.name || ''} onChange={(e) => set('geek', { ...s.geek, name: e.target.value })} /></label>
         <label className="field">GSTIN<input value={s.geek?.gstin || ''} onChange={(e) => set('geek', { ...s.geek, gstin: e.target.value })} /></label>

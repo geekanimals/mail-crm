@@ -154,6 +154,11 @@ router.get(
     ]);
     const info = await followUpInfo(items);
     for (const c of items) c.followUp = info[String(c._id)] || null;
+    // who is in LinkedIn follow-ups (and where)
+    const { LinkedinLead } = await import('../linkedin.js');
+    const lis = await LinkedinLead.find({ contact: { $in: items.map((c) => c._id) } }).select('contact stage followups nextAt').lean();
+    const liOf = new Map(lis.map((l) => [String(l.contact), l]));
+    for (const c of items) c.li = liOf.get(String(c._id)) || null;
     res.json({ items, total, page, pages: Math.ceil(total / limit) || 1, counts: Object.fromEntries(counts.map((c) => [c._id, c.n])), seqCounts: { running, paused }, batches: batches.filter(Boolean) });
   })
 );
@@ -215,7 +220,8 @@ router.get(
       planned.push({ subject: fill(m.subject?.trim() || (i === 0 ? '' : `Re: ${first.replace(/^re:\s*/i, '')}`), contact), body: fill(withSignature(m.body), contact) });
     }
     const followUp = (await followUpInfo([contact]))[String(contact._id)] || null;
-    res.json({ contact, emails, manual, replies: replies.map((r) => ({ ...r, snippet: newText(r.snippet) || r.snippet })), planned, followUp });
+    const { phoneList } = await import('../phones.js');
+    res.json({ contact, phones: phoneList(contact), emails, manual, replies: replies.map((r) => ({ ...r, snippet: newText(r.snippet) || r.snippet })), planned, followUp });
   })
 );
 
@@ -514,6 +520,16 @@ router.put(
     }
     for (const [k, v] of Object.entries(changed)) c[k] = k === 'email' && !v ? undefined : v;
     c.fields = list;
+    // all the numbers (edited list): the first one is the main number
+    if (Array.isArray(body.phones)) {
+      const { normalPhone } = await import('../phones.js');
+      const seen = new Set();
+      c.phones = body.phones
+        .map((p) => ({ number: normalPhone(p?.number) || str(p?.number, 30), label: str(p?.label, 40), source: ['sheet', 'email', 'manual'].includes(p?.source) ? p.source : 'manual', at: p?.at ? new Date(p.at) : new Date() }))
+        .filter((p) => p.number && /\d{6,}/.test(p.number.replace(/\D/g, '')) && !seen.has(p.number.replace(/\D/g, '').slice(-10)) && seen.add(p.number.replace(/\D/g, '').slice(-10)))
+        .slice(0, 10);
+      c.phone = c.phones[0]?.number || '';
+    }
     if (body.subject !== undefined) c.customSubject = clean.customSubject;
     if (body.body !== undefined) c.customBody = clean.customBody;
 
@@ -558,6 +574,7 @@ router.delete(
     if (!c) throw fail(404, 'Contact not found');
     if (c.status !== 'new') await remember(c.email, c.status); // so a re-import won't email them again
     await stopAll(c._id, 'stopped');
+    await (await import('../linkedin.js')).LinkedinLead.deleteMany({ contact: c._id }); // their LinkedIn card goes too
     await c.deleteOne();
     res.json({ ok: true });
   })

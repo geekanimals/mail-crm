@@ -180,7 +180,7 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
       const cur = d.steps.findIndex((s) => s.key === d.step);
       const openTask = d.tasks.find((t) => t.step === d.step && t.status !== 'done');
       const mine = isAdmin || (openTask && me && String(openTask.user) === String(me));
-      const paid = d.payments.reduce((n, p) => n + p.amount, 0);
+      const paid = d.payments.reduce((n, p) => n + p.amount + (p.tds || 0), 0); // TDS the client deducted counts as paid
       const ownerOf = (k) => [...d.tasks].reverse().find((t) => t.step === k)?.name;
       return (
         <>
@@ -285,7 +285,7 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
           {(d.payments.length > 0 || d.caseStudyLink || d.content.some((c) => c.link)) && (
             <section className="dv-card">
               <h3>Payments and links</h3>
-              {d.payments.map((p) => <div key={p._id} className="dv-line"><b>{p.kind === 'advance' ? 'Advance' : 'Full payment'} {rupees(p.amount)}</b><span>{fullDay(p.date)}{p.reference ? ` · ref ${p.reference}` : ''} · {p.by}</span></div>)}
+              {d.payments.map((p) => <div key={p._id} className="dv-line"><b>{p.kind === 'advance' ? 'Advance' : 'Full payment'} {rupees(p.amount)}{p.tds ? ` + TDS ${rupees(p.tds)}` : ''}</b><span>{fullDay(p.date)}{p.reference ? ` · ref ${p.reference}` : ''} · {p.by}</span></div>)}
               {d.caseStudyLink && <div className="dv-line"><b>Case study</b><a href={d.caseStudyLink} target="_blank" rel="noopener noreferrer">{d.caseStudyLink}</a></div>}
               {d.content.filter((c) => c.link).map((c) => <div key={c.channel} className="dv-line"><b>{d.channels.find((x) => x.key === c.channel)?.label}</b><a href={c.link} target="_blank" rel="noopener noreferrer">{c.link}</a></div>)}
             </section>

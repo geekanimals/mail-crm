@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CORE, FollowUp, STAGE, Value, ctCss, label } from '@/components/PersonDetails';
-import { LuCalendarClock, LuChevronLeft, LuChevronRight, LuFileSpreadsheet, LuPause, LuPlay, LuUserPlus, LuX } from 'react-icons/lu';
+import { LuCalendarClock, LuChevronLeft, LuChevronRight, LuFileSpreadsheet, LuLinkedin, LuPause, LuPlay, LuUserPlus, LuX } from 'react-icons/lu';
+import { LI_NAME, LiAdd } from '@/components/LinkedIn';
 import { api, date, leadHref, num, notify } from '@/lib/api';
 
 const TABS = ['', 'new', 'contacted', 'replied', 'unsubscribed', 'bounced'];
@@ -31,6 +32,7 @@ export default function ContactsPage() {
   const [form, setForm] = useState(null);
   const [seq, setSeq] = useState(''); // running / paused / not in follow-ups
   const [picked, setPicked] = useState(() => new Set()); // selected people (ids)
+  const [liAdd, setLiAdd] = useState(null); // { ids, names } -> LinkedIn follow-up dialog
   const [allPicked, setAllPicked] = useState(false); // everyone in the current list, every page
   const [bulkDays, setBulkDays] = useState('');
   const [daysFor, setDaysFor] = useState(null); // { id, value } - the row whose days are being changed
@@ -244,6 +246,7 @@ export default function ContactsPage() {
               <button className="btn ghost sm" disabled={busy} onClick={() => followUps('gap', { gapDays: 0 })} title="Back to the campaign's default days">Default days</button>
               <button className="btn ghost sm" disabled={busy} onClick={() => followUps('pause')}><LuPause /> Pause</button>
               <button className="btn ghost sm" disabled={busy} onClick={() => followUps('play')}><LuPlay /> Play</button>
+              <button className="btn ghost sm" disabled={allPicked} title={allPicked ? 'Select people on the pages (not "all in this list")' : 'Put them on the LinkedIn board'} onClick={() => setLiAdd({ ids: [...picked], names: [] })}><LuLinkedin /> LinkedIn follow-up</button>
               <button className="btn ghost sm" onClick={clearPick}><LuX /> Clear</button>
             </div>
           </div>
@@ -303,6 +306,11 @@ export default function ContactsPage() {
                     <td data-label="Follow-ups" className="fu-cell">
                       <FollowUp f={c.followUp} />
                       <div className="row fu-row">
+                        {c.li ? (
+                          <Link href="/linkedin" className="ct-li on" title="Open the LinkedIn board"><LuLinkedin /> {LI_NAME[c.li.stage]}{c.li.stage === 'followup' ? ` · ${c.li.followups}` : ''}</Link>
+                        ) : (
+                          <button type="button" className="btn ghost sm ct-li" onClick={() => setLiAdd({ ids: [c._id], names: [c.name || c.email] })}><LuLinkedin /> LinkedIn follow-up</button>
+                        )}
                         {c.followUp?.status === 'active' && (
                           c.followUp.paused
                             ? <button className="btn ghost sm fu-play" disabled={busy} onClick={() => followUps('play', { ids: [c._id] })}><LuPlay /> Play</button>
@@ -322,7 +330,7 @@ export default function ContactsPage() {
                         )}
                       </div>
                     </td>
-                    <td data-label="Phone">{/^(none|n\/?a|-)$/i.test(c.phone || '') ? '—' : c.phone || '—'}</td>
+                    <td data-label="Phone">{String(c.phone || '').match(/\+?\d[\d\s-]{7,}\d/)?.[0] || '—'}</td>
                     <td data-label="LinkedIn">{empty(c.linkedin) ? '—' : <Value v={/^https?:/i.test(c.linkedin) ? c.linkedin : `https://${c.linkedin}`} />}</td>
                     <td data-label="Email status">
                       <span className={`badge ${c.status}`}>{c.status}</span>
@@ -359,12 +367,14 @@ export default function ContactsPage() {
           </div>
         )}
       </div>
-
+      {liAdd && <LiAdd ids={liAdd.ids} names={liAdd.names} onClose={() => setLiAdd(null)} onDone={() => { clearPick(); load(); }} />}
     </>
   );
 }
 
 const headCss = `
+.ct-li { display: inline-flex; align-items: center; gap: 4px; }
+a.ct-li.on { font-size: 12px; font-weight: 600; color: #0a66c2; background: #e8f3ff; border-radius: 99px; padding: 3px 9px; text-decoration: none; }
 .ct-head { position: relative; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .ct-sort { background: none; border: 0; padding: 0; font: inherit; font-weight: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .ct-sort i { font-style: normal; font-size: 10px; color: #94a3b8; }

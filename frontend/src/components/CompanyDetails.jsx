@@ -37,11 +37,12 @@ const fromSheet = (contacts) => {
     return '';
   };
   const hq = get(['headcount evidence', 'headcount']).match(/\bHQ\s+([^()]+?)\s*(?:\(|$)/i)?.[1]?.replace(/[,\s]+$/, '') || '';
-  const li = get(['linkedin url', 'company linkedin', 'company linkedin url', 'linkedin']);
+  // the company page link from whichever column has it ("LinkedIn URL" often holds the person's profile)
+  const li = contacts.flatMap((p) => p.fields || []).map((f) => String(f.v ?? '').trim()).find((v) => /^(https?:\/\/)?([a-z]{2,3}\.)?linkedin\.com\/(company|school|showcase)\//i.test(v)) || '';
   return {
     industry: get(['service category', 'industry', 'category', 'sector']),
     location: get(['location', 'city', 'hq', 'headquarters']) || hq,
-    linkedin: /linkedin\.com\/company/i.test(li) ? li : '',
+    linkedin: li ? (/^https?:/i.test(li) ? li : `https://${li}`) : '',
     website: get(['website', 'company website']),
   };
 };
@@ -236,7 +237,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
                   </label>
                 )}
               </div>
-              <p className="small muted">The agreement, the estimate{flow?.estimate?.number ? ` ${flow.estimate.number}` : ''} (₹{Math.round(flow?.total || 0).toLocaleString('en-IN')}) and the advance are done, so the deal starts at Execution with their PDFs and the payment, and its owner gets that task (see Deals → Step owners).</p>
+              <p className="small muted">The agreement, the estimate{(flow?.bills || []).length > 1 ? 's' : ''}{(flow?.bills || []).length ? ` ${flow.bills.map((b) => b.number).filter(Boolean).join(', ')}` : ''} (₹{Math.round(flow?.total || 0).toLocaleString('en-IN')}) and the advance are done, so the deal starts at Execution with their PDFs and the payment, and its owner gets that task (see Deals → Step owners).</p>
               <div className="row"><button className="btn sm" disabled={busy || !allTicked || !flow?.paymentReceived} title={!flow?.paymentReceived ? 'Agreement, estimate and payment first' : allTicked ? '' : 'Tick everything on the checklist first'}><LuHandshake /> {busy ? 'Converting…' : 'Convert to account'}</button><button type="button" className="btn ghost sm" onClick={() => { setConv(null); setCheck(null); }}>Cancel</button></div>
             </form>
           ) : (
@@ -301,6 +302,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
               <span className="pl-inputlink">
                 <input value={info[k]} placeholder={HINT[k] || ''} onChange={(e) => setInfo({ ...info, [k]: e.target.value })} />
                 {isUrl(info[k]) && <a href={info[k]} target="_blank" rel="noopener noreferrer" title="Open"><LuExternalLink /></a>}
+                {k === 'linkedin' && !info[k] && <a className="pl-findli" href={`https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(info.name || c.name)}`} target="_blank" rel="noopener noreferrer" title="Search this company on LinkedIn, then paste its link here">Find on LinkedIn</a>}
               </span>
             </label>
           ))}
@@ -346,7 +348,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
                 <>
                   <small>{[p.email, p.phone].filter(Boolean).join(' · ') || 'no email / phone'}</small>
                   {p.referredBy && <small className="pl-ref">Referred by {p.referredBy}</small>}
-                  <small>{p.sent ? `${p.sent} email(s) sent · last ${date(p.lastSentAt)}` : 'Not emailed yet'}{p.linkedin && <> · <a href={p.linkedin} target="_blank" rel="noopener noreferrer">LinkedIn</a></>}</small>
+                  <small>{p.sent ? `${p.sent} email(s) sent · last ${date(p.lastSentAt)}` : 'Not emailed yet'}{p.linkedin && <> · <a href={/^https?:/i.test(p.linkedin) ? p.linkedin : `https://${p.linkedin}`} target="_blank" rel="noopener noreferrer">LinkedIn</a></>}</small>
                 </>
               )}
             </div>
@@ -518,6 +520,7 @@ export const plCss = `
 .pl-member { grid-template-columns: 1fr 1fr; background: rgba(50,193,223,.05); border: 1px solid rgba(50,193,223,.2); border-radius: 14px; padding: 12px; }
 .pl-inputlink { display: flex; gap: 6px; align-items: center; }
 .pl-inputlink a { color: var(--c-700); }
+.pl-inputlink a.pl-findli { white-space: nowrap; font-size: 12px; font-weight: 600; color: #0a66c2; text-decoration: none; border: 1px solid #bfdbfe; border-radius: 99px; padding: 4px 10px; }
 .pl-person { display: flex; justify-content: space-between; gap: 10px; align-items: center; background: rgba(255,255,255,.65); border: 1px solid rgba(148,163,184,.22); border-radius: 14px; padding: 10px 12px; font-size: 13.5px; }
 .pl-person small { display: block; color: #64748b; font-size: 12px; }
 .pl-person a { color: var(--c-700); }

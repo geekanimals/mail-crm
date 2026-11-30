@@ -69,7 +69,7 @@ export const Deal = model(
           at: { type: Date, default: () => new Date() },
         },
       ],
-      payments: [{ kind: { type: String, enum: ['advance', 'final'] }, amount: Number, date: String, reference: String, by: String, at: { type: Date, default: () => new Date() } }],
+      payments: [{ kind: { type: String, enum: ['advance', 'final'] }, amount: Number, tds: Number, date: String, reference: String, by: String, at: { type: Date, default: () => new Date() } }], // tds: deducted by the client (counts as paid)
       deliverables: [{ text: String, done: { type: Boolean, default: false }, doneAt: Date }],
       report: { text: { type: String, default: '' }, link: { type: String, default: '' } },
       caseStudyLink: { type: String, default: '' },
@@ -210,7 +210,8 @@ export async function startDeal(company, { by = 'Admin', contract, estimateDone 
       deal.clientEmail = String(flow.estimate?.mail?.to || flow.agreement?.mail?.to || '').split(/[,;\s]+/)[0] || '';
       const docs = [
         flow.agreement && { kind: 'contract', name: flow.agreement.status === 'outside' ? 'Agreement (outside the CRM)' : `Agreement (accepted${flow.agreement.accepted?.name ? ` by ${flow.agreement.accepted.name}` : ''})`, file: flow.agreement.signedFile?.id ? flow.agreement.signedFile : flow.agreement.file },
-        flow.estimate && { kind: 'estimate', name: `Estimate ${flow.estimate.number || ''}`.trim(), number: flow.estimate.number || '', amount: Math.round(flow.estimate.estimate?.total || 0), file: flow.estimate.file, emailedTo: flow.estimate.sentTo || '', emailedAt: flow.estimate.sentAt },
+        // every bill (campaign 1, campaign 2, a hamper …) goes to the deal with its number and amount
+        ...(flow.bills || (flow.estimate ? [flow.estimate] : [])).map((b) => ({ kind: 'estimate', name: `Estimate ${b.number || ''}${b.estimate?.title ? ` – ${b.estimate.title}` : ''}`.trim(), number: b.number || '', amount: Math.round(b.estimate?.total || 0), file: b.file, emailedTo: b.sentTo || '', emailedAt: b.sentAt })),
       ].filter(Boolean);
       for (const d of docs) {
         const f = d.file?.id && mongoose.isValidObjectId(d.file.id) ? await HrFile.findById(d.file.id) : null;
@@ -220,8 +221,8 @@ export async function startDeal(company, { by = 'Admin', contract, estimateDone 
         }
         deal.documents.push({ ...d, file: f ? { id: String(f._id), name: f.name, size: f.size, type: f.type } : undefined, by });
       }
-      for (const p of flow.company?.payments || []) deal.payments.push({ kind: 'advance', amount: p.amount, date: p.date, reference: p.reference, by: p.by || by });
-      note(deal, by, `Agreement, estimate ${flow.estimate?.number || ''} (₹${Math.round(flow.total || 0).toLocaleString('en-IN')}) and advance ₹${Math.round(flow.paid || 0).toLocaleString('en-IN')} done before the account – starting at Execution`);
+      for (const p of flow.company?.payments || []) deal.payments.push({ kind: 'advance', amount: p.amount, ...(p.tds ? { tds: p.tds } : {}), date: p.date, reference: p.reference, by: p.by || by });
+      note(deal, by, `Agreement, estimate ${(flow.bills || []).map((b) => b.number).filter(Boolean).join(', ') || flow.estimate?.number || ''} (₹${Math.round(flow.total || 0).toLocaleString('en-IN')}) and advance ₹${Math.round(flow.paid || 0).toLocaleString('en-IN')} done before the account – starting at Execution`);
     }
     if (estimateDone) {
       const amount = Math.max(0, Math.round(Number(estimateAmount) || 0));
