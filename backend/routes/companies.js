@@ -32,6 +32,10 @@ const details = (b = {}) => {
   const out = {};
   for (const k of ['website', 'industry', 'location', 'linkedin', 'owner', 'source']) if (b[k] !== undefined) out[k] = str(b[k], 300);
   if (b.notes !== undefined) out.notes = str(b.notes, 20000);
+  // Bill To on the agreement and the estimate (name on the bill, address, GST number)
+  if (b.billing && typeof b.billing === 'object') {
+    for (const [k, max] of [['legalName', 300], ['address', 1000], ['gst', 40]]) if (b.billing[k] !== undefined) out[`billing.${k}`] = k === 'gst' ? str(b.billing[k], 40).replace(/\s/g, '').toUpperCase() : str(b.billing[k], max);
+  }
   if (b.stage !== undefined) {
     if (!STAGES.includes(b.stage)) throw fail(400, 'Unknown stage');
     out.stage = b.stage;
@@ -133,7 +137,18 @@ router.post(
     const name = str(req.body?.name, 200);
     if (!name) throw fail(400, 'Company name is required');
     if (await Company.exists({ key: companyKey(name) })) throw fail(409, 'This company already exists');
-    res.status(201).json(await Company.create({ ...details(req.body), name, key: companyKey(name) }));
+    const d = details(req.body);
+    const billing = { legalName: d['billing.legalName'] || '', address: d['billing.address'] || '', gst: d['billing.gst'] || '' };
+    for (const k of Object.keys(d)) if (k.startsWith('billing.')) delete d[k];
+    const team = Array.isArray(req.body?.team) ? (await getTeam()).filter((m) => req.body.team.includes(m)) : [];
+    const c = await Company.create({ ...d, billing, team, name, key: companyKey(name) });
+    // a client that came from outside straight as an account: it gets its deal like a converted one
+    if (c.stage === 'account') {
+      c.onboarding = { items: [{ label: 'Added directly as an account (client came from outside)', done: true }], at: new Date(), by: req.user || 'admin' };
+      await c.save();
+      await startDeal(c, { by: req.user || 'Admin' });
+    }
+    res.status(201).json(c);
   })
 );
 
@@ -148,7 +163,7 @@ router.put(
       if (!wasAccount) throw fail(400, 'Only an Opportunity can become an account (use "Convert to account")');
     }
     const fromStage = c.stage;
-    Object.assign(c, details(req.body));
+    c.set(details(req.body)); // set(): "billing.address" style paths too
     const name = str(req.body?.name, 200);
     if (name && name !== c.name) {
       const key = companyKey(name);

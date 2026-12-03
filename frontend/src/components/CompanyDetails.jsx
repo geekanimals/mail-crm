@@ -61,6 +61,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
   const [links, setLinks] = useState(null); // { crm, bounty } for the login message
   const [mailing, setMailing] = useState(false);
   const [flow, setFlow] = useState(null); // agreement -> estimate -> payment (ClientDocs)
+  const [docsKey, setDocsKey] = useState(0); // new Bill To saved in the details: the bill forms read it again
   useEffect(() => {
     if (!conv || check) return;
     api('/api/companies/convert/checklist')
@@ -108,7 +109,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
         const sheet = fromSheet(r.contacts || []);
         const filled = INFO.map(([k]) => k).filter((k) => !r.company[k] && sheet[k]);
         setSheetKeys(filled);
-        setInfo({ name: r.company.name, stage: r.company.stage, notes: r.company.notes || '', ...Object.fromEntries(INFO.map(([k]) => [k, r.company[k] || sheet[k] || ''])) });
+        setInfo({ name: r.company.name, stage: r.company.stage, notes: r.company.notes || '', billing: { legalName: r.company.billing?.legalName || '', address: r.company.billing?.address || '', gst: r.company.billing?.gst || '' }, ...Object.fromEntries(INFO.map(([k]) => [k, r.company[k] || sheet[k] || ''])) });
       })
       .catch((e) => notify(e.message, 'error'));
   }, [id, convertFirst]);
@@ -201,7 +202,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
           <p className="pl-hint">A company becomes an account after it is an <b>Opportunity</b>. It moves forward on its own when people reply (1st reply → Hot lead, more replies → Opportunity), or change the stage below.</p>
         ) : c.stage === 'opportunity' ? (
           <>
-          <ClientDocs companyId={id} onFlow={setFlow} onChanged={load} />
+          <ClientDocs key={docsKey} companyId={id} onFlow={setFlow} onChanged={load} />
           {conv && flow?.paymentReceived ? (
             <form className="pl-convertbox" onSubmit={convert}>
               <b><LuHandshake /> Convert {c.name} to an account</b>
@@ -246,7 +247,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
           </>
         ) : (
           <>
-          <ClientDocs companyId={id} historyOnly onChanged={load} />
+          <ClientDocs key={docsKey} companyId={id} historyOnly onChanged={load} />
           <div className="pl-login">
             <b><LuKeyRound /> Client login</b>
             {conv ? (
@@ -289,7 +290,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
           </div>
         )}
 
-        <form className="pl-grid" onSubmit={(e) => { e.preventDefault(); call('', 'PUT', info, 'Saved'); }}>
+        <form className="pl-grid" onSubmit={async (e) => { e.preventDefault(); if (await call('', 'PUT', info, 'Saved')) setDocsKey((k) => k + 1); }}>
           <label className="field">Name<input value={info.name} onChange={(e) => setInfo({ ...info, name: e.target.value })} /></label>
           <label className="field">Stage
             <select value={info.stage} onChange={(e) => setInfo({ ...info, stage: e.target.value })}>
@@ -306,6 +307,10 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
               </span>
             </label>
           ))}
+          <div className="pl-wide pl-billhead"><b>Billing (Bill To)</b><span className="muted small">Written on the agreement and the bills. A bill can still change it.</span></div>
+          <label className="field">Name on the bill (legal name)<input value={info.billing.legalName} placeholder={info.name} onChange={(e) => setInfo({ ...info, billing: { ...info.billing, legalName: e.target.value } })} /></label>
+          <label className="field">GST number<input value={info.billing.gst} placeholder="29ABCDE1234F1Z5" onChange={(e) => setInfo({ ...info, billing: { ...info.billing, gst: e.target.value.toUpperCase() } })} /></label>
+          <label className="field pl-wide">Billing address<textarea rows={3} value={info.billing.address} placeholder="Street, area, city – PIN" onChange={(e) => setInfo({ ...info, billing: { ...info.billing, address: e.target.value } })} /></label>
           <label className="field pl-wide">Notes<textarea rows={4} value={info.notes} onChange={(e) => setInfo({ ...info, notes: e.target.value })} /></label>
           <div className="pl-wide row">
             <button className="btn sm">Save details</button>
@@ -516,6 +521,7 @@ export const plCss = `
 .pl-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(150deg, #5fd3eb, #32c1df 55%, #1aa9c8); color: #fff; font-size: 20px; flex-shrink: 0; }
 .pl-panel h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; margin-top: 12px; }
 .pl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pl-billhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid #eef2f6; }
 .pl-wide { grid-column: 1 / -1; }
 .pl-member { grid-template-columns: 1fr 1fr; background: rgba(50,193,223,.05); border: 1px solid rgba(50,193,223,.2); border-radius: 14px; padding: 12px; }
 .pl-inputlink { display: flex; gap: 6px; align-items: center; }

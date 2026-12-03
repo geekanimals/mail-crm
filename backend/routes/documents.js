@@ -486,6 +486,38 @@ router.post(
 );
 
 /* ---------------- done outside the CRM (deals already in progress) ---------------- */
+/** a bill made outside the CRM, from the form: number, date, what it was for, lines, Bill To (name, address, GST) */
+async function outsideBill(b, company, exceptId) {
+  const number = str(b.number, 40).toUpperCase();
+  if (!number) throw fail(400, 'Enter the estimate number written on that bill');
+  if (await estimateNumberUsed(number, exceptId)) throw fail(400, `${number} is already used by another estimate. Check the number.`);
+  let t;
+  if (Array.isArray(b.items) && b.items.some((x) => String(x?.desc || '').trim() || Number(String(x?.amount ?? x?.rate ?? '').replace(/[,₹\s]/g, '')))) {
+    t = estimateTotals({ items: b.items.slice(0, 30), gstRate: b.gstRate ?? 18 });
+  } else {
+    const total = Math.round(Number(String(b.total || '').replace(/[,₹\s]/g, '')) || 0); // only the total (older way)
+    t = { items: [], subtotal: total, gstRate: 0, gst: 0, total };
+  }
+  if (!(t.total > 0)) throw fail(400, 'Add the lines of the bill (the total is zero)');
+  const noGst = b.noGst === true;
+  const gst = checkGst(b.gst, noGst);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : ymdIst();
+  const billTo = { name: str(b.billName, 300) || company.billing?.legalName || company.name, address: str(b.billAddress ?? company.billing?.address, 1000), gst };
+  return { number, estimate: { title: str(b.title, 120), date, billTo, noGst, ...t } };
+}
+/** the Bill To details are kept on the company too (the next agreement / estimate starts from them) */
+async function keepBilling(companyId, billTo) {
+  const set = {};
+  if (billTo.name) set['billing.legalName'] = billTo.name;
+  if (billTo.address) set['billing.address'] = billTo.address;
+  if (billTo.gst) set['billing.gst'] = billTo.gst;
+  if (Object.keys(set).length) await Company.updateOne({ _id: companyId }, { $set: set });
+}
+/** who signed an agreement made outside the CRM, and when (written on the signed copy) */
+function outsideSigned(b) {
+  const signedAt = /^\d{4}-\d{2}-\d{2}$/.test(b?.signedOn || '') ? new Date(`${b.signedOn}T12:00:00+05:30`) : undefined;
+  return str(b?.signedBy, 120) ? { name: str(b.signedBy, 120), designation: str(b?.designation, 120), at: signedAt || new Date() } : undefined;
+}
 router.post(
   '/company/:id/outside',
   ah(async (req, res) => {
@@ -495,32 +527,45 @@ router.post(
     const note = str(req.body?.note, 500);
     if (kind === 'estimate') {
       // a bill made outside the CRM: its number, what it was for and its lines, like a bill made here (no PDF is made)
-      const b = req.body || {};
-      const number = str(b.number, 40).toUpperCase();
-      if (!number) throw fail(400, 'Enter the estimate number written on that bill');
-      if (await estimateNumberUsed(number)) throw fail(400, `${number} is already used by another estimate. Check the number.`);
-      let t;
-      if (Array.isArray(b.items) && b.items.some((x) => String(x?.desc || '').trim() || Number(String(x?.amount ?? x?.rate ?? '').replace(/[,₹\s]/g, '')))) {
-        t = estimateTotals({ items: b.items.slice(0, 30), gstRate: b.gstRate ?? 18 });
-      } else {
-        const total = Math.round(Number(String(b.total || '').replace(/[,₹\s]/g, '')) || 0); // only the total (older way)
-        t = { items: [], subtotal: total, gstRate: 0, gst: 0, total };
-      }
-      if (!(t.total > 0)) throw fail(400, 'Add the lines of the bill (the total is zero)');
-      const noGst = b.noGst === true;
-      const gst = checkGst(b.gst, noGst);
-      await claimEstimateNumber(number);
-      const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : ymdIst();
-      const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', number, estimate: { title: str(b.title, 120), date, billTo: { name: company.billing?.legalName || company.name, gst }, noGst, ...t }, outside: { note, by: who(req), at: new Date() }, by: who(req) });
-      if (gst) await Company.updateOne({ _id: company._id }, { $set: { 'billing.gst': gst } });
+      const bill = await outsideBill(req.body || {}, company);
+      await claimEstimateNumber(bill.number);
+      const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', ...bill, outside: { note, by: who(req), at: new Date() }, by: who(req) });
+      await keepBilling(company._id, bill.estimate.billTo);
       await syncDeal(company._id);
       return res.status(201).json(d);
     }
-    // who signed it and when (written on the signed copy)
-    const signedAt = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.signedOn || '') ? new Date(`${req.body.signedOn}T12:00:00+05:30`) : undefined;
-    const accepted = str(req.body?.signedBy, 120) ? { name: str(req.body.signedBy, 120), designation: str(req.body?.designation, 120), at: signedAt || new Date() } : undefined;
+    const accepted = outsideSigned(req.body);
     const d = await ClientDoc.create({ company: company._id, kind, status: 'outside', fields: {}, ...(accepted ? { accepted } : {}), outside: { note, by: who(req), at: new Date() }, by: who(req) });
     res.status(201).json(d);
+  })
+);
+// change an agreement or a bill that was added as done outside the CRM (a wrong number, line, address, date …)
+router.put(
+  '/:id/outside',
+  ah(async (req, res) => {
+    const d = await ClientDoc.findById(checkId(req.params.id));
+    if (!d) throw fail(404, 'Not found');
+    if (d.status !== 'outside') throw fail(400, 'Only an agreement or a bill added from outside the CRM can be changed here');
+    const company = await Company.findById(d.company).lean();
+    const b = req.body || {};
+    d.outside = { ...(d.outside?.toObject?.() || d.outside || {}), note: str(b.note, 500), editedBy: who(req), editedAt: new Date() };
+    if (d.kind === 'estimate') {
+      const bill = await outsideBill(b, company || {}, d._id);
+      if (bill.number !== d.number) await claimEstimateNumber(bill.number);
+      d.number = bill.number;
+      // TDS % already set on a line stays with that line
+      bill.estimate.items = bill.estimate.items.map((it, i) => (d.estimate?.items?.[i]?.tds ? { ...it, tds: d.estimate.items[i].tds } : it));
+      d.estimate = bill.estimate;
+      d.markModified('estimate');
+      await d.save();
+      if (company) await keepBilling(company._id, bill.estimate.billTo);
+      await syncDeal(d.company);
+    } else {
+      const accepted = outsideSigned(b);
+      d.accepted = accepted || undefined;
+      await d.save();
+    }
+    res.json(d);
   })
 );
 

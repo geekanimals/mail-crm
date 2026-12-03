@@ -56,7 +56,7 @@ export const ClientDoc = model(
       accepted: { name: String, designation: String, email: String, at: Date, ip: String, agent: String },
       signedFile: { _id: false, id: String, name: String },
       changes: [{ _id: false, text: String, name: String, at: Date }],
-      outside: { note: String, by: String, at: Date }, // done outside the CRM (older deals)
+      outside: { note: String, by: String, at: Date, editedBy: String, editedAt: Date }, // done outside the CRM (older deals)
       by: String,
     },
     { timestamps: true }
@@ -116,7 +116,7 @@ export const DOC_DEFAULTS = {
     hsn: '998361/00440452',
     pan: 'AADCG3170D',
   },
-  bank: 'HDFC BANK\nCurrent Account No.: 01842560003206\nIFSC Code: HDFC0000184\nINDIRANAGAR BRANCH',
+  bank: 'Bank Name: HDFC BANK\nCurrent Account No.: 01842560003206\nIFSC Code: HDFC0000184\nBranch Name: INDIRANAGAR BRANCH',
   estimateTerms: ['50% Advance to be done at the earliest to start the campaign', 'All remaining payments will be done within 7 days from the date of Invoice'],
   estimatePrefix: 'EST',
   estimateStart: { '26-27': 17 }, // the next number of a series (changed in Settings → Clients)
@@ -124,9 +124,11 @@ export const DOC_DEFAULTS = {
 };
 // the first version of the template (before the bold phrases of the Google Doc were added): a saved copy of it is upgraded
 const FIRST_TEMPLATE = ['{{creators}} creator slots', 'no more than {{max_profiles}} distinct profiles in aggregate', 'Any unutilised slots may be carried forward to a mutually agreed campaign for the same Brand within {{carry_months}} months after the original campaign closes', '{{fee}} plus applicable GST', 'For any slot the Client approves in writing as non-barter, the creator shall be paid {{nonbarter_payout}} upon completion of the agreed deliverable.', 'Other costs', 'Logistics/courier'].reduce((t, x) => t.replace(`<b>${x}</b>`, x), AGREEMENT_TEMPLATE);
+const OLD_BANK = 'HDFC BANK\nCurrent Account No.: 01842560003206\nIFSC Code: HDFC0000184\nINDIRANAGAR BRANCH';
 export async function docSettings() {
   const s = { ...((await getSetting('docSettings', {})) || {}) };
   if (s.agreementTemplate === FIRST_TEMPLATE) delete s.agreementTemplate;
+  if (s.bank === OLD_BANK) delete s.bank; // saved before the "Bank Name:" / "Branch Name:" labels were added
   return { ...DOC_DEFAULTS, ...s, agreementFields: { ...DOC_DEFAULTS.agreementFields, ...(s.agreementFields || {}) }, geek: { ...DOC_DEFAULTS.geek, ...(s.geek || {}) }, signatory: { ...DOC_DEFAULTS.signatory, ...(s.signatory || {}) }, estimateStart: { ...DOC_DEFAULTS.estimateStart, ...(s.estimateStart || {}) } };
 }
 export const saveDocSettings = (s) => setSetting('docSettings', s);
@@ -169,12 +171,26 @@ export const financialYear = (d = new Date()) => {
   const start = m >= 4 ? y : y - 1;
   return `${String(start).slice(2)}-${String(start + 1).slice(2)}`;
 };
+/** the highest number of a series already on an estimate (made here, added from outside, or kept on a deal) */
+async function highestUsed(prefix, fy) {
+  const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${fy}-(\\d+)$`, 'i');
+  const { Deal } = await import('./lifecycle.js');
+  const [docs, deals] = await Promise.all([ClientDoc.find({ kind: 'estimate', number: re }).select('number').lean(), Deal.find({ 'documents.number': re }).select('documents.number').lean()]);
+  const nums = [...docs.map((d) => d.number), ...deals.flatMap((d) => d.documents.map((x) => x.number))].map((n) => Number(String(n || '').match(re)?.[1]) || 0);
+  return Math.max(0, ...nums);
+}
+/** the series never goes back below a number already used (EST…-018 used → the next one is 019) */
+async function catchUp(key, prefix, fy) {
+  const top = await highestUsed(prefix, fy);
+  if (top) await Counter.updateOne({ _id: key }, { $max: { seq: top } });
+}
 /** the next number of the series, without using it (shown on a draft) */
 export async function peekEstimateNumber() {
   const st = await docSettings();
   const fy = financialYear();
   const c = await Counter.findById(`${st.estimatePrefix}-${fy}`).lean();
-  const next = c ? c.seq + 1 : Number(st.estimateStart?.[fy]) || 1;
+  const top = await highestUsed(st.estimatePrefix, fy);
+  const next = Math.max(c ? c.seq + 1 : Number(st.estimateStart?.[fy]) || 1, top + 1);
   return `${st.estimatePrefix}${fy}-${String(next).padStart(3, '0')}`;
 }
 /** take the next number for good (atomic: two people at once never get the same one) */
@@ -184,6 +200,7 @@ export async function takeEstimateNumber() {
   const key = `${st.estimatePrefix}-${fy}`;
   const start = Number(st.estimateStart?.[fy]) || 1;
   await Counter.updateOne({ _id: key }, { $setOnInsert: { seq: start - 1 } }, { upsert: true });
+  await catchUp(key, st.estimatePrefix, fy);
   const c = await Counter.findOneAndUpdate({ _id: key }, { $inc: { seq: 1 } }, { new: true }).lean();
   return `${st.estimatePrefix}${fy}-${String(c.seq).padStart(3, '0')}`;
 }
@@ -195,7 +212,8 @@ export async function estimateNumberUsed(number, exceptId) {
   const re = new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   if (await ClientDoc.exists({ kind: 'estimate', number: re, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })) return true;
   const { Deal } = await import('./lifecycle.js');
-  return Boolean(await Deal.exists({ documents: { $elemMatch: { kind: 'estimate', number: re } } }));
+  // the bill itself is also kept on its deal: that copy is not "another" estimate
+  return Boolean(await Deal.exists({ documents: { $elemMatch: { kind: 'estimate', number: re, ...(exceptId ? { doc: { $ne: String(exceptId) } } : {}) } } }));
 }
 /** a number typed by hand: if it belongs to the running series and is ahead of it, the series moves past it (never repeated) */
 export async function claimEstimateNumber(number) {
@@ -215,6 +233,8 @@ export async function setNextEstimateNumber(seq) {
   const fy = financialYear();
   const number = `${st.estimatePrefix}${fy}-${String(n).padStart(3, '0')}`;
   if (await estimateNumberUsed(number)) throw Object.assign(new Error(`${number} is already used by an estimate. Choose a higher number.`), { status: 400 });
+  const top = await highestUsed(st.estimatePrefix, fy);
+  if (n <= top) throw Object.assign(new Error(`${st.estimatePrefix}${fy}-${String(top).padStart(3, '0')} is the last estimate number used, so the next one must be ${top + 1} or more.`), { status: 400 });
   await Counter.updateOne({ _id: `${st.estimatePrefix}-${fy}` }, { $set: { seq: n - 1 } }, { upsert: true });
 }
 export async function giveBackEstimateNumber(number) {

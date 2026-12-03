@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { STAGES, plCss } from '@/components/CompanyDetails';
-import { LuChevronLeft, LuChevronRight, LuHandshake } from 'react-icons/lu';
+import AddCompany from '@/components/AddCompany';
+import { LuChevronLeft, LuChevronRight, LuHandshake, LuPlus } from 'react-icons/lu';
 import { api, campaignName, date, num, notify } from '@/lib/api';
 
 export default function PipelinePage() {
@@ -12,6 +13,7 @@ export default function PipelinePage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
+  const [adding, setAdding] = useState(false); // the "Add company" form
   const router = useRouter();
   const open = (id, convert) => router.push(`/lead?company=${id}${convert ? '&convert=1' : ''}`); // the one page for this company
 
@@ -48,6 +50,7 @@ export default function PipelinePage() {
           <h1>Pipeline</h1>
           <p>Cold lead → Hot lead (they replied) → Opportunity (talks going on) → Account (converted). An account gets its team, their tasks and messages.</p>
         </div>
+        <button className="btn" onClick={() => setAdding(true)}><LuPlus /> Add company</button>
       </div>
 
       {(
@@ -66,7 +69,7 @@ export default function PipelinePage() {
             {!data ? (
               <p className="muted">Loading…</p>
             ) : data.items.length === 0 ? (
-              <p className="empty">No companies here yet. Import your sheet from the Import page, or add one.</p>
+              <p className="empty">No companies here yet. Import your sheet from the Import page, or <button type="button" style={{ background: "none", border: 0, padding: 0, font: "inherit", color: "var(--c-700)", fontWeight: 600, cursor: "pointer" }} onClick={() => setAdding(true)}>add one</button>.</p>
             ) : (
               <div className="table-wrap">
                 <table className="cards">
@@ -108,6 +111,7 @@ export default function PipelinePage() {
         </>
       )}
 
+      {adding && <AddCompany onClose={() => setAdding(false)} onSaved={(c) => (setAdding(false), router.push(`/lead?company=${c._id}&tab=company`))} />}
     </>
   );
 }

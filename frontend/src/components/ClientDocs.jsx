@@ -3,7 +3,7 @@
 // every PDF can be downloaded at any time (draft, sent, accepted).
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
+import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuPencil, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { ConfirmDialog } from '@/lib/hr';
 
@@ -79,7 +79,16 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
     const d = await run(() => api(`/api/documents/company/${companyId}/estimate`, { method: 'POST' }));
     if (d?._id) setOpen(d._id);
   };
-  const newBill = () => setOutside({ kind: 'estimate', note: '', number: '', title: '', date: today(), gstRate: 18, items: [{ kind: 'campaign', desc: '', qty: '', rate: '' }], gst: f.company?.billing?.gst || '', noGst: false });
+  // a bill made outside the CRM: the number starts as the next one of the series (after the last one used), Bill To from the company
+  const newBill = () => setOutside({ kind: 'estimate', note: '', number: f.nextEstimateNumber || '', title: '', date: today(), gstRate: 18, items: [{ kind: 'campaign', desc: '', qty: '', rate: '' }], billName: f.company?.billing?.legalName || f.company?.name || '', billAddress: f.company?.billing?.address || '', gst: f.company?.billing?.gst || '', noGst: false });
+  // change an agreement / bill that was added as done outside the CRM
+  const editOutside = (d) =>
+    setOutside(
+      d.kind === 'estimate'
+        ? { editId: d._id, kind: 'estimate', note: d.outside?.note || '', number: d.number || '', title: d.estimate?.title || '', date: d.estimate?.date || today(), gstRate: d.estimate?.gstRate ?? 18, items: (d.estimate?.items || []).length ? d.estimate.items.map((it) => ({ kind: it.kind || 'campaign', desc: it.desc || '', qty: it.qty ?? '', rate: it.rate ?? (it.qty ? '' : it.amount ?? ''), ...(it.qty || it.rate ? {} : { amount: it.amount }) })) : [{ kind: 'campaign', desc: d.estimate?.title || '', qty: '', rate: d.estimate?.subtotal || '' }], billName: d.estimate?.billTo?.name || '', billAddress: d.estimate?.billTo?.address || '', gst: d.estimate?.billTo?.gst || '', noGst: Boolean(d.estimate?.noGst) }
+        : { editId: d._id, kind: 'agreement', note: d.outside?.note || '', signedBy: d.accepted?.name || '', designation: d.accepted?.designation || '', signedOn: d.accepted?.at ? new Date(d.accepted.at).toISOString().slice(0, 10) : '' }
+    );
+  const saveOutside = () => run(() => (outside.editId ? api(`/api/documents/${outside.editId}/outside`, { method: 'PUT', body: outside }) : api(`/api/documents/company/${companyId}/outside`, { method: 'POST', body: outside })), outside.editId ? 'Changes saved' : 'Saved');
   const billsTable = (
 <div className="cd-items-wrap">
               <table className="cd-bills">
@@ -92,7 +101,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
                       <td className="cd-num">₹{inr(b.estimate?.subtotal)}</td>
                       <td className="cd-num">₹{inr(b.estimate?.gst)}</td>
                       <td className="cd-num"><b>₹{inr(b.estimate?.total)}</b></td>
-                      <td className="cd-billact"><button className="btn ghost sm" onClick={() => setPreview({ id: b._id, title: `Estimate ${b.number || ''}` })}><LuEye /> Preview</button><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button>{b.status !== 'outside' && <button className="btn ghost sm" onClick={() => setOpen(b._id)}>Details</button>}</td>
+                      <td className="cd-billact"><button className="btn ghost sm" onClick={() => setPreview({ id: b._id, title: `Estimate ${b.number || ''}` })}><LuEye /> Preview</button><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button>{b.status !== 'outside' ? <button className="btn ghost sm" onClick={() => setOpen(b._id)}>Details</button> : <button className="btn ghost sm" onClick={() => editOutside(b)}><LuPencil /> Edit</button>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -138,8 +147,8 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
     <>
       {outside && (
         <Modal onClose={() => setOutside(null)} wide={outside.kind === 'estimate'}>
-          <h3>{outside.kind === 'agreement' ? 'Agreement done outside the CRM' : 'Bill (estimate) made outside the CRM'}</h3>
-          <p className="small muted">{f.account ? 'Kept with this account and its deal.' : 'For a deal that was already in progress. The next step opens right away.'}</p>
+          <h3>{outside.editId ? 'Change the ' : ''}{outside.kind === 'agreement' ? (outside.editId ? 'agreement done outside the CRM' : 'Agreement done outside the CRM') : outside.editId ? `bill ${outside.number || ''}` : 'Bill (estimate) made outside the CRM'}</h3>
+          <p className="small muted">{outside.editId ? 'Change anything and save. The deal and the totals are updated too.' : f.account ? 'Kept with this account and its deal.' : 'For a deal that was already in progress. The next step opens right away.'}</p>
           {outside.kind === 'agreement' && (
             <div className="cd-grid">
               <label className="field">Signed by (their name)<input value={outside.signedBy || ''} onChange={(ev) => setOutside({ ...outside, signedBy: ev.target.value })} placeholder="e.g. Riya Sharma" /></label>
@@ -150,21 +159,25 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
           {outside.kind === 'estimate' && (
             <>
               <div className="cd-grid">
-                <label className="field">Estimate number (as on that bill)<input required value={outside.number} onChange={(ev) => setOutside({ ...outside, number: ev.target.value.toUpperCase() })} placeholder="EST26-27-015" /></label>
+                <label className="field">Estimate number (as on that bill)<input required value={outside.number} onChange={(ev) => setOutside({ ...outside, number: ev.target.value.toUpperCase() })} placeholder={f.nextEstimateNumber || 'EST26-27-015'} /></label>
                 <label className="field">Date of the bill<input type="date" value={outside.date} onChange={(ev) => setOutside({ ...outside, date: ev.target.value })} /></label>
                 <label className="field">What was it for?<input value={outside.title} onChange={(ev) => setOutside({ ...outside, title: ev.target.value })} placeholder="Campaign 1, Hamper order …" /></label>
                 <label className="field">GST %<input inputMode="decimal" value={outside.gstRate} onChange={(ev) => setOutside({ ...outside, gstRate: ev.target.value })} /></label>
               </div>
               <ItemsEditor items={outside.items} gstRate={outside.gstRate} onChange={(items) => setOutside({ ...outside, items })} />
               <p className="small muted">TDS is not written on the bill. When their payment comes, press “Payment received”: it asks the TDS % they deducted on each line.</p>
-              <label className="field">Client’s GST number<input value={outside.gst} disabled={outside.noGst} onChange={(ev) => setOutside({ ...outside, gst: ev.target.value.toUpperCase() })} placeholder="29ABCDE1234F1Z5" /></label>
+              <div className="cd-grid">
+                <label className="field">Bill To (name on the bill)<input value={outside.billName || ''} onChange={(ev) => setOutside({ ...outside, billName: ev.target.value })} placeholder={f.company?.name} /></label>
+                <label className="field">Client’s GST number<input value={outside.gst} disabled={outside.noGst} onChange={(ev) => setOutside({ ...outside, gst: ev.target.value.toUpperCase() })} placeholder="29ABCDE1234F1Z5" /></label>
+                <label className="field cd-wide">Billing address<textarea rows={3} value={outside.billAddress || ''} onChange={(ev) => setOutside({ ...outside, billAddress: ev.target.value })} placeholder="Street, area, city – PIN" /></label>
+              </div>
               <label className="cd-checkline small"><input type="checkbox" checked={outside.noGst} onChange={(ev) => setOutside({ ...outside, noGst: ev.target.checked })} /> The client has no GST number</label>
             </>
           )}
           <label className="field">Note (optional)<input value={outside.note} onChange={(ev) => setOutside({ ...outside, note: ev.target.value })} placeholder="Signed copy received on WhatsApp" /></label>
           <div className="row cd-end">
             <button className="btn ghost" onClick={() => setOutside(null)}>Cancel</button>
-            <button className="btn" disabled={busy} onClick={async () => (await run(() => api(`/api/documents/company/${companyId}/outside`, { method: 'POST', body: outside }), 'Saved')) && setOutside(null)}>Save</button>
+            <button className="btn" disabled={busy} onClick={async () => (await saveOutside()) && setOutside(null)}>{outside.editId ? 'Save changes' : 'Save'}</button>
           </div>
         </Modal>
       )}
@@ -172,7 +185,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
       {preview && <PdfView id={preview.id} title={preview.title} onClose={() => setPreview(null)} />}
     </>
   );
-  if (historyOnly || f.account) return <AccountBilling {...{ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay }} />;
+  if (historyOnly || f.account) return <AccountBilling {...{ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay, editOutside }} />;
   const old = f.history.filter((d) => d.status === 'replaced' || (d.kind === 'agreement' && a && d._id !== a._id && d.status !== 'draft'));
 
   return (
@@ -195,7 +208,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
               {(a.changes || []).map((c, i) => <p key={i} className="small">“{c.text}”{c.name ? ` – ${c.name}` : ''} · {when(c.at)}</p>)}
             </div>
           )}
-          {a?.status === 'outside' && <p className="small">Marked as done outside the CRM{a.outside?.note ? `: ${a.outside.note}` : ''}.</p>}
+          {a?.status === 'outside' && <p className="small">Marked as done outside the CRM{a.accepted?.name ? ` · signed by ${a.accepted.name}` : ''}{a.outside?.note ? `: ${a.outside.note}` : ''}. <button className="btn ghost sm" onClick={() => editOutside(a)}><LuPencil /> Edit</button></p>}
           {a?.status === 'queued' && <Queued d={a} busy={busy} onBack={() => run(() => api(`/api/documents/${a._id}/unqueue`, { method: 'POST' }), 'Back to draft')} />}
           <div className="row cd-actions">
             {!a && <button className="btn sm" disabled={busy} onClick={makeAgreement}><LuFileText /> Make the agreement</button>}
@@ -229,7 +242,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
               ) : (
                 <button className={`btn ${f.bills.length ? 'ghost' : ''} sm`} disabled={busy} onClick={makeEstimate}><LuReceiptIndianRupee /> {f.bills.length || (f.queued || []).some((q) => q.kind === 'estimate') ? 'Make another estimate' : 'Make the estimate'}</button>
               )}
-              <button className="btn ghost sm" onClick={() => setOutside({ kind: 'estimate', note: '', number: '', title: '', date: today(), gstRate: 18, items: [{ kind: 'campaign', desc: '', qty: '', rate: '' }], gst: f.company?.billing?.gst || '', noGst: false })}>{f.bills.length ? 'Add a bill made outside the CRM' : 'Already sent outside the CRM'}</button>
+              <button className="btn ghost sm" onClick={newBill}>{f.bills.length ? 'Add a bill made outside the CRM' : 'Already sent outside the CRM'}</button>
             </div>
           )}
         </div>
@@ -317,7 +330,7 @@ function PdfView({ id, title, onClose }) {
 
 /* ---------------- an account: the agreement, every bill and every payment in one place (kept on its deal too) ---------------- */
 const DOC_KIND = { contract: 'Agreement', estimate: 'Estimate', po: 'PO', invoice_advance: 'Advance invoice', invoice_final: 'Final invoice' };
-function AccountBilling({ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay }) {
+function AccountBilling({ f, a, billsTable, payList, payForm, extras, setOutside, newBill, setPay, pay, editOutside }) {
   const deal = f.deal;
   const companyTds = (f.company.payments || []).reduce((n, p) => n + (p.tds || 0), 0);
   const billed = deal ? deal.value : f.total;
@@ -343,8 +356,8 @@ function AccountBilling({ f, a, billsTable, payList, payForm, extras, setOutside
         {a ? (
           <p className="small">
             {a.status === 'accepted' || a.accepted?.name ? <>Signed by <b>{a.accepted?.name}</b>{a.accepted?.designation ? `, ${a.accepted.designation}` : ''}{a.accepted?.at ? ` · ${new Date(a.accepted.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</> : STATUS[a.status]}
-            {a.status === 'outside' ? ' · done outside the CRM' : ''}{a.outside?.note ? ` · ${a.outside.note}` : ''}
-            {a.status !== 'outside' && <> <button className="btn ghost sm" onClick={() => downloadPdf(a._id)}><LuDownload /> PDF</button></>}
+            {a.status === 'outside' && (a.status === 'accepted' || a.accepted?.name) ? ' · done outside the CRM' : ''}{a.outside?.note ? ` · ${a.outside.note}` : ''}
+            {a.status !== 'outside' ? <> <button className="btn ghost sm" onClick={() => downloadPdf(a._id)}><LuDownload /> PDF</button></> : <> <button className="btn ghost sm" onClick={() => editOutside(a)}><LuPencil /> Edit</button></>}
           </p>
         ) : (
           <div className="row cd-actions"><span className="small muted">Not saved yet.</span><button className="btn ghost sm" onClick={() => setOutside({ kind: 'agreement', note: '', signedBy: '', designation: '', signedOn: '' })}>Add the signed agreement</button></div>
