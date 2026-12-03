@@ -119,4 +119,8 @@ export function startMetaTimer() {
   const tick = () => syncDue().catch((e) => console.error("[insights] Meta timer:", e.message));
   setTimeout(tick, 2 * 60 * 1000);
   timer = setInterval(tick, 60 * 60 * 1000);
+  // post-wise numbers: each account is read at most every 6 hours (this also keeps one snapshot a day)
+  const posts = () => import("./posts.js").then((m) => m.refreshAllPosts()).catch((e) => console.error("[insights] Posts timer:", e.message));
+  setTimeout(posts, 5 * 60 * 1000);
+  setInterval(posts, 60 * 60 * 1000);
 }

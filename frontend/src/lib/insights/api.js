@@ -43,6 +43,9 @@ export const api = {
   metaChoosePage: (id, pageId) => request(`/meta/pending/${id}`, json("POST", { pageId })),
   metaSync: (body) => request("/meta/sync", json("POST", body)),
   metaDisconnect: (id) => request(`/meta/connections/${id}`, { method: "DELETE" }),
+  // post-wise numbers (Posts page): { connections, posts } published from → to (YYYY-MM-DD)
+  posts: (q) => request("/meta/posts?" + new URLSearchParams(Object.entries(q).filter(([, v]) => v))),
+  refreshPosts: (body) => request("/meta/posts/refresh", json("POST", body)),
 
   preview: (files, fields) => {
     const form = new FormData();

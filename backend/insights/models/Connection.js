@@ -16,6 +16,9 @@ const connectionSchema = new mongoose.Schema(
     lastFetchAt: { type: Date, default: null },
     lastFetchWeek: { type: String, default: "" }, // latest week saved by the automatic fetch
     failures: { type: Number, default: 0 }, // failed tries in a row (automatic retries stop after a few)
+    postsAt: { type: Date, default: null }, // post-wise numbers last read (Posts page)
+    postsDays: { type: Number, default: 0 }, // how many days back they were read
+    postsError: { type: String, default: "" },
   },
   { timestamps: true }
 );

@@ -13,6 +13,8 @@ import { choosePage, facebookPages, frontendUrl, instagramConnect, keepPending, 
 import { readyWeek, syncNow } from "./sync.js";
 import { freshToken } from "./auth.js";
 import { instagramCheck } from "./fetch.js";
+import { Post } from "../models/Post.js";
+import { growth, refreshPosts } from "./posts.js";
 
 export const connectRoutes = Router();
 
@@ -91,6 +93,54 @@ connectRoutes.delete(
     const conn = await Connection.findByIdAndDelete(req.params.id);
     if (!conn) throw notFound("Connection not found");
     res.json({ deleted: true }); // saved weekly numbers stay
+  })
+);
+
+/* ---------- post-wise numbers (Posts page) ---------- */
+const reading = new Set(); // connections being read right now (in the background)
+function readInBackground(conns, { days, force }) {
+  for (const c of conns) {
+    const key = String(c._id);
+    if (reading.has(key)) continue;
+    reading.add(key);
+    refreshPosts(c, { days, force })
+      .catch(async (e) => {
+        c.postsError = e.message;
+        await c.save().catch(() => {});
+      })
+      .finally(() => reading.delete(key));
+  }
+}
+const postFilter = (q) => ({ ...(q.account && q.account !== "All" ? { account: q.account } : {}), ...(q.platform && q.platform !== "All" ? { platform: q.platform } : {}) });
+
+// posts published from `from` to `to` (YYYY-MM-DD, India time); accounts never read are read now in the background
+connectRoutes.get(
+  "/posts",
+  asyncHandler(async (req, res) => {
+    const f = postFilter(req.query);
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || "") ? req.query.from : addDays(new Date().toISOString().slice(0, 10), -30);
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || "") ? req.query.to : new Date().toISOString().slice(0, 10);
+    const days = Math.ceil((Date.now() - Date.parse(from + "T00:00:00+05:30")) / 86400000) + 1;
+    const conns = await Connection.find({ ...f, platform: f.platform || { $in: ["Instagram", "Facebook", "YouTube"] } });
+    readInBackground(conns.filter((c) => c.status === "ok" && (!c.postsAt || (c.postsDays || 0) < days)), { days, force: false });
+    const posts = await Post.find({ ...f, publishedAt: { $gte: new Date(from + "T00:00:00+05:30"), $lte: new Date(to + "T23:59:59+05:30") } }).sort({ publishedAt: -1 }).limit(1000).lean();
+    res.json({
+      from,
+      to,
+      connections: conns.map((c) => ({ account: c.account, platform: c.platform, name: c.name, status: c.status, postsAt: c.postsAt, postsError: c.postsError || (c.status !== "ok" ? c.lastError : ""), reading: reading.has(String(c._id)) })),
+      posts: posts.map(({ history, _id, ...p }) => ({ ...p, __v: undefined, id: String(_id), growth: growth({ history }) })),
+    });
+  })
+);
+
+// "Refresh": read again now (in the background), whatever the 6-hour rule says
+connectRoutes.post(
+  "/posts/refresh",
+  asyncHandler(async (req, res) => {
+    const days = Math.min(Math.max(Number(req.body?.days) || 90, 7), 365);
+    const conns = await Connection.find({ ...postFilter(req.body || {}), status: "ok" });
+    readInBackground(conns, { days, force: true });
+    res.json({ reading: conns.length });
   })
 );
 
