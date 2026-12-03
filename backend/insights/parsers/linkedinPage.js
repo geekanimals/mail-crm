@@ -5,6 +5,7 @@
 // Followers export: sheet with Date, Organic followers, Sponsored followers, Total followers (new per day)
 import { toISODate } from "../utils/dates.js";
 import { countPublished, findCol, findRow, rowsInRange, sumCol, values } from "./helpers.js";
+import { mergePosts, postTables } from "./linkedinPosts.js";
 
 const isMetricsHeader = (r) => r.includes("impressions (total)");
 const isFollowersHeader = (r) => r.includes("total followers") && r.some((c) => c.includes("organic followers"));
@@ -61,6 +62,6 @@ export default {
       out.posts = countPublished(body, findCol(head, "post link"), findCol(head, "created date"), range);
     }
 
-    return { values: values(out), dates };
+    return { values: values(out), dates, postList: posts ? mergePosts(postTables(posts.rows, range)) : [] };
   },
 };

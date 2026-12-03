@@ -46,6 +46,7 @@ export default function UploadPage() {
   const [warnings, setWarnings] = useState([]);
   const [weekly, setWeekly] = useState([]); // rows from summary sheets, or the weekly split of a long range
   const [split, setSplit] = useState(null); // { weeks, skipped } when the range is longer than a week
+  const [postList, setPostList] = useState([]); // single posts in the files (LinkedIn) published inside the dates
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -86,6 +87,7 @@ export default function UploadPage() {
       setWarnings(res.warnings);
       setWeekly(res.rows?.length ? res.rows : res.split?.weeks || []);
       setSplit(res.rows?.length ? null : res.split || null);
+      setPostList(res.postList || []);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -124,8 +126,13 @@ export default function UploadPage() {
     setWarnings([]);
     setWeekly([]);
     setSplit(null);
+    setPostList([]);
     setError("");
   };
+
+  // the posts go to the Posts page together with the numbers
+  const savePosts = async () => (postList.length ? (await api.savePosts({ account, platform, posts: postList })).saved : 0);
+  const postsNote = (n) => (n ? ` · ${n} post${n === 1 ? "" : "s"} saved on the Posts page` : "");
 
   // Total Followers is optional: video-only exports have none — reports then use the last known total
   const canSave = !busy && validRange && !longRange && vals.views !== "";
@@ -137,8 +144,9 @@ export default function UploadPage() {
     setBusy(true);
     try {
       const res = await upsertRow(row);
+      const n = await savePosts();
       clear();
-      setSaved(`${account} · ${platform} · ${fmtRange(range.start, range.end)} ${res.replaced ? "updated" : "saved"} ✓`);
+      setSaved(`${account} · ${platform} · ${fmtRange(range.start, range.end)} ${res.replaced ? "updated" : "saved"} ✓${postsNote(n)}`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -151,8 +159,9 @@ export default function UploadPage() {
     setBusy(true);
     try {
       const res = await saveRows(weekly);
+      const n = await savePosts();
       clear();
-      setSaved(`${res.saved} week${res.saved === 1 ? "" : "s"} saved ✓` + (res.errors.length ? ` · ${res.errors.length} skipped (${res.errors[0].message})` : ""));
+      setSaved(`${res.saved} week${res.saved === 1 ? "" : "s"} saved ✓${postsNote(n)}` + (res.errors.length ? ` · ${res.errors.length} skipped (${res.errors[0].message})` : ""));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -264,6 +273,42 @@ export default function UploadPage() {
             </div>
           )}
           {split && !weekly.length && <div style={s.skipped}>Nothing to save for these dates — see the note above.</div>}
+
+          {postList.length > 0 && (
+            <div style={s.weekly}>
+              <div style={s.weeklyTitle}>
+                {postList.length} post{postList.length === 1 ? "" : "s"} published {fmtRange(range.start, range.end)} — saved on the Posts page together with the numbers
+              </div>
+              <div style={s.weeklyScroll}>
+                <table style={s.table}>
+                  <thead>
+                    <tr>
+                      {["Published", "Type", "Post", "Views", "Reactions", "Comments", "Reposts", "Engagements"].map((h) => (
+                        <th key={h} style={s.th}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...postList].sort((a, b) => b.day.localeCompare(a.day)).map((p) => (
+                      <tr key={p.postId}>
+                        <td style={s.td}>{fmtRange(p.day, p.day)}</td>
+                        <td style={s.td}>{p.type}</td>
+                        <td style={{ ...s.td, maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
+                          <a href={p.link} target="_blank" rel="noreferrer" style={{ color: theme.primary }}>{p.caption || "Open post"}</a>
+                        </td>
+                        {["views", "likes", "comments", "shares", "interactions"].map((k) => (
+                          <td key={k} style={s.td}>{p.stats[k] !== undefined ? fmtFull(p.stats[k]) : "–"}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {postList.some((p) => p.stats.likes === undefined) && (
+                <div style={s.skipped}>Posts from the &quot;Top posts&quot; list only have views and engagements in the file — the Posts page shows engagements for them.</div>
+              )}
+            </div>
+          )}
         </Card>
 
         <Card title="3. Review the numbers" subtitle="Green fields came from your files — you can edit any number">

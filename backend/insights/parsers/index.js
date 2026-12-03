@@ -33,6 +33,7 @@ export function parseFiles(files, range) {
   const report = [];
   const dates = [];
   const rows = [];
+  const postList = []; // single posts (LinkedIn exports) published in the range
   let totalFollowers;
   let wholeRange = false;
 
@@ -54,6 +55,7 @@ export function parseFiles(files, range) {
     });
     dates.push(...(res.dates || []));
     if (res.rows?.length) rows.push(...res.rows);
+    if (res.postList?.length) postList.push(...res.postList.filter((p) => !postList.some((q) => q.postId === p.postId)));
     if (res.totalFollowers !== undefined) totalFollowers = res.totalFollowers;
     if (res.wholeRange) wholeRange = true;
 
@@ -65,7 +67,7 @@ export function parseFiles(files, range) {
       ? "Already taken from another file (no double counting)"
       : res.note || "No usable numbers found";
 
-    report.push({ name: file.originalname, ok: found.length > 0 || Boolean(res.rows?.length), format: res.label || null, found, message, note: res.note || "" });
+    report.push({ name: file.originalname, ok: found.length > 0 || Boolean(res.rows?.length), format: res.label || null, found, message: message + (res.postList?.length ? ` · ${res.postList.length} posts with their numbers` : ""), note: res.note || "" });
   });
 
   dates.sort();
@@ -73,6 +75,7 @@ export function parseFiles(files, range) {
     values: merged,
     report,
     rows,
+    postList,
     totalFollowers,
     wholeRange,
     detected: dates.length ? { start: dates[0], end: dates.at(-1) } : null,

@@ -4,6 +4,7 @@
 import { toNumber } from "../utils/numbers.js";
 import { inRange, toISODate } from "../utils/dates.js";
 import { findCol, findRow, rowsInRange, sumCol, values } from "./helpers.js";
+import { mergePosts, postTables } from "./linkedinPosts.js";
 
 const sheetOf = (sheets, name) => Object.entries(sheets).find(([n]) => n.trim().toUpperCase() === name)?.[1];
 
@@ -57,6 +58,9 @@ export default {
     });
     if (ids.size) out.posts = ids.size;
 
-    return { values: values(out), dates, totalFollowers };
+    // each post published in the range with its numbers (MOST RECENT POSTS has all of them; TOP POSTS adds impressions / engagements)
+    const postList = mergePosts(["MOST RECENT POSTS", "TOP POSTS"].flatMap((name) => (sheetOf(sheets, name) ? postTables(sheetOf(sheets, name), range) : [])));
+
+    return { values: values(out), dates, totalFollowers, postList };
   },
 };

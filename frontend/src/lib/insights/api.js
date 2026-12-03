@@ -47,6 +47,9 @@ export const api = {
   posts: (q) => request("/meta/posts?" + new URLSearchParams(Object.entries(q).filter(([, v]) => v))),
   refreshPosts: (body) => request("/meta/posts/refresh", json("POST", body)),
 
+  // posts found in uploaded files (LinkedIn) → Posts page
+  savePosts: (body) => request("/uploads/posts", json("POST", body)),
+
   preview: (files, fields) => {
     const form = new FormData();
     files.forEach((f) => form.append("files", f));

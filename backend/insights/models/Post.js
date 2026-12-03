@@ -1,5 +1,5 @@
 // One post / reel / video of a connected account, with its latest numbers and one snapshot a day
-// (the snapshots show how much a post grew in the last 7 days).
+// (the snapshots show how much a post grew in the last 7 days). LinkedIn posts come from Upload Data files.
 import mongoose from "mongoose";
 import { db } from "../db.js";
 
@@ -19,7 +19,7 @@ const numbers = {
 const postSchema = new mongoose.Schema(
   {
     account: { type: String, required: true, index: true },
-    platform: { type: String, required: true, enum: ["Facebook", "Instagram", "YouTube"] },
+    platform: { type: String, required: true, enum: ["Facebook", "Instagram", "YouTube", "LinkedIn"] },
     postId: { type: String, required: true },
     type: { type: String, default: "" }, // Reel, Post, Carousel, Story, Video, Short …
     caption: { type: String, default: "" },

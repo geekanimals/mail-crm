@@ -1,6 +1,7 @@
 // Upload flow: read files → numbers for the chosen dates → (frontend reviews) → save
 import { parseFiles } from "../parsers/index.js";
 import { UploadLog } from "../models/UploadLog.js";
+import { Post } from "../models/Post.js";
 import { PLATFORMS } from "../constants/metrics.js";
 import { fullWeeks, isISODate, rangeDays } from "../utils/dates.js";
 import { badRequest } from "../utils/httpError.js";
@@ -50,6 +51,7 @@ export async function previewUpload({ files, account, platform, week, end }) {
     rows: result.rows, // weekly rows from summary sheets (saved with POST /api/entries/bulk)
     warnings,
     previous: prev ? { week: prev.week, end: prev.end, followers: prev.followers } : null,
+    postList: result.postList || [], // single posts found in the files (LinkedIn), saved with POST /uploads/posts
     split, // { weeks: [{ week, end, ...numbers }], skipped: [{ start, end }] } when the range is longer than a week
   };
 }
@@ -95,6 +97,36 @@ export async function splitWeeks(files, range, whole, prev, account, platform) {
   const sourceFiles = files.map((f) => f.originalname);
   rows.forEach((r) => (r.sourceFiles = sourceFiles));
   return { weeks: rows, skipped };
+}
+
+const istDay = (d = new Date()) => new Date(new Date(d).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+const POST_NUMBERS = ["views", "reach", "likes", "comments", "shares", "saves", "clicks", "interactions", "watchTime", "avgViewSeconds"];
+
+/** save posts read from upload files (LinkedIn) on the Posts page; each save adds that day's snapshot */
+export async function savePosts({ account, platform, posts }) {
+  if (!account) throw badRequest("Choose an account");
+  if (platform !== "LinkedIn") throw badRequest("Only LinkedIn posts are saved from files");
+  if (!Array.isArray(posts) || !posts.length) throw badRequest("No posts to save");
+  const day = istDay();
+  let saved = 0;
+  for (const p of posts.slice(0, 1000)) {
+    if (!p?.postId || !/^\d{4}-\d{2}-\d{2}$/.test(p.day || "")) continue;
+    const stats = {};
+    for (const k of POST_NUMBERS) if (Number.isFinite(+p.stats?.[k]) && p.stats[k] !== null && p.stats[k] !== "") stats[k] = +p.stats[k];
+    const doc = (await Post.findOne({ account, platform, postId: String(p.postId) })) || new Post({ account, platform, postId: String(p.postId) });
+    // a file with fewer columns (TOP POSTS) never wipes numbers saved from a fuller one
+    doc.stats = { ...(doc.stats?.toObject?.() || doc.stats || {}), ...stats };
+    doc.type = p.type && p.type !== "Post" ? p.type : doc.type || p.type || "Post";
+    doc.caption = String(p.caption || doc.caption || "").slice(0, 500);
+    doc.link = String(p.link || doc.link || "");
+    doc.publishedAt = new Date(`${p.day}T12:00:00+05:30`);
+    doc.fetchedAt = new Date();
+    const snap = { day, views: doc.stats.views || 0, interactions: doc.stats.interactions || 0 };
+    doc.history = [...(doc.history || []).filter((x) => x.day !== day), snap].slice(-120);
+    await doc.save();
+    saved++;
+  }
+  return { saved };
 }
 
 export async function recentUploads(limit = 20) {

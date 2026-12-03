@@ -3,6 +3,7 @@
 // Posts: every post / reel / video of the connected accounts (Instagram, Facebook, YouTube) with its own numbers —
 // which ones did best, which did worst, and which grew the most in the last 7 days.
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import PageHeader from "@/components/insights/PageHeader";
 import FilterBar from "@/components/insights/FilterBar";
 import Card from "@/components/insights/Card";
@@ -12,7 +13,7 @@ import { api } from "@/lib/insights/api";
 import { PLATFORM_COLORS, theme } from "@/lib/insights/constants";
 import { fmt, fmtDate } from "@/lib/insights/format";
 
-const POST_PLATFORMS = ["Instagram", "Facebook", "YouTube"];
+const POST_PLATFORMS = ["Instagram", "Facebook", "YouTube", "LinkedIn"]; // LinkedIn posts come from Upload Data files
 const today = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 const back = (days) => new Date(Date.now() + 5.5 * 3600 * 1000 - days * 86400000).toISOString().slice(0, 10);
 const lastDay = (m) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10);
@@ -131,7 +132,7 @@ export default function PostsPage() {
               <Tabs value={type} onChange={setType} options={types.map((t) => ({ value: t, label: t }))} />
             </div>
           )}
-          <button type="button" style={s.refresh} disabled={busy || reading} onClick={refresh}>{reading ? "Reading…" : "↻ Refresh now"}</button>
+          {platform !== "LinkedIn" && <button type="button" style={s.refresh} disabled={busy || reading} onClick={refresh}>{reading ? "Reading…" : "↻ Refresh now"}</button>}
         </div>
         <div style={s.conns}>
           {(d?.connections || []).map((c) => (
@@ -140,7 +141,14 @@ export default function PostsPage() {
               <b>{c.account}</b> {c.platform} · {c.reading ? "reading now…" : c.postsError ? c.postsError : `updated ${ago(c.postsAt)}`}
             </span>
           ))}
-          {d && !d.connections.length && <span style={s.muted}>{platform === "none" ? "Post-wise numbers come from connected Instagram, Facebook and YouTube accounts." : "No connected account here. Connect one under Connections."}</span>}
+          {d && (platform === "" || platform === "LinkedIn") && (
+            <span style={s.conn}>
+              <span style={{ ...s.dot, background: PLATFORM_COLORS.LinkedIn }} />
+              <b>LinkedIn</b> · from uploaded files{linkedInAt(d.posts) ? `, last upload ${ago(linkedInAt(d.posts))}` : ""} ·{" "}
+              <Link href="/insights/upload" style={{ color: theme.primary, fontWeight: 600 }}>Upload a LinkedIn file</Link>
+            </span>
+          )}
+          {d && !d.connections.length && platform !== "LinkedIn" && <span style={s.muted}>{platform === "none" ? "Post-wise numbers come from connected Instagram, Facebook and YouTube accounts, and LinkedIn files uploaded under Upload Data." : "No connected account here. Connect one under Connections."}</span>}
         </div>
         {error && <p style={s.error}>{error}</p>}
       </Card>
@@ -186,7 +194,7 @@ function PostCompare({ posts }) {
   const [scale, setScale] = useState("normal"); // normal | root (one huge post does not flatten the rest)
   const list = order === "date" ? [...posts].sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt)) : posts;
   const views = (p) => p.stats?.views || p.stats?.reach || 0;
-  const likes = (p) => p.stats?.likes || 0;
+  const likes = likesOf;
   const maxV = Math.max(1, ...list.map(views));
   const maxL = Math.max(1, ...list.map(likes));
   const avgV = list.length ? list.reduce((n, p) => n + views(p), 0) / list.length : 0;
@@ -229,12 +237,12 @@ function PostCompare({ posts }) {
           <div style={c.dNums}>
             {[
               ["Views", st.views, theme.primary],
-              ["Likes", st.likes, "#e11d48"],
+              [cur.platform === "LinkedIn" && st.likes === undefined ? "Engagements" : "Likes", likesOf(cur), "#e11d48"],
               ["Reach", st.reach],
               ["Comments", st.comments],
               ["Shares", st.shares],
               ["Saves", st.saves],
-              ["Likes per 100 views", st.views ? ((st.likes || 0) / st.views) * 100 : undefined],
+              ["Likes per 100 views", st.views && likesOf(cur) ? (likesOf(cur) / st.views) * 100 : undefined],
               ["Engagement", cur.eng, undefined, "%"],
               ["7-day growth", cur.growth?.views, theme.green, " views"],
             ]
@@ -364,12 +372,17 @@ function Thumb({ p, size }) {
   );
 }
 
+// LinkedIn "Top posts" rows only give engagements, so those stand in for likes there
+const likesOf = (p) => p.stats?.likes ?? (p.platform === "LinkedIn" ? p.stats?.interactions : 0) ?? 0;
+const linkedInAt = (posts) => posts.filter((p) => p.platform === "LinkedIn" && p.fetchedAt).map((p) => p.fetchedAt).sort().pop();
+
 function PostCard({ p }) {
   const st = p.stats || {};
   const cells = [
     ["Views", st.views],
     ["Reach", st.reach],
     ["Likes", st.likes],
+    ["Engagements", p.platform === "LinkedIn" ? st.interactions : undefined],
     ["Comments", st.comments],
     ["Shares", st.shares],
     ["Saves", st.saves],
