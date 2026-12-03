@@ -164,6 +164,8 @@ export default function PostsPage() {
             <Highlight title="Grew most in 7 days" note="new views since a week ago" color="#0ea5e9" list={grew} value={(p) => `+${fmt(p.growth.views)} views`} empty="Growth shows after the posts are read on two different days." />
           </div>
 
+          <PostCompare posts={sorted} />
+
           <div style={s.grid}>
             {sorted.map((p) => <PostCard key={p.id} p={p} />)}
           </div>
@@ -172,6 +174,162 @@ export default function PostsPage() {
     </>
   );
 }
+
+/* ---------- every post side by side: views, likes, or both together ---------- */
+const VIEW = "linear-gradient(180deg, #3f8a7b, #2d6a5f)";
+const LIKE = "linear-gradient(180deg, #fb7185, #e11d48)";
+const CH = 230; // bar area height (px)
+function PostCompare({ posts }) {
+  const [show, setShow] = useState("both");
+  const [order, setOrder] = useState("sorted");
+  const [hover, setHover] = useState(null);
+  const [scale, setScale] = useState("normal"); // normal | root (one huge post does not flatten the rest)
+  const list = order === "date" ? [...posts].sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt)) : posts;
+  const views = (p) => p.stats?.views || p.stats?.reach || 0;
+  const likes = (p) => p.stats?.likes || 0;
+  const maxV = Math.max(1, ...list.map(views));
+  const maxL = Math.max(1, ...list.map(likes));
+  const avgV = list.length ? list.reduce((n, p) => n + views(p), 0) / list.length : 0;
+  const avgL = list.length ? list.reduce((n, p) => n + likes(p), 0) / list.length : 0;
+  const both = show === "both";
+  const f = (r) => (scale === "root" ? Math.sqrt(r) : r);
+  const inv = (g) => (scale === "root" ? g * g : g); // grid line g (0–1 of the height) → share of the biggest number
+  const hV = (v) => Math.max(v ? 3 : 0, f(v / maxV) * CH);
+  const hL = (v) => Math.max(v ? 3 : 0, f(v / maxL) * CH);
+  const colW = both ? 76 : 52;
+  const cur = hover || list[0];
+  const st = cur?.stats || {};
+  // the dashed "average" line: views (left scale) or likes (right scale)
+  const avgLine = show === "likes" ? { bottom: hL(avgL), label: `Average ${fmt(avgL)} likes`, color: "#e11d48" } : { bottom: hV(avgV), label: `Average ${fmt(avgV)} views`, color: theme.primary };
+
+  return (
+    <Card
+      title="Compare the posts"
+      subtitle={both ? "Views and likes of every post side by side — each has its own scale on the left (green = views, red = likes)" : show === "views" ? "Views of every post side by side" : "Likes of every post side by side"}
+      right={
+        <div style={c.controls}>
+          <Tabs value={show} onChange={setShow} options={[{ value: "views", label: "Views" }, { value: "likes", label: "Likes" }, { value: "both", label: "Views + Likes" }]} />
+          <Tabs value={order} onChange={setOrder} options={[{ value: "sorted", label: "As sorted" }, { value: "date", label: "By date" }]} />
+          <Tabs value={scale} onChange={setScale} options={[{ value: "normal", label: "Normal scale" }, { value: "root", label: "Small posts bigger" }]} />
+        </div>
+      }
+      style={{ marginBottom: 18 }}
+    >
+      {cur && (
+        <div style={c.detail}>
+          <Thumb p={cur} size={58} />
+          <div style={c.dText}>
+            <b style={c.dCap}>{cur.caption || cur.type}</b>
+            <span style={c.dMeta}>
+              <span style={{ ...s.dot, background: PLATFORM_COLORS[cur.platform] }} /> {cur.account} · {cur.platform} · {cur.type} · {fmtDate(new Date(cur.publishedAt).toISOString().slice(0, 10))}
+              {cur.badge === "top" && <b style={{ color: theme.green }}> · ▲ {cur.ratio.toFixed(1)}× usual</b>}
+              {cur.badge === "low" && <b style={{ color: theme.red }}> · ▼ {Math.round(cur.ratio * 100)}% of usual</b>}
+            </span>
+          </div>
+          <div style={c.dNums}>
+            {[
+              ["Views", st.views, theme.primary],
+              ["Likes", st.likes, "#e11d48"],
+              ["Reach", st.reach],
+              ["Comments", st.comments],
+              ["Shares", st.shares],
+              ["Saves", st.saves],
+              ["Likes per 100 views", st.views ? ((st.likes || 0) / st.views) * 100 : undefined],
+              ["Engagement", cur.eng, undefined, "%"],
+              ["7-day growth", cur.growth?.views, theme.green, " views"],
+            ]
+              .filter(([, v]) => v !== undefined && v !== null)
+              .map(([k, v, col, unit]) => (
+                <span key={k} style={c.dNum}>
+                  <small>{k}</small>
+                  <b style={col ? { color: col } : undefined}>{k === "Likes per 100 views" ? v.toFixed(2) : k === "Engagement" ? v.toFixed(1) + unit : (k === "7-day growth" && v > 0 ? "+" : "") + fmt(v) + (unit && k !== "Engagement" ? unit : "")}</b>
+                </span>
+              ))}
+            {cur.link && <a href={cur.link} target="_blank" rel="noopener noreferrer" style={s.open}>Open ↗</a>}
+          </div>
+        </div>
+      )}
+      <div style={c.legend}>
+        {show !== "likes" && <span style={c.legItem}><span style={{ ...c.sw, background: VIEW }} />Views</span>}
+        {show !== "views" && <span style={c.legItem}><span style={{ ...c.sw, background: LIKE }} />Likes</span>}
+        <span style={c.legItem}><span style={{ ...c.sw, height: 0, borderTop: `2px dashed ${avgLine.color}` }} />{avgLine.label}</span>
+        <span style={c.hint}>Point at a column to see all its numbers above. Green / red under a post = far above / below the account’s usual post.</span>
+      </div>
+      <div style={c.scroll}>
+        <div style={{ ...c.chart, minWidth: list.length * (colW + 10) + 110 }}>
+          {[0.25, 0.5, 0.75, 1].map((g) => (
+            <div key={g} style={{ ...c.grid, bottom: c.base + CH * g }}>
+              <span style={c.gl}>
+                {show !== "likes" && <span style={{ color: theme.primary }}>{fmt(maxV * inv(g))}</span>}
+                {show !== "views" && <span style={{ color: "#e11d48" }}>{fmt(maxL * inv(g))}</span>}
+              </span>
+            </div>
+          ))}
+          <div style={{ ...c.avg, bottom: c.base + avgLine.bottom, borderColor: avgLine.color }} />
+          {list.map((p, i) => (
+            <div
+              key={p.id}
+              style={{ ...c.col, width: colW, ...(cur?.id === p.id ? c.colOn : {}) }}
+              onMouseEnter={() => setHover(p)}
+              onClick={() => setHover(p)}
+            >
+              <div style={c.bars}>
+                {show !== "likes" && (
+                  <div style={c.barCol}>
+                    <span style={c.val}>{fmt(views(p))}</span>
+                    <div style={{ ...c.bar, height: hV(views(p)), background: VIEW }} />
+                  </div>
+                )}
+                {show !== "views" && (
+                  <div style={c.barCol}>
+                    <span style={{ ...c.val, color: "#e11d48" }}>{fmt(likes(p))}</span>
+                    <div style={{ ...c.bar, height: hL(likes(p)), background: LIKE }} />
+                  </div>
+                )}
+              </div>
+              <div style={c.label}>
+                <Thumb p={p} size={28} />
+                <span style={c.num}>#{i + 1}</span>
+                <span style={c.date}>{fmtDate(new Date(p.publishedAt).toISOString().slice(0, 10)).replace(/ \d{4}$/, "")}</span>
+                <span style={{ ...c.mark, background: p.badge === "top" ? theme.green : p.badge === "low" ? theme.red : "transparent" }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+const c = {
+  base: 86,
+  controls: { display: "flex", gap: 10, flexWrap: "wrap" },
+  detail: { display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", background: "rgba(45,106,95,0.05)", border: `1px solid ${theme.border}`, borderRadius: 16, padding: "10px 14px", marginBottom: 14 },
+  dText: { display: "flex", flexDirection: "column", gap: 3, minWidth: 220, flex: "1 1 260px" },
+  dCap: { fontSize: 13.5, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" },
+  dMeta: { fontSize: 12, color: theme.muted, display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" },
+  dNums: { display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center" },
+  dNum: { display: "flex", flexDirection: "column", fontSize: 13, color: theme.text },
+  legend: { display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center", marginBottom: 8, fontSize: 12.5, color: theme.muted },
+  legItem: { display: "flex", alignItems: "center", gap: 6 },
+  sw: { width: 14, height: 11, borderRadius: 3, display: "inline-block" },
+  hint: { marginLeft: "auto", fontSize: 11.5, color: theme.faint },
+  scroll: { overflowX: "auto", paddingBottom: 6 },
+  chart: { position: "relative", display: "flex", alignItems: "flex-end", gap: 10, height: CH + 86 + 34, padding: "0 12px 0 64px" },
+  grid: { position: "absolute", left: 64, right: 0, borderTop: "1px dashed rgba(20,50,44,0.08)" },
+  gl: { position: "absolute", left: -62, top: -8, width: 56, textAlign: "right", fontSize: 10, lineHeight: 1.25, display: "flex", flexDirection: "column", fontWeight: 600 }, // views (green) and likes (red) scale
+  avg: { position: "absolute", left: 64, right: 0, borderTop: "2px dashed", opacity: 0.55, pointerEvents: "none" },
+  col: { flex: "none", display: "flex", flexDirection: "column", alignItems: "center", cursor: "pointer", borderRadius: 10, position: "relative", zIndex: 1 },
+  colOn: { background: "rgba(45,106,95,0.08)" },
+  bars: { display: "flex", alignItems: "flex-end", gap: 4, height: CH + 20 },
+  barCol: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%", width: 36 },
+  val: { fontSize: 9.5, fontWeight: 700, color: theme.primary, marginBottom: 3, whiteSpace: "nowrap" },
+  bar: { width: 22, borderRadius: "6px 6px 2px 2px", transition: "height .3s ease" },
+  label: { height: 86, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, paddingTop: 6 },
+  num: { fontSize: 10.5, fontWeight: 700, color: theme.text },
+  date: { fontSize: 10, color: theme.muted, whiteSpace: "nowrap" },
+  mark: { width: 18, height: 3, borderRadius: 2, marginTop: 2 },
+};
 
 function Highlight({ title, note, color, list, value, empty = "Not enough posts to say yet." }) {
   return (
