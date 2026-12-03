@@ -1,4 +1,5 @@
 // The client's "Review & accept" link (no login): read the agreement, download the PDF, accept it, or ask for changes.
+import { SIGNATURE } from '../templates.js';
 import { Router } from 'express';
 import { config } from '../config.js';
 import { Company, notify } from '../models.js';
@@ -77,7 +78,7 @@ router.post(
     }
     const to = [...new Set([...String(d.sentTo || '').split(/,\s*/), d.accepted.email].map((x) => validEmail(x)).filter(Boolean))];
     const admin = validEmail(config.replyTo) || validEmail(config.fromEmail);
-    const msg = `Hi ${name.split(' ')[0]},\n\nThank you for accepting the agreement for the ${d.fields?.brand || company.name} campaign. The accepted copy is attached for your records.\n\nWe will send the estimate next.\n\nBest regards,\n${config.fromName}`;
+    const msg = `Hi ${name.split(' ')[0]},\n\nThank you for accepting the agreement for the ${d.fields?.brand || company.name} campaign. The accepted copy is attached for your records.\n\nWe will send the estimate next.\n\n${SIGNATURE.trim()}`;
     let emailed = false;
     if (signed && to.length)
       emailed = await sendPlain({ to, cc: admin ? [admin] : [], subject: `Accepted: Agreement – Geek Creative Agency x ${d.fields?.brand || company.name}`, text: msg, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6">${escapeHtml(msg).replace(/\n/g, '<br>')}</div>`, attachments: [{ filename: signed.fname, content: signed.buf, contentType: 'application/pdf' }] }).then(() => true).catch((e) => (console.error('[agreement] accepted email failed:', e.message), false));

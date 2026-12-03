@@ -151,7 +151,12 @@ async function isCcAddress(email) {
 }
 
 export const sentLastHour = () => EmailLog.countDocuments({ status: 'sent', sentAt: { $gte: new Date(Date.now() - 3600000) } });
-export const sentToday = () => EmailLog.countDocuments({ status: 'sent', sentAt: { $gte: startOfToday() } });
+// the daily limit counts everything this mailbox sends: campaign emails + agreements / estimates sent to clients
+export const sentToday = async () => {
+  const { ClientDoc } = await import('./documents.js');
+  const [mails, docs] = await Promise.all([EmailLog.countDocuments({ status: 'sent', sentAt: { $gte: startOfToday() } }), ClientDoc.countDocuments({ sentAt: { $gte: startOfToday() } })]);
+  return mails + docs;
+};
 
 /* ---------------- contact state changes ---------------- */
 export const stopAll = (contactId, status) => Enrollment.updateMany({ contact: contactId, status: 'active' }, { $set: { status } });
@@ -412,7 +417,13 @@ export async function runQueue({ force = false } = {}) {
     if (!smtpReady()) return Object.assign(result, { reason: 'SMTP not configured' });
     if (await getSetting('paused', false)) return Object.assign(result, { reason: 'paused' });
     if (!force && !inSendWindow()) return Object.assign(result, { reason: 'outside sending hours' });
-    const dayLeft = config.dailyLimit - (await sentToday());
+    let dayLeft = config.dailyLimit - (await sentToday());
+    if (dayLeft <= 0) return Object.assign(result, { reason: 'daily limit reached' });
+    // agreements / estimates that waited for the limit go first, before any campaign email
+    const { sendQueuedDocs } = await import('./routes/documents.js');
+    const docs = await sendQueuedDocs(dayLeft).catch((e) => (console.error('[documents]', e.message), 0));
+    dayLeft -= docs;
+    result.documents = docs;
     if (dayLeft <= 0) return Object.assign(result, { reason: 'daily limit reached' });
     const hourLeft = config.hourlyLimit - (await sentLastHour());
     let left = dayLeft;

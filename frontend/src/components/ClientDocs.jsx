@@ -10,7 +10,7 @@ import { ConfirmDialog } from '@/lib/hr';
 const inr = (n) => Math.round(Number(n) || 0).toLocaleString('en-IN');
 const when = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-const STATUS = { draft: 'Draft', sent: 'Sent', accepted: 'Accepted', changes: 'Changes asked', replaced: 'Replaced', outside: 'Done outside the CRM' };
+const STATUS = { draft: 'Draft', queued: 'Waiting to go', sent: 'Sent', accepted: 'Accepted', changes: 'Changes asked', replaced: 'Replaced', outside: 'Done outside the CRM' };
 
 /** download or open a PDF of a document */
 async function getPdf(id, { inline = false } = {}) {
@@ -196,6 +196,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
             </div>
           )}
           {a?.status === 'outside' && <p className="small">Marked as done outside the CRM{a.outside?.note ? `: ${a.outside.note}` : ''}.</p>}
+          {a?.status === 'queued' && <Queued d={a} busy={busy} onBack={() => run(() => api(`/api/documents/${a._id}/unqueue`, { method: 'POST' }), 'Back to draft')} />}
           <div className="row cd-actions">
             {!a && <button className="btn sm" disabled={busy} onClick={makeAgreement}><LuFileText /> Make the agreement</button>}
             {a?.status === 'draft' && <button className="btn sm" onClick={() => setOpen(a._id)}>Continue the draft</button>}
@@ -215,6 +216,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
           {!f.agreed && <p className="small muted">Opens when the agreement is accepted.</p>}
           {f.agreed && !f.bills.length && !f.estimateDraft && <p className="small muted">The next number is {f.nextEstimateNumber} (you can change it). Make one bill with all the lines, or a separate bill for each campaign or hamper order.</p>}
           {f.bills.length > 0 && billsTable}
+          {(f.queued || []).filter((q) => q.kind === 'estimate').map((q) => <Queued key={q._id} d={q} busy={busy} onBack={() => run(() => api(`/api/documents/${q._id}/unqueue`, { method: 'POST' }), 'Back to draft')} />)}
           {f.estimateDraft && <p className="small">Draft {f.estimateDraft.number}{f.estimateDraft.estimate?.title ? ` · ${f.estimateDraft.estimate.title}` : ''} · ₹{inr(f.estimateDraft.estimate?.total)} · not sent yet</p>}
           {f.agreed && (
             <div className="row cd-actions">
@@ -225,7 +227,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
                   <button className="btn ghost sm" onClick={() => downloadPdf(f.estimateDraft._id)}><LuDownload /> PDF</button>
                 </>
               ) : (
-                <button className={`btn ${f.bills.length ? 'ghost' : ''} sm`} disabled={busy} onClick={makeEstimate}><LuReceiptIndianRupee /> {f.bills.length ? 'Make another estimate' : 'Make the estimate'}</button>
+                <button className={`btn ${f.bills.length ? 'ghost' : ''} sm`} disabled={busy} onClick={makeEstimate}><LuReceiptIndianRupee /> {f.bills.length || (f.queued || []).some((q) => q.kind === 'estimate') ? 'Make another estimate' : 'Make the estimate'}</button>
               )}
               <button className="btn ghost sm" onClick={() => setOutside({ kind: 'estimate', note: '', number: '', title: '', date: today(), gstRate: 18, items: [{ kind: 'campaign', desc: '', qty: '', rate: '' }], gst: f.company?.billing?.gst || '', noGst: false })}>{f.bills.length ? 'Add a bill made outside the CRM' : 'Already sent outside the CRM'}</button>
             </div>
@@ -266,6 +268,19 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
       )}
 
       {extras}
+    </div>
+  );
+}
+
+/** waiting for the next sending window: today's email limit (shared with the follow-ups) was used up */
+function Queued({ d, busy, onBack }) {
+  return (
+    <div className="cd-queued small">
+      <span>
+        <b>{d.kind === 'agreement' ? 'Agreement' : `Estimate ${d.number}`} is waiting to go</b> to {d.mail?.to}. Today’s email limit was used up, so it goes first in the next sending window (before any follow-up).
+        {d.sendError ? <em> Last try: {d.sendError}</em> : null}
+      </span>
+      <button type="button" className="btn ghost sm" disabled={busy} onClick={onBack}>Back to draft</button>
     </div>
   );
 }
@@ -449,6 +464,7 @@ export function DocEditor({ id, contacts = [], onClose }) {
   const typed = useRef({}); // formatted fields typed in the document, tidied when the document loses focus
   const [docInit, setDocInit] = useState(''); // what the editor starts from (on load and after "Fill again")
   const [edited, setEdited] = useState(false);
+  const [err, setErr] = useState(''); // shown right above the buttons (a toast can be missed behind the box)
   useEffect(() => {
     api(`/api/documents/${id}`)
       .then((x) => {
@@ -511,9 +527,11 @@ export function DocEditor({ id, contacts = [], onClose }) {
         setEdited(false);
       }
       setD((cur) => ({ ...cur, ...x, mail: cur.mail }));
+      setErr('');
       if (!quiet) notify('Draft saved');
       return x;
     } catch (e) {
+      setErr(e.message);
       notify(e.message, 'error');
       return null;
     } finally {
@@ -539,19 +557,33 @@ export function DocEditor({ id, contacts = [], onClose }) {
     edited
       ? setAsk({ title: 'Fill the document again from these values?', text: 'Your own changes in the document (text, bold, lists) will be replaced by the template filled with the values on the left.', confirm: 'Yes, fill again', danger: true, run: () => save({ refill: true }) })
       : save({ refill: true });
-  const send = () =>
+  const send = () => {
+    // the usual mistakes are said here, before the question
+    if (!isAgreement && !(estTotals(d.estimate).total > 0)) return setErr('Add the lines of the estimate first: the total is ₹0.');
+    if (!String(d.mail?.to || '').trim()) return setErr('Enter the email it goes to.');
+    if (!isAgreement && !d.estimate?.noGst && !String(d.estimate?.billTo?.gst || '').trim()) return setErr('Enter the client’s GST number, or tick “The client has no GST number”.');
+    setErr('');
+    const full = d.mailsLeft !== undefined && d.mailsLeft <= 0;
     setAsk({
-      title: `Send the ${isAgreement ? 'agreement' : `estimate ${d.number}`} to ${d.mail?.to || '…'}?`,
-      text: `The PDF is attached${isAgreement ? ' with a “Review & accept” button' : ''}. It goes right now from the CRM’s email${d.mail?.cc ? `, with a copy to ${d.mail.cc}` : ''}.`,
-      confirm: 'Yes, send',
+      title: `${full ? 'Queue' : 'Send'} the ${isAgreement ? 'agreement' : `estimate ${d.number}`} to ${d.mail?.to || '…'}?`,
+      text: full
+        ? `Today’s email limit (${d.dailyLimit}) is used up by the follow-ups. It waits and goes first in the next sending window, before any follow-up. You can bring it back to a draft until then.`
+        : `The PDF is attached${isAgreement ? ' with a “Review & accept” button' : ''}. It goes right now from the CRM’s email${d.mail?.cc ? `, with a copy to ${d.mail.cc}` : ''}, with your signature (name and mobile) under the message.`,
+      confirm: full ? 'Yes, send it first next time' : 'Yes, send',
       run: async () => {
-        if (!(await save(null, true))) throw new Error('Could not save');
-        const x = await api(`/api/documents/${id}/send`, { method: 'POST', body: { mail: d.mail } });
-        notify(`${isAgreement ? 'Agreement' : 'Estimate'} sent`);
-        setD((cur) => ({ ...cur, ...x }));
-        onClose();
+        try {
+          if (!(await save(null, true))) throw new Error('Could not save the draft');
+          const x = await api(`/api/documents/${id}/send`, { method: 'POST', body: { mail: d.mail } });
+          notify(x.queued ? `Today’s limit is used up: the ${isAgreement ? 'agreement' : 'estimate'} goes first in the next sending window` : `${isAgreement ? 'Agreement' : 'Estimate'} sent`);
+          setD((cur) => ({ ...cur, ...x }));
+          onClose();
+        } catch (e) {
+          setErr(e.message); // the question closes; the reason stays above the buttons
+          notify(e.message, 'error');
+        }
       },
     });
+  };
   const remove = () =>
     setAsk({
       title: 'Delete this draft?',
@@ -639,7 +671,7 @@ export function DocEditor({ id, contacts = [], onClose }) {
                 <label className="cd-checkline small"><input type="checkbox" checked={Boolean(d.estimate?.noGst)} onChange={(e) => setEst({ noGst: e.target.checked })} /> The client has no GST number</label>
                 <label className="field">GST %<input inputMode="decimal" value={d.estimate?.gstRate ?? 18} onChange={(e) => setEst({ gstRate: e.target.value })} /></label>
               </div>
-              <ItemsEditor items={d.estimate?.items || []} gstRate={d.estimate?.gstRate} editable={draft} onChange={(items) => setEst({ items })} />
+              <ItemsEditor items={d.estimate?.items?.length || !draft ? d.estimate?.items || [] : [{ kind: 'campaign', desc: '', qty: '', rate: '' }]} gstRate={d.estimate?.gstRate} editable={draft} onChange={(items) => setEst({ items })} />
               <label className="field">Terms & Conditions (one per line)<textarea rows={3} value={(d.estimate?.terms || []).join('\n')} onChange={(e) => setEst({ terms: e.target.value.split('\n') })} /></label>
             </fieldset>
           )}
@@ -654,10 +686,13 @@ export function DocEditor({ id, contacts = [], onClose }) {
             </div>
             <datalist id="cd-people">{contacts.map((p) => <option key={p._id} value={p.email}>{p.name}</option>)}</datalist>
             {isAgreement && draft && <p className="small muted">A “Review & accept” button is added under the message automatically.</p>}
+            {draft && d.signature && <p className="small muted cd-sig">Your signature goes under the message (the follow-ups use the same): <span>{d.signature}</span></p>}
           </fieldset>
         </>
       )}
 
+      {err && <p className="cd-err" role="alert">{err}</p>}
+      {d.status === 'queued' && <p className="cd-queued small">Waiting to go: today’s email limit was used up, so it goes first in the next sending window.</p>}
       <div className="row cd-actions cd-bottom">
         {draft && <button type="button" className="btn ghost" disabled={busy} onClick={() => save()}>Save draft</button>}
         <button type="button" className="btn ghost" onClick={download}><LuDownload /> Download PDF</button>
@@ -917,6 +952,10 @@ const css = `
 .cd-tabs { display: inline-flex; background: #eef2f6; border-radius: 99px; padding: 3px; }
 .cd-tabs button { border: 0; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 12px; border-radius: 99px; color: #64748b; cursor: pointer; }
 .cd-tabs button.on { background: #fff; color: #0b87a5; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.cd-err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 10px; padding: 9px 12px; margin: 0; font-size: 13.5px; }
+.cd-queued { background: #fffbeb; border: 1px solid #fcd34d; color: #78350f; border-radius: 10px; padding: 9px 12px; display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 0; }
+.cd-queued em { display: block; font-style: normal; color: #b91c1c; margin-top: 3px; }
+.cd-sig span { white-space: pre-line; display: block; color: #334155; margin-top: 3px; }
 .cd-pdfbar { justify-content: flex-end; margin-bottom: 8px; }
 .cd-pdf iframe { width: 100%; height: 78vh; border: 1px solid rgba(148,163,184,.35); border-radius: 12px; }
 .cd-info { background: #f8fafc; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }

@@ -1,6 +1,7 @@
 // Companies / accounts pipeline: cold -> hot -> opportunity -> account (+ old clients),
 // many contact points per company, team tasks per account, and import from a Google Sheet.
 import crypto from 'node:crypto';
+import { SIGNATURE } from '../templates.js';
 import { Router } from 'express';
 import { Company, Contact, EmailLog, STAGES, Suppression, User, companyKey, hashPassword, upsertCompany } from '../models.js';
 import { strongEnough } from './team.js';
@@ -287,8 +288,7 @@ router.post(
       bounty ? 'The same email and password open both.' : '',
       'Please keep these details safe.',
       '',
-      'Best regards,',
-      config.fromName,
+      ...SIGNATURE.trim().split('\n'),
     ].filter((l, i, a) => !(l === '' && a[i - 1] === ''));
     const html = lines
       .map((l) => escapeHtml(l).replace(/(https?:\/\/\S+)/g, '<a href="$1">$1</a>'))

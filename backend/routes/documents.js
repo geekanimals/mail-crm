@@ -8,6 +8,7 @@ import { config } from '../config.js';
 import { Company, Contact, notify } from '../models.js';
 import { HrFile } from '../hr-models.js';
 import { sendPlain, escapeHtml } from '../mail.js';
+import { SIGNATURE, SIGNATURE_KEY } from '../templates.js';
 import { Action } from '../actions.js';
 import { UPLOAD_DIR } from './files.js';
 import {
@@ -64,6 +65,7 @@ export async function flowFor(companyId) {
     agreement,
     estimate,
     estimateDraft: estimates.find((d) => d.status === 'draft') || null,
+    queued: docs.filter((d) => d.status === 'queued'), // waiting for the next sending window (today's limit was used up)
     bills,
     subtotal,
     tdsTotal,
@@ -201,7 +203,7 @@ router.post(
         to: to.to,
         cc: '',
         subject: `Agreement – Geek Creative Agency x ${company.name}`,
-        body: `Hi ${to.name || 'there'},\n\nPlease find attached the agreement for the ${company.name} campaign.\n\nYou can review it and accept it online with the button below. If anything needs to change, use "Request changes" on the same page or simply reply to this email.\n\nBest regards,\n${config.fromName}`,
+        body: `Hi ${to.name || 'there'},\n\nPlease find attached the agreement for the ${company.name} campaign.\n\nYou can review it and accept it online with the button below. If anything needs to change, use "Request changes" on the same page or simply reply to this email.\n\n${SIGNATURE.trim()}`,
       },
       by: who(req),
     });
@@ -227,7 +229,7 @@ router.get(
   ah(async (req, res) => {
     const d = await ClientDoc.findById(checkId(req.params.id)).lean();
     if (!d) throw fail(404, 'Not found');
-    res.json({ ...d, reviewUrl: d.token ? reviewUrl(d.token) : '' });
+    res.json({ ...d, reviewUrl: d.token ? reviewUrl(d.token) : '', mailsLeft: await mailsLeftToday(), dailyLimit: config.dailyLimit, signature: SIGNATURE.trim() });
   })
 );
 
@@ -308,61 +310,131 @@ export async function keepPdf(d, buf, name, owner) {
 const emails = (v) => [...new Set(String(v || '').split(/[,;\s]+/).map((x) => validEmail(x)).filter(Boolean))];
 const paragraphs = (t) => escapeHtml(t).split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px">${p.replace(/\n/g, '<br>')}</p>`).join('');
 
-// Send (the only way anything is emailed)
+/** the email signature (same as the follow-ups: name, mobile, title). "Best regards, <name>" written at the end is replaced by it. */
+export function withDocSignature(body) {
+  const b = String(body || '').trimEnd();
+  if (b.toLowerCase().includes(SIGNATURE_KEY.toLowerCase())) return b;
+  const ending = new RegExp(`\\n*\\s*(best regards|regards|thanks|thank you|warm regards),?\\s*\\n+\\s*${config.fromName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+  return `${b.replace(ending, '')}\n\n${SIGNATURE.trim()}`;
+}
+
+/** everything that must be right before a document can go (it is checked again when a queued one goes) */
+async function checkReady(d) {
+  const to = emails(d.mail?.to);
+  if (!to.length) throw fail(400, 'Enter the email it goes to');
+  if (!d.mail?.subject) throw fail(400, 'Write the subject');
+  if (d.kind === 'estimate') {
+    const f = await flowFor(d.company);
+    if (!f.agreed) throw fail(400, 'The agreement must be accepted before the estimate goes');
+    if (!(d.estimate?.total > 0)) throw fail(400, 'Add the lines of the estimate: the total is ₹0');
+    if (!d.estimate?.billTo?.name) throw fail(400, 'Fill in Bill To (the client’s legal name)');
+    const gst = checkGst(d.estimate?.billTo?.gst, d.estimate?.noGst);
+    if (d.estimate.billTo.gst !== gst) {
+      d.estimate.billTo.gst = gst;
+      d.markModified('estimate');
+    }
+  } else if (/__________/.test(d.html)) throw fail(400, 'Some blanks (__________) are still empty in the agreement. Fill them in first.');
+}
+
+/** email one document now (the PDF attached) and do what follows: replace the older agreement, ask for the payment … */
+async function deliverDoc(d, by) {
+  const company = await Company.findById(d.company);
+  if (d.kind === 'agreement') d.token = d.token || newToken();
+  const to = emails(d.mail?.to);
+  const cc = emails(d.mail?.cc);
+  const { buf, name } = await pdfOf(d);
+  const link = d.kind === 'agreement' ? reviewUrl(d.token) : '';
+  const button = link ? `<p style="margin:22px 0"><a href="${link}" style="background:#13aee6;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;display:inline-block">Review &amp; accept the agreement</a></p><p style="font-size:12px;color:#6b7280">Or open: ${escapeHtml(link)}</p>` : '';
+  const body = withDocSignature(d.mail.body);
+  // the review button goes above the signature
+  const sig = SIGNATURE.trim();
+  const main = body.endsWith(sig) ? body.slice(0, -sig.length).trimEnd() : body;
+  const text = `${main}${link ? `\n\nReview & accept: ${link}` : ''}\n\n${sig}`;
+  try {
+    await sendPlain({ to, cc, subject: d.mail.subject, text, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#1f2328">${paragraphs(main)}${button}${paragraphs(sig)}</div>`, attachments: [{ filename: name, content: buf, contentType: 'application/pdf' }] });
+  } catch (e) {
+    throw fail(502, `The email could not be sent: ${e.message}`);
+  }
+  d.mail.body = body;
+  d.status = 'sent';
+  d.sentAt = new Date();
+  d.sentBy = by;
+  d.sentTo = [...to, ...cc].join(', ');
+  d.sendError = undefined;
+  d.file = await keepPdf(d, buf, name, company._id);
+  await d.save();
+  // the older version of the agreement is replaced by this one
+  if (d.kind === 'agreement') await ClientDoc.updateMany({ company: d.company, kind: 'agreement', _id: { $ne: d._id }, status: { $in: ['sent', 'changes'] } }, { $set: { status: 'replaced' } });
+  await Action.updateMany({ kind: 'agreement', company: d.company, status: 'open' }, { $set: { status: 'done', decidedBy: 'CRM', decidedAt: new Date(), decision: { note: `${d.kind === 'agreement' ? 'A new version of the agreement' : `Estimate ${d.number}`} was sent` } } });
+  if (d.kind === 'estimate') {
+    // the bill-to details are kept on the company for next time
+    company.billing = { legalName: d.estimate.billTo.name, address: d.estimate.billTo.address, gst: d.estimate.billTo.gst };
+    await company.save();
+    // Needs you: "Has the advance come?" (stays until answered)
+    const st = await docSettings();
+    const due = Math.round((d.estimate.total * (st.advancePercent || 50)) / 100);
+    await Action.create({ kind: 'payment', company: d.company, emailAt: d.sentAt, quote: `Estimate ${d.number} sent to ${d.sentTo} on ${dmy(ymdIst(d.sentAt))}.\nTotal ₹${inr(d.estimate.total)} (${inWords(d.estimate.total)}).`, suggestion: { type: 'payment', note: `${st.advancePercent || 50}% advance = ₹${inr(due)}` }, decision: { estimate: d.number, docId: String(d._id), due, total: d.estimate.total } });
+  }
+  return { ...d.toObject(), reviewUrl: link };
+}
+
+/** how many more emails this mailbox may send today (campaign emails and documents share the daily limit) */
+async function mailsLeftToday() {
+  const { sentToday } = await import('../worker.js');
+  return config.dailyLimit - (await sentToday());
+}
+
+/** queued documents (Send pressed when the limit was used up) go first, oldest first; called by the sending queue */
+export async function sendQueuedDocs(left) {
+  let sent = 0;
+  for (const d of await ClientDoc.find({ status: 'queued' }).sort({ queuedAt: 1 }).limit(Math.max(0, left))) {
+    try {
+      await checkReady(d);
+      await deliverDoc(d, d.queuedBy || 'CRM');
+      sent++;
+      const company = await Company.findById(d.company).select('name').lean();
+      await notify('action', null, { text: `${d.kind === 'agreement' ? 'Agreement' : `Estimate ${d.number}`} for ${company?.name || 'the client'} was sent to ${d.sentTo} (it was waiting for today’s sending limit).` }).catch(() => {});
+    } catch (e) {
+      // it stays queued and shows the reason on the company page; the next documents still go
+      await ClientDoc.updateOne({ _id: d._id }, { $set: { sendError: e.message } });
+    }
+  }
+  return sent;
+}
+
+// Send (the only way anything is emailed). Today's limit used up: it waits and goes first in the next sending window.
 router.post(
   '/:id/send',
   ah(async (req, res) => {
     const d = await ClientDoc.findById(checkId(req.params.id));
     if (!d) throw fail(404, 'Not found');
+    if (d.status === 'queued') throw fail(400, 'This is already waiting to go');
     if (d.status !== 'draft') throw fail(400, 'This was already sent');
     if (req.body?.mail) d.mail = cleanMail(req.body.mail);
-    const to = emails(d.mail?.to);
-    const cc = emails(d.mail?.cc);
-    if (!to.length) throw fail(400, 'Enter the email it goes to');
-    if (!d.mail?.subject) throw fail(400, 'Write the subject');
-    const company = await Company.findById(d.company);
-    if (d.kind === 'estimate') {
-      const f = await flowFor(d.company);
-      if (!f.agreed) throw fail(400, 'The agreement must be accepted before the estimate goes');
-      if (!(d.estimate?.total > 0)) throw fail(400, 'Add the items: the total is zero');
-      if (!d.estimate?.billTo?.name) throw fail(400, 'Fill in Bill To (the client’s legal name)');
-      const gst = checkGst(d.estimate?.billTo?.gst, d.estimate?.noGst);
-      if (d.estimate.billTo.gst !== gst) {
-        d.estimate.billTo.gst = gst;
-        d.markModified('estimate');
-      }
-    } else {
-      if (/__________/.test(d.html)) throw fail(400, 'Some blanks (__________) are still empty in the agreement. Fill them in first.');
-      d.token = d.token || newToken();
+    await checkReady(d);
+    if ((await mailsLeftToday()) <= 0) {
+      d.status = 'queued';
+      d.queuedAt = new Date();
+      d.queuedBy = who(req);
+      d.sendError = undefined;
+      await d.save();
+      return res.json({ ...d.toObject(), queued: true });
     }
-    const { buf, name } = await pdfOf(d);
-    const link = d.kind === 'agreement' ? reviewUrl(d.token) : '';
-    const button = link ? `<p style="margin:22px 0"><a href="${link}" style="background:#13aee6;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;display:inline-block">Review &amp; accept the agreement</a></p><p style="font-size:12px;color:#6b7280">Or open: ${escapeHtml(link)}</p>` : '';
-    const text = `${d.mail.body}${link ? `\n\nReview & accept: ${link}` : ''}`;
-    try {
-      await sendPlain({ to, cc, subject: d.mail.subject, text, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#1f2328">${paragraphs(d.mail.body)}${button}</div>`, attachments: [{ filename: name, content: buf, contentType: 'application/pdf' }] });
-    } catch (e) {
-      throw fail(502, `The email could not be sent: ${e.message}`);
-    }
-    d.status = 'sent';
-    d.sentAt = new Date();
-    d.sentBy = who(req);
-    d.sentTo = [...to, ...cc].join(', ');
-    d.file = await keepPdf(d, buf, name, company._id);
+    res.json(await deliverDoc(d, who(req)));
+  })
+);
+
+// a queued document back to a draft (to change it, or not send it)
+router.post(
+  '/:id/unqueue',
+  ah(async (req, res) => {
+    const d = await ClientDoc.findById(checkId(req.params.id));
+    if (!d || d.status !== 'queued') throw fail(400, 'This is not waiting to go');
+    d.status = 'draft';
+    d.queuedAt = undefined;
+    d.sendError = undefined;
     await d.save();
-    // the older version of the agreement is replaced by this one
-    if (d.kind === 'agreement') await ClientDoc.updateMany({ company: d.company, kind: 'agreement', _id: { $ne: d._id }, status: { $in: ['sent', 'changes'] } }, { $set: { status: 'replaced' } });
-    await Action.updateMany({ kind: 'agreement', company: d.company, status: 'open' }, { $set: { status: 'done', decidedBy: 'CRM', decidedAt: new Date(), decision: { note: `${d.kind === 'agreement' ? 'A new version of the agreement' : `Estimate ${d.number}`} was sent` } } });
-    if (d.kind === 'estimate') {
-      // the bill-to details are kept on the company for next time
-      company.billing = { legalName: d.estimate.billTo.name, address: d.estimate.billTo.address, gst: d.estimate.billTo.gst };
-      await company.save();
-      // Needs you: "Has the advance come?" (stays until answered)
-      const st = await docSettings();
-      const due = Math.round((d.estimate.total * (st.advancePercent || 50)) / 100);
-      await Action.create({ kind: 'payment', company: d.company, emailAt: d.sentAt, quote: `Estimate ${d.number} sent to ${d.sentTo} on ${dmy(ymdIst(d.sentAt))}.\nTotal ₹${inr(d.estimate.total)} (${inWords(d.estimate.total)}).`, suggestion: { type: 'payment', note: `${st.advancePercent || 50}% advance = ₹${inr(due)}` }, decision: { estimate: d.number, docId: String(d._id), due, total: d.estimate.total } });
-    }
-    res.json({ ...d.toObject(), reviewUrl: link });
+    res.json(d);
   })
 );
 
@@ -405,7 +477,7 @@ router.post(
         to: f.agreement?.mail?.to || to.to,
         cc: f.agreement?.mail?.cc || '',
         subject: `Estimate ${number} – Geek Creative Agency x ${company.name}`,
-        body: `Hi ${to.name || 'there'},\n\nThank you for accepting the agreement. Please find attached our estimate ${number} for the ${company.name} campaign.\n\nAs agreed, a ${st.advancePercent || 50}% advance starts the campaign. The bank details are in the estimate.\n\nBest regards,\n${config.fromName}`,
+        body: `Hi ${to.name || 'there'},\n\nThank you for accepting the agreement. Please find attached our estimate ${number} for the ${company.name} campaign.\n\nAs agreed, a ${st.advancePercent || 50}% advance starts the campaign. The bank details are in the estimate.\n\n${SIGNATURE.trim()}`,
       },
       by: who(req),
     });

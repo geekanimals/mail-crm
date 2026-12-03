@@ -26,7 +26,10 @@ export const ClientDoc = model(
       company: { type: id, ref: 'Company', index: true, required: true },
       kind: { type: String, enum: ['agreement', 'estimate'], required: true },
       version: { type: Number, default: 1 },
-      status: { type: String, enum: ['draft', 'sent', 'accepted', 'changes', 'replaced', 'outside'], default: 'draft', index: true },
+      status: { type: String, enum: ['draft', 'queued', 'sent', 'accepted', 'changes', 'replaced', 'outside'], default: 'draft', index: true },
+      queuedAt: Date, // pressed Send when today's email limit was used up: it goes first in the next sending window
+      queuedBy: String,
+      sendError: String, // the last error when a queued one could not go
       number: { type: String, default: '' }, // estimates: EST26-27-018 (unique)
       fields: { type: Schema.Types.Mixed, default: {} }, // agreement: the values filled into the template
       html: { type: String, default: '' }, // agreement: the document text (edited freely)

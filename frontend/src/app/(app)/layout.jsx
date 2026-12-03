@@ -472,7 +472,7 @@ td small { display: block; color: var(--muted); font-size: 12px; }
 .tabs button.on { background: #fff; color: var(--c-700); box-shadow: 0 2px 10px rgba(50, 193, 223, .18); }
 
 .empty { text-align: center; padding: 36px 10px; color: var(--muted); }
-.toast { position: fixed; right: 20px; bottom: 20px; background: rgba(255, 255, 255, .95); color: var(--text); border: 1px solid var(--c-200); border-left: 4px solid var(--c); padding: 13px 18px; border-radius: 16px; z-index: 50; max-width: calc(100vw - 40px); box-shadow: 0 16px 40px rgba(11, 60, 75, .16); }
+.toast { position: fixed; right: 20px; bottom: 20px; background: rgba(255, 255, 255, .95); color: var(--text); border: 1px solid var(--c-200); border-left: 4px solid var(--c); padding: 13px 18px; border-radius: 16px; z-index: 200; max-width: calc(100vw - 40px); box-shadow: 0 16px 40px rgba(11, 60, 75, .16); }
 .toast.error { border-left-color: #e11d48; }
 
 /* ---------- mobile ---------- */
