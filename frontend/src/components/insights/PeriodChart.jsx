@@ -16,7 +16,9 @@ export default function PeriodChart({ periods, metric, groupNames = [], colors =
   const grouped = groupNames.length > 0;
   const max = Math.max(1, ...periods.flatMap((p) => (grouped ? groupNames.map((g) => p.groups[g] || 0) : [p.total])));
   const h = (v) => Math.max(v ? 3 : 0, (v / max) * HEIGHT);
-  const colWidth = grouped ? Math.max(120, groupNames.length * 30 + 40) : 110;
+  // every period gets the same share of the width; bars grow with the room (never thin lines, never huge blocks)
+  const colWidth = grouped ? groupNames.length * 44 + 20 : 96;
+  const barW = grouped ? 30 : Math.min(84, Math.max(44, 520 / periods.length));
 
   return (
     <div>
@@ -31,9 +33,9 @@ export default function PeriodChart({ periods, metric, groupNames = [], colors =
         </div>
       )}
       <div style={s.scroll}>
-        <div style={{ ...s.chart, minWidth: periods.length * (colWidth + 28) + 50 }}>
+        <div style={{ ...s.chart, minWidth: periods.length * (colWidth + 24) + 60 }}>
           {[0.25, 0.5, 0.75, 1].map((g) => (
-            <div key={g} style={{ ...s.grid, bottom: 70 + HEIGHT * g }}>
+            <div key={g} style={{ ...s.grid, bottom: 67 + HEIGHT * g }}>
               <span style={s.gridLabel}>{fmtValue(metric, max * g)}</span>
             </div>
           ))}
@@ -42,19 +44,19 @@ export default function PeriodChart({ periods, metric, groupNames = [], colors =
             const pct = before ? change(before.total, p.total) : undefined;
             const down = pct !== undefined && pct !== null && pct < 0;
             return (
-              <div key={p.key} style={{ ...s.group, flexBasis: colWidth }}>
+              <div key={p.key} style={{ ...s.group, flexBasis: colWidth, ...(i % 2 ? {} : s.band) }}>
                 <div style={s.bars}>
                   {grouped ? (
                     groupNames.map((g) => (
                       <div key={g} style={s.barCol} title={`${p.label} · ${g}: ${fmtMetric(metric, p.groups[g] || 0)}`}>
                         <span style={s.valSmall}>{p.groups[g] ? fmtValue(metric, p.groups[g]) : ""}</span>
-                        <div style={{ ...s.bar, width: 18, height: h(p.groups[g] || 0), background: colors[g] || theme.primary }} />
+                        <div style={{ ...s.bar, width: barW, height: h(p.groups[g] || 0), background: colors[g] || theme.primary }} />
                       </div>
                     ))
                   ) : (
                     <div style={s.barCol} title={`${p.label}: ${fmtMetric(metric, p.total)}`}>
                       <span style={s.val}>{fmtValue(metric, p.total)}</span>
-                      <div style={{ ...s.bar, height: h(p.total), background: TOTAL }} />
+                      <div style={{ ...s.bar, width: barW, height: h(p.total), background: TOTAL }} />
                     </div>
                   )}
                 </div>
@@ -83,16 +85,17 @@ const s = {
   legendItem: { display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: theme.muted },
   swatch: { width: 11, height: 11, borderRadius: 3 },
   scroll: { overflowX: "auto", paddingBottom: 6 },
-  chart: { position: "relative", display: "flex", alignItems: "flex-end", gap: 28, height: HEIGHT + 70 + 30, paddingLeft: 50 },
-  grid: { position: "absolute", left: 50, right: 0, borderTop: "1px dashed rgba(20,50,44,0.08)" },
-  gridLabel: { position: "absolute", left: -50, top: -8, width: 44, textAlign: "right", fontSize: 10.5, color: theme.faint },
-  group: { flexGrow: 1, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", position: "relative", zIndex: 1 },
-  bars: { display: "flex", alignItems: "flex-end", gap: 6, height: HEIGHT + 22 },
+  chart: { position: "relative", display: "flex", alignItems: "flex-end", gap: 12, height: HEIGHT + 58 + 40, paddingLeft: 56 },
+  grid: { position: "absolute", left: 56, right: 0, borderTop: "1px dashed rgba(20,50,44,0.08)" },
+  gridLabel: { position: "absolute", left: -56, top: -8, width: 50, textAlign: "right", fontSize: 10.5, color: theme.faint },
+  group: { flexGrow: 1, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", position: "relative", zIndex: 1, borderRadius: 14, paddingTop: 8 },
+  band: { background: "rgba(45,106,95,0.035)" }, // every other period lightly shaded, so each one reads as its own block
+  bars: { display: "flex", alignItems: "flex-end", gap: 0, height: HEIGHT + 22 },
   barCol: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" },
   val: { fontSize: 11.5, fontWeight: 700, color: theme.text, marginBottom: 5, whiteSpace: "nowrap" },
-  valSmall: { fontSize: 9.5, fontWeight: 600, color: theme.muted, marginBottom: 3, whiteSpace: "nowrap", writingMode: "vertical-rl", transform: "rotate(180deg)" },
-  bar: { width: 44, borderRadius: "8px 8px 3px 3px", transition: "height .4s ease" },
-  label: { height: 70, display: "flex", flexDirection: "column", alignItems: "center", gap: 3, marginTop: 9, textAlign: "center" },
+  valSmall: { fontSize: 9.5, fontWeight: 700, color: theme.muted, marginBottom: 4, whiteSpace: "nowrap", width: 44, textAlign: "center", letterSpacing: -0.2 },
+  bar: { borderRadius: "8px 8px 3px 3px", transition: "height .4s ease" },
+  label: { height: 58, display: "flex", flexDirection: "column", alignItems: "center", gap: 3, marginTop: 9, textAlign: "center" },
   period: { fontSize: 12.5, color: theme.text, whiteSpace: "nowrap" },
   sub: { fontSize: 11, color: theme.muted, whiteSpace: "nowrap" },
   pct: { fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 999, whiteSpace: "nowrap" },

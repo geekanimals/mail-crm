@@ -93,28 +93,41 @@ export default function ComparePage() {
 
       <Card style={{ marginBottom: 18 }}>
         <div style={s.pickers}>
-          <Tabs
-            value={mode}
-            onChange={changeMode}
-            options={[
-              { value: "week", label: "Weeks" },
-              { value: "month", label: "Months" },
-            ]}
-          />
+          <div style={s.pickBlock}>
+            <span style={s.pickLabel}>Compare</span>
+            <Tabs
+              value={mode}
+              onChange={changeMode}
+              options={[
+                { value: "week", label: "Weeks" },
+                { value: "month", label: "Months" },
+              ]}
+            />
+          </div>
           {mode === "week" && (
-            <Select label="Every week of" value={monthOfRange} onChange={pickMonth} options={[{ value: "", label: "Choose a month…" }, ...months.map((m) => ({ value: m, label: fmtDate(m) }))]} />
+            <>
+              <div style={s.quick}>
+                <Select label="Quick: every week of" value={monthOfRange} onChange={pickMonth} options={[{ value: "", label: "Choose a month…" }, ...months.map((m) => ({ value: m, label: fmtDate(m) }))]} />
+              </div>
+              <span style={s.or}>or pick</span>
+            </>
           )}
-          <Select label={`From ${word}`} value={prev} onChange={setPrev} options={options} />
-          <span style={s.vs}>TO</span>
-          <Select label={`To ${word}`} value={cur} onChange={setCur} options={options} />
-          <button type="button" style={s.swap} onClick={() => (setPrev(cur), setCur(prev))} title="Swap the two periods">
-            ⇄ Swap
-          </button>
+          <div style={s.range}>
+            <Select label={`From ${word}`} value={prev} onChange={setPrev} options={options} />
+            <span style={s.arrow}>→</span>
+            <Select label={`To ${word}`} value={cur} onChange={setCur} options={options} />
+            <button type="button" style={s.swap} onClick={() => (setPrev(cur), setCur(prev))} title="Swap the first and the last">
+              ⇄
+            </button>
+          </div>
         </div>
-        <p style={s.note}>
-          {between.length} {word}s compared: every {word} from {label(from)} to {label(to)}. The cards and the charts further down compare the first with the last.
-          {mode === "month" ? " Monthly values are summed across the month. Total Followers uses the latest number available in that month." : ""}
-        </p>
+        <div style={s.summary}>
+          <span style={s.count}>{between.length} {word}{between.length === 1 ? "" : "s"}</span>
+          <span>
+            {label(from)} → {label(to)} · the cards and the charts below compare <b>{shortLabel(from)}</b> with <b>{shortLabel(to)}</b>
+            {mode === "month" ? ". Monthly values are added up across the month; Total Followers is the latest number of the month." : "."}
+          </span>
+        </div>
       </Card>
 
       <MissingNote missing={missing} periodLabel={label(cur)} />
@@ -234,7 +247,15 @@ export default function ComparePage() {
 }
 
 const s = {
-  pickers: { display: "flex", alignItems: "flex-end", gap: 14, flexWrap: "wrap" },
+  pickers: { display: "flex", alignItems: "flex-end", gap: 18, flexWrap: "wrap" },
+  pickBlock: { display: "flex", flexDirection: "column", gap: 6 },
+  pickLabel: { fontSize: 11, fontWeight: 700, color: theme.faint, textTransform: "uppercase", letterSpacing: 0.8 },
+  quick: { minWidth: 190 },
+  or: { fontSize: 12, color: theme.faint, marginBottom: 12 },
+  range: { display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap", padding: "10px 12px", borderRadius: 16, background: "rgba(45,106,95,0.05)", border: `1px solid ${theme.border}` },
+  arrow: { marginBottom: 10, fontSize: 18, color: theme.primary, fontWeight: 700 },
+  summary: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14, fontSize: 12.5, color: theme.muted },
+  count: { background: theme.primarySoft, color: theme.primary, fontWeight: 700, padding: "3px 10px", borderRadius: 999, fontSize: 12 },
   vs: {
     marginBottom: 6,
     width: 34,
@@ -250,7 +271,7 @@ const s = {
   swap: {
     border: `1px solid ${theme.border}`,
     background: theme.glassSoft,
-    padding: "10px 14px",
+    padding: "10px 13px",
     borderRadius: 12,
     fontWeight: 600,
     fontSize: 13,
