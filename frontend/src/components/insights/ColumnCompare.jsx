@@ -19,7 +19,7 @@ const FILTERS = [
 ];
 
 // list: [{ account, platform, prev: {...}, cur: {...} }]
-export default function ColumnCompare({ list, metric, prevLabel, curLabel }) {
+export default function ColumnCompare({ list, metric, prevLabel, curLabel, prevShort, curShort }) {
   const [show, setShow] = useState("all");
 
   const items = list
@@ -74,9 +74,9 @@ export default function ColumnCompare({ list, metric, prevLabel, curLabel }) {
         <div style={s.empty}>{show === "down" ? "Nothing dropped — everything held or grew 🎉" : "Nothing grew in this selection"}</div>
       ) : (
         <div style={s.scroll}>
-          <div style={{ ...s.chart, minWidth: shown.length * 92 }}>
+          <div style={{ ...s.chart, minWidth: shown.length * 140 + 50 }}>
             {[0.25, 0.5, 0.75, 1].map((g) => (
-              <div key={g} style={{ ...s.grid, bottom: 64 + HEIGHT * g }}>
+              <div key={g} style={{ ...s.grid, bottom: 64 + 18 + HEIGHT * g }}>
                 <span style={s.gridLabel}>{fmtValue(metric, max * g)}</span>
               </div>
             ))}
@@ -91,10 +91,12 @@ export default function ColumnCompare({ list, metric, prevLabel, curLabel }) {
                     <div style={s.barCol}>
                       <span style={s.val}>{fmtValue(metric, x.p)}</span>
                       <div style={{ ...s.bar, height: h(x.p), background: PREV }} />
+                      {prevShort && <span style={s.when}>{prevShort}</span>}
                     </div>
                     <div style={s.barCol}>
                       <span style={{ ...s.val, color: down ? theme.red : theme.text, fontWeight: 800 }}>{fmtValue(metric, x.c)}</span>
                       <div style={{ ...s.bar, height: h(x.c), background: curBg, boxShadow: down ? "0 6px 14px -6px rgba(225,29,72,0.6)" : "0 6px 14px -6px rgba(22,163,74,0.5)" }} />
+                      {curShort && <span style={s.when}>{curShort}</span>}
                     </div>
                   </div>
                   <div style={s.label}>
@@ -129,14 +131,15 @@ const s = {
   legendItem: { display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, color: theme.muted },
   swatch: { width: 12, height: 12, borderRadius: 4 },
   scroll: { overflowX: "auto", paddingBottom: 6 },
-  chart: { position: "relative", display: "flex", alignItems: "flex-end", gap: 10, height: HEIGHT + 64 + 34, paddingLeft: 46 },
-  grid: { position: "absolute", left: 46, right: 0, borderTop: "1px dashed rgba(20,50,44,0.08)" },
-  gridLabel: { position: "absolute", left: -46, top: -8, width: 40, textAlign: "right", fontSize: 10.5, color: theme.faint },
-  group: { flex: "1 0 82px", maxWidth: 140, display: "flex", flexDirection: "column", alignItems: "center", position: "relative", zIndex: 1 },
-  bars: { display: "flex", alignItems: "flex-end", gap: 5, height: HEIGHT + 22 },
+  chart: { position: "relative", display: "flex", alignItems: "flex-end", gap: 24, height: HEIGHT + 64 + 34 + 18, paddingLeft: 50 },
+  grid: { position: "absolute", left: 50, right: 0, borderTop: "1px dashed rgba(20,50,44,0.08)" },
+  gridLabel: { position: "absolute", left: -50, top: -8, width: 44, textAlign: "right", fontSize: 10.5, color: theme.faint },
+  group: { flex: "1 0 116px", maxWidth: 170, display: "flex", flexDirection: "column", alignItems: "center", position: "relative", zIndex: 1 },
+  bars: { display: "flex", alignItems: "flex-end", gap: 12, height: HEIGHT + 22 + 18 },
   barCol: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" },
   val: { fontSize: 10.5, fontWeight: 600, color: theme.muted, marginBottom: 4, whiteSpace: "nowrap" },
-  bar: { width: 24, borderRadius: "7px 7px 3px 3px", transition: "height .4s ease" },
+  bar: { width: 30, borderRadius: "7px 7px 3px 3px", transition: "height .4s ease" },
+  when: { fontSize: 10, color: theme.faint, marginTop: 4, height: 14, whiteSpace: "nowrap" }, // the week / month under each bar
   label: { height: 64, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, marginTop: 8, textAlign: "center" },
   account: { fontSize: 12, color: theme.text, maxWidth: 90, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   platform: { display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: theme.muted, whiteSpace: "nowrap" },
