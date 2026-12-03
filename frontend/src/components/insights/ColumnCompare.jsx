@@ -65,6 +65,7 @@ export default function ColumnCompare({ list, metric, prevLabel, curLabel, prevS
       </div>
 
       <div style={s.legend}>
+        <span style={s.scaleNote}>Bar heights use a square-root scale so small numbers stay visible; the exact number is on every bar.</span>
         <span style={s.legendItem}><span style={{ ...s.swatch, background: PREV }} />{prevLabel}</span>
         <span style={s.legendItem}><span style={{ ...s.swatch, background: UP }} />{curLabel} — went up</span>
         <span style={s.legendItem}><span style={{ ...s.swatch, background: DOWN }} />{curLabel} — dropped</span>
@@ -76,15 +77,16 @@ export default function ColumnCompare({ list, metric, prevLabel, curLabel, prevS
         <div style={s.scroll}>
           <div style={{ ...s.chart, minWidth: shown.length * 140 + 50 }}>
             {[0.25, 0.5, 0.75, 1].map((g) => (
-              <div key={g} style={{ ...s.grid, bottom: 64 + 18 + HEIGHT * g }}>
-                <span style={s.gridLabel}>{fmtValue(metric, max * g)}</span>
+              <div key={g} style={{ ...s.grid, bottom: 64 + 18 + 8 + HEIGHT * g }}>
+                <span style={s.gridLabel}>{fmtValue(metric, max * g * g)}</span>
               </div>
             ))}
 
             {shown.map((x) => {
               const down = x.diff < 0;
               const curBg = down ? DOWN : x.diff > 0 ? UP : SAME;
-              const h = (v) => Math.max(v ? 3 : 0, (v / max) * HEIGHT);
+              // square-root scale: one very big account does not flatten all the others (the numbers are written on the bars)
+              const h = (v) => Math.max(v ? 3 : 0, Math.sqrt(v / max) * HEIGHT);
               return (
                 <div key={x.account + x.platform} style={s.group} title={`${x.account} · ${x.platform}\n${prevLabel}: ${fmtMetric(metric, x.p)}\n${curLabel}: ${fmtMetric(metric, x.c)}`}>
                   <div style={s.bars}>
@@ -127,7 +129,8 @@ const s = {
   filters: { display: "flex", gap: 6, background: "rgba(45,106,95,0.08)", padding: 4, borderRadius: 12 },
   filter: { border: "none", background: "transparent", padding: "7px 12px", borderRadius: 9, fontSize: 12.5, fontWeight: 600, color: theme.muted, cursor: "pointer", fontFamily: "inherit" },
   filterOn: { background: theme.glassSoft, color: theme.primary, boxShadow: "0 2px 8px rgba(20,50,44,0.08)" },
-  legend: { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 10 },
+  legend: { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 10, alignItems: "center" },
+  scaleNote: { order: 9, marginLeft: "auto", fontSize: 11.5, color: theme.faint },
   legendItem: { display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, color: theme.muted },
   swatch: { width: 12, height: 12, borderRadius: 4 },
   scroll: { overflowX: "auto", paddingBottom: 6 },
