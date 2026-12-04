@@ -1,5 +1,6 @@
 'use client';
-// The client's "Review & accept" page (no login): read the agreement, download the PDF, accept it or ask for changes.
+// The client's "Review & accept" page (no login): read the agreement, download the PDF, accept it or ask for changes,
+// and share the GST details for the estimate (#gst: upload the certificate and / or type them in).
 import { use, useCallback, useEffect, useState } from 'react';
 import { API_URL } from '@/lib/api';
 
@@ -69,6 +70,8 @@ export default function AgreementPage({ params }) {
 
           <article className="ag-card ag-doc" dangerouslySetInnerHTML={{ __html: d.html }} />
 
+          {d.status !== 'replaced' && <GstForm token={token} saved={d.gst} clientName={d.clientName} onSaved={load} />}
+
           {d.status === 'sent' && !mode && (
             <div className="ag-card ag-actions">
               <p>Please read the agreement. If everything is right, accept it. If something should change, tell us.</p>
@@ -106,7 +109,90 @@ export default function AgreementPage({ params }) {
   );
 }
 
+const toBase64 = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error('Could not read the file'));
+    r.readAsDataURL(file);
+  });
+
+/** GST details for the estimate: certificate (PDF / photo) and / or GST number, legal name, billing address */
+function GstForm({ token, saved, clientName, onSaved }) {
+  const [open, setOpen] = useState(false);
+  const [g, setG] = useState({ gstin: saved?.gstin || '', legalName: saved?.legalName || clientName || '', address: saved?.address || '', noGst: Boolean(saved?.noGst), name: '' });
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.location.hash !== '#gst') return;
+    // the "Share GST details" link of the email: open the form and bring it into view (below a long agreement)
+    Promise.resolve().then(() => setOpen(true));
+    const t = setTimeout(() => document.getElementById('gst')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 400);
+    return () => clearTimeout(t);
+  }, []);
+  const send = async (e) => {
+    e.preventDefault();
+    setErr('');
+    if (file && file.size > 5 * 1024 * 1024) return setErr('The file is bigger than 5 MB');
+    if (!g.noGst && !file && !g.gstin.trim() && !saved?.file) return setErr('Please upload the GST certificate or type the GST number.');
+    setBusy(true);
+    try {
+      const body = { ...g, ...(file ? { file: { name: file.name, type: file.type, data: await toBase64(file) } } : {}) };
+      await call(`${token}/gst`, body);
+      setOk('Thank you. Your GST details have been sent to Geek Creative Agency.');
+      setFile(null);
+      setOpen(false);
+      await onSaved();
+    } catch (x) {
+      setErr(x.message);
+    }
+    setBusy(false);
+  };
+  return (
+    <section id="gst" className="ag-card ag-form">
+      <h2>GST details for the estimate</h2>
+      {ok && <p className="ag-okline">{ok}</p>}
+      {saved && !open && (
+        <p className="ag-muted">
+          Shared on {when(saved.at)}: {saved.noGst ? 'no GST number' : [saved.gstin && `GST ${saved.gstin}`, saved.file && 'GST certificate'].filter(Boolean).join(' · ')}
+          {saved.legalName ? ` · ${saved.legalName}` : ''}
+        </p>
+      )}
+      {!open ? (
+        <div className="ag-row">
+          <p className="ag-muted" style={{ margin: 0, flex: '1 1 260px' }}>{saved ? 'Something wrong? You can send them again.' : 'Upload your GST certificate, or type the GST number, legal name and billing address. We put them on the estimate.'}</p>
+          <button type="button" className="ag-btn ghost" onClick={() => setOpen(true)}>{saved ? 'Change GST details' : 'Share GST details'}</button>
+        </div>
+      ) : (
+        <form onSubmit={send} className="ag-form">
+          <label className="ag-check"><input type="checkbox" checked={g.noGst} onChange={(e) => setG({ ...g, noGst: e.target.checked })} /> We don&apos;t have a GST number</label>
+          {!g.noGst && (
+            <>
+              <label>GST certificate (PDF or photo, up to 5 MB)<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,application/pdf,image/*" onChange={(e) => setFile(e.target.files?.[0] || null)} /></label>
+              {saved?.file && !file && <p className="ag-muted ag-small" style={{ margin: 0 }}>A certificate is already shared. Choose a file only to replace it.</p>}
+              <p className="ag-muted ag-small" style={{ margin: 0 }}>Or type the details:</p>
+              <label>GST number<input value={g.gstin} maxLength={15} onChange={(e) => setG({ ...g, gstin: e.target.value.toUpperCase() })} placeholder="29ABCDE1234F1Z5" /></label>
+            </>
+          )}
+          <label>Legal name (as on the bill)<input value={g.legalName} onChange={(e) => setG({ ...g, legalName: e.target.value })} placeholder="Company Pvt Ltd" /></label>
+          <label>Billing address<textarea rows={3} value={g.address} onChange={(e) => setG({ ...g, address: e.target.value })} placeholder="Street, area, city – PIN" /></label>
+          <label>Your name<input value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} /></label>
+          {err && <p className="ag-err">{err}</p>}
+          <div className="ag-row">
+            <button className="ag-btn" disabled={busy}>{busy ? 'Sending…' : 'Send GST details'}</button>
+            <button type="button" className="ag-btn ghost" onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 const css = `
+.ag-okline { margin: 0; background: #ecfdf3; color: #14532d; padding: 10px 12px; border-radius: 10px; }
+.ag-form input[type=file] { padding: 8px; background: #f8fafc; }
 body { background: #eef3f7; margin: 0; }
 .ag { max-width: 860px; margin: 0 auto; padding: 24px 16px 40px; font-family: Arial, Helvetica, sans-serif; color: #1f2328; display: flex; flex-direction: column; gap: 14px; }
 .ag-top { display: flex; align-items: center; gap: 10px; font-weight: 700; color: #475569; }

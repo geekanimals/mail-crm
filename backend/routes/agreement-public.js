@@ -1,4 +1,8 @@
-// The client's "Review & accept" link (no login): read the agreement, download the PDF, accept it, or ask for changes.
+// The client's "Review & accept" link (no login): read the agreement, download the PDF, accept it, or ask for changes,
+// and share their GST details for the estimate (upload the certificate and / or type the number, legal name, address).
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { SIGNATURE } from '../templates.js';
 import { Router } from 'express';
 import { config } from '../config.js';
@@ -8,6 +12,8 @@ import { Action } from '../actions.js';
 import { ClientDoc, agreementPdf, cleanHtml, fileName } from '../documents.js';
 import { keepPdf, sendPdf } from './documents.js';
 import { fail, str, validEmail } from '../utils.js';
+import { HrFile } from '../hr-models.js';
+import { UPLOAD_DIR } from './files.js';
 
 const router = Router();
 const TOKEN = /^[A-Za-z0-9_-]{20,60}$/;
@@ -17,6 +23,9 @@ async function byToken(token) {
   if (!d) throw fail(404, 'This link is not valid');
   return d;
 }
+const gstView = (g) => (g?.at ? { gstin: g.gstin || '', legalName: g.legalName || '', address: g.address || '', noGst: Boolean(g.noGst), file: g.file?.name || '', at: g.at } : null);
+const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const GST_FILE = /\.(pdf|png|jpe?g|webp|heic)$/i;
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 router.get(
@@ -38,6 +47,7 @@ router.get(
       sentAt: d.sentAt,
       accepted: d.accepted?.at ? { name: d.accepted.name, designation: d.accepted.designation, at: d.accepted.at } : null,
       changes: (d.changes || []).map((c) => ({ text: c.text, at: c.at })),
+      gst: gstView(d.clientGst),
     });
   })
 );
@@ -105,6 +115,52 @@ router.post(
     await Action.create({ kind: 'agreement', company: d.company, emailAt: new Date(), quote: `${name ? `${name}: ` : ''}${text}`, suggestion: { type: 'agreement_changes', note: `Changes asked on version ${d.version}` }, decision: { docId: String(d._id) } });
     await notify('action', null, { name: company?.name || '', text: `${company?.name || 'A client'} asked for changes in the agreement.` });
     res.json({ ok: true });
+  })
+);
+
+// GST details for the estimate: the certificate (PDF / photo, up to 5 MB) and / or the number, legal name and billing address.
+// They go on the company (Bill To of the next estimate) and the team is told. Can be sent again to correct them.
+router.post(
+  '/:token/gst',
+  ah(async (req, res) => {
+    const d = await byToken(req.params.token);
+    if (d.status === 'replaced') throw fail(400, 'A newer version of this agreement was sent. Please use the link in the latest email.');
+    const b = req.body || {};
+    const noGst = b.noGst === true;
+    const gstin = noGst ? '' : str(b.gstin, 40).replace(/\s/g, '').toUpperCase();
+    if (gstin && !GSTIN.test(gstin)) throw fail(400, 'This GST number does not look right. It has 15 characters, like 29ABCDE1234F1Z5.');
+    const legalName = str(b.legalName, 300);
+    const address = str(b.address, 1000);
+    const who = str(b.name, 120);
+    // a certificate sent before stays (plain copy: the old value is replaced below), unless they now say they have no GST
+    let file = !noGst && d.clientGst?.file?.id ? { id: String(d.clientGst.file.id), name: d.clientGst.file.name } : undefined;
+    if (b.file?.data && !noGst) {
+      const name = str(b.file.name, 200).replace(/[\\/]/g, '_') || 'GST certificate';
+      if (!GST_FILE.test(name)) throw fail(400, 'Please upload the certificate as a PDF or a photo (JPG, PNG).');
+      const buf = Buffer.from(String(b.file.data).replace(/^data:[^,]*,/, ''), 'base64');
+      if (!buf.length) throw fail(400, 'The file is empty');
+      if (buf.length > 5 * 1024 * 1024) throw fail(400, 'The file is bigger than 5 MB');
+      await fs.mkdir(UPLOAD_DIR, { recursive: true });
+      const stored = `${crypto.randomBytes(16).toString('hex')}${path.extname(name).toLowerCase()}`;
+      await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
+      const company = await Company.findById(d.company).select('name').lean();
+      const fname = `GST certificate – ${company?.name || 'client'}${path.extname(name).toLowerCase()}`;
+      const f = await HrFile.create({ owner: d.company, name: fname, type: str(b.file.type, 100) || 'application/octet-stream', size: buf.length, path: stored, uploadedBy: who || 'Client (agreement link)' });
+      file = { id: String(f._id), name: fname };
+    }
+    if (!noGst && !gstin && !file) throw fail(400, 'Please upload the GST certificate or type the GST number (or tick that you have no GST number).');
+    d.clientGst = { gstin, legalName, address, noGst, ...(file ? { file } : {}), by: who, at: new Date() };
+    await d.save();
+    // the Bill To of the next estimate
+    const set = {};
+    if (gstin) set['billing.gst'] = gstin;
+    if (legalName) set['billing.legalName'] = legalName;
+    if (address) set['billing.address'] = address;
+    if (Object.keys(set).length) await Company.updateOne({ _id: d.company }, { $set: set });
+    const company = await Company.findById(d.company).select('name').lean();
+    const what = noGst ? 'they have no GST number' : [gstin && `GST ${gstin}`, file && 'the GST certificate'].filter(Boolean).join(' and ');
+    await notify('action', null, { name: company?.name || '', text: `${company?.name || 'A client'} shared their GST details: ${what}.` }).catch(() => {});
+    res.json({ ok: true, gst: gstView(d.clientGst) });
   })
 );
 

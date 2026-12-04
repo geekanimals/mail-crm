@@ -344,12 +344,17 @@ async function deliverDoc(d, by) {
   const cc = emails(d.mail?.cc);
   const { buf, name } = await pdfOf(d);
   const link = d.kind === 'agreement' ? reviewUrl(d.token) : '';
-  const button = link ? `<p style="margin:22px 0"><a href="${link}" style="background:#13aee6;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;display:inline-block">Review &amp; accept the agreement</a></p><p style="font-size:12px;color:#6b7280">Or open: ${escapeHtml(link)}</p>` : '';
+  // the agreement also asks for the client's GST details (certificate upload or typed in) on the same page
+  const gstLink = link ? `${link}#gst` : '';
+  const button = link
+    ? `<p style="margin:22px 0 10px"><a href="${link}" style="background:#13aee6;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;display:inline-block">Review &amp; accept the agreement</a></p><p style="font-size:12px;color:#6b7280;margin:0 0 18px">Or open: ${escapeHtml(link)}</p>` +
+      `<p style="margin:0 0 6px">For the estimate, please share your GST details: upload the GST certificate or type the GST number, legal name and billing address.</p><p style="margin:0 0 22px"><a href="${gstLink}" style="color:#0b87a5;font-weight:bold;border:1px solid #13aee6;padding:10px 18px;border-radius:8px;text-decoration:none;display:inline-block">Share GST details</a></p>`
+    : '';
   const body = withDocSignature(d.mail.body);
   // the review button goes above the signature
   const sig = SIGNATURE.trim();
   const main = body.endsWith(sig) ? body.slice(0, -sig.length).trimEnd() : body;
-  const text = `${main}${link ? `\n\nReview & accept: ${link}` : ''}\n\n${sig}`;
+  const text = `${main}${link ? `\n\nReview & accept: ${link}\n\nFor the estimate, please share your GST details (upload the GST certificate or type them in): ${gstLink}` : ''}\n\n${sig}`;
   try {
     await sendPlain({ to, cc, subject: d.mail.subject, text, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#1f2328">${paragraphs(main)}${button}${paragraphs(sig)}</div>`, attachments: [{ filename: name, content: buf, contentType: 'application/pdf' }] });
   } catch (e) {

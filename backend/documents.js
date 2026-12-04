@@ -56,6 +56,8 @@ export const ClientDoc = model(
       accepted: { name: String, designation: String, email: String, at: Date, ip: String, agent: String },
       signedFile: { _id: false, id: String, name: String },
       changes: [{ _id: false, text: String, name: String, at: Date }],
+      // agreement: GST details the client shared with the link in the email (certificate and / or typed in)
+      clientGst: { gstin: String, legalName: String, address: String, noGst: Boolean, file: { _id: false, id: String, name: String }, by: String, at: Date },
       outside: { note: String, by: String, at: Date, editedBy: String, editedAt: Date }, // done outside the CRM (older deals)
       by: String,
     },

@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuPencil, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
-import { ConfirmDialog } from '@/lib/hr';
+import { ConfirmDialog, openFile } from '@/lib/hr';
 
 const inr = (n) => Math.round(Number(n) || 0).toLocaleString('en-IN');
 const when = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
@@ -210,6 +210,7 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
           )}
           {a?.status === 'outside' && <p className="small">Marked as done outside the CRM{a.accepted?.name ? ` · signed by ${a.accepted.name}` : ''}{a.outside?.note ? `: ${a.outside.note}` : ''}. <button className="btn ghost sm" onClick={() => editOutside(a)}><LuPencil /> Edit</button></p>}
           {a?.status === 'queued' && <Queued d={a} busy={busy} onBack={() => run(() => api(`/api/documents/${a._id}/unqueue`, { method: 'POST' }), 'Back to draft')} />}
+          {a && ['sent', 'accepted', 'changes'].includes(a.status) && <GstShared a={a} />}
           <div className="row cd-actions">
             {!a && <button className="btn sm" disabled={busy} onClick={makeAgreement}><LuFileText /> Make the agreement</button>}
             {a?.status === 'draft' && <button className="btn sm" onClick={() => setOpen(a._id)}>Continue the draft</button>}
@@ -362,6 +363,7 @@ function AccountBilling({ f, a, billsTable, payList, payForm, extras, setOutside
         ) : (
           <div className="row cd-actions"><span className="small muted">Not saved yet.</span><button className="btn ghost sm" onClick={() => setOutside({ kind: 'agreement', note: '', signedBy: '', designation: '', signedOn: '' })}>Add the signed agreement</button></div>
         )}
+        {a?.clientGst?.at && <GstShared a={a} />}
         {(deal?.documents || []).filter((x) => x.kind === 'contract').map((x) => <p key={x._id} className="small muted">On the deal: {x.name}</p>)}
       </div>
 
@@ -581,7 +583,7 @@ export function DocEditor({ id, contacts = [], onClose }) {
       title: `${full ? 'Queue' : 'Send'} the ${isAgreement ? 'agreement' : `estimate ${d.number}`} to ${d.mail?.to || '…'}?`,
       text: full
         ? `Today’s email limit (${d.dailyLimit}) is used up by the follow-ups. It waits and goes first in the next sending window, before any follow-up. You can bring it back to a draft until then.`
-        : `The PDF is attached${isAgreement ? ' with a “Review & accept” button' : ''}. It goes right now from the CRM’s email${d.mail?.cc ? `, with a copy to ${d.mail.cc}` : ''}, with your signature (name and mobile) under the message.`,
+        : `The PDF is attached${isAgreement ? ' with a “Review & accept” button and a “Share GST details” link' : ''}. It goes right now from the CRM’s email${d.mail?.cc ? `, with a copy to ${d.mail.cc}` : ''}, with your signature (name and mobile) under the message.`,
       confirm: full ? 'Yes, send it first next time' : 'Yes, send',
       run: async () => {
         try {
@@ -698,7 +700,7 @@ export function DocEditor({ id, contacts = [], onClose }) {
               <label className="field cd-wide">Message<textarea rows={7} value={d.mail?.body || ''} onChange={(e) => setMail('body', e.target.value)} /></label>
             </div>
             <datalist id="cd-people">{contacts.map((p) => <option key={p._id} value={p.email}>{p.name}</option>)}</datalist>
-            {isAgreement && draft && <p className="small muted">A “Review & accept” button is added under the message automatically.</p>}
+            {isAgreement && draft && <p className="small muted">A “Review & accept” button and a “Share GST details” link (GST certificate upload or typed in) are added under the message automatically.</p>}
             {draft && d.signature && <p className="small muted cd-sig">Your signature goes under the message (the follow-ups use the same): <span>{d.signature}</span></p>}
           </fieldset>
         </>
@@ -926,6 +928,24 @@ export function Toolbar() {
   );
 }
 
+/** the GST details the client shared with the link in the agreement email */
+function GstShared({ a }) {
+  const g = a.clientGst;
+  if (!g?.at) return <p className="small muted">GST details: not shared by the client yet (the link is in the agreement email).</p>;
+  return (
+    <div className="cd-gst small">
+      <b>GST details from the client</b> · {when(g.at)}{g.by ? ` · ${g.by}` : ''}
+      <div>
+        {g.noGst ? 'They have no GST number.' : g.gstin ? <>GST <b>{g.gstin}</b></> : 'No GST number typed.'}
+        {g.legalName ? ` · ${g.legalName}` : ''}
+        {g.address ? ` · ${g.address.replace(/\n/g, ', ')}` : ''}
+      </div>
+      {g.file?.id && <button type="button" className="btn ghost sm" onClick={() => openFile(g.file)}><LuDownload /> {g.file.name}</button>}
+      <span className="muted">Saved as the company’s Bill To, so the estimate starts with it.</span>
+    </div>
+  );
+}
+
 function Modal({ children, onClose, wide }) {
   return createPortal(
     <div className="cd-overlay" role="dialog" aria-modal="true" onClick={onClose}>
@@ -949,6 +969,7 @@ const css = `
 .cd-actions { gap: 8px; flex-wrap: wrap; }
 .cd-chip { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: #f1f5f9; color: #475569; }
 .cd-chip.sent { background: #e0f2fe; color: #0369a1; }
+.cd-gst { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 8px 12px; margin: 6px 0; }
 .cd-chip.accepted, .cd-chip.outside { background: #dcfce7; color: #166534; }
 .cd-chip.changes { background: #fef3c7; color: #92400e; }
 .cd-chip.replaced { background: #f1f5f9; color: #94a3b8; }
