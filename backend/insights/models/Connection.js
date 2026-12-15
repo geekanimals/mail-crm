@@ -19,6 +19,8 @@ const connectionSchema = new mongoose.Schema(
     postsAt: { type: Date, default: null }, // post-wise numbers last read (Posts page)
     postsDays: { type: Number, default: 0 }, // how many days back they were read
     postsError: { type: String, default: "" },
+    // "Fetch all past data": progress of the run going back week by week (see meta/history.js)
+    history: { running: Boolean, queuedAt: Date, startedAt: Date, finishedAt: Date, done: Number, saved: Number, skipped: Number, oldest: String, note: String, error: String },
   },
   { timestamps: true }
 );

@@ -267,9 +267,16 @@ router.post(
     const valid = [];
     let invalid = 0;
     const dupInFile = []; // same email twice in the file: only the first row is used
+    const noEmail = []; // no email address: saved anyway (LinkedIn / phone), never emailed
     for (const r of rows) {
       const email = validEmail(r?.email);
-      if (!email) { invalid++; continue; }
+      if (!email) {
+        // anything in the row (name, company, LinkedIn, phone, any column) is kept; only a fully empty row is skipped
+        const any = INFO.some((k) => str(r?.[k], 300)) || (Array.isArray(r?.fields) && r.fields.some((f) => str(f?.v, 300))) || (r?.messages || []).some((m) => str(m?.body, 50));
+        if (any) noEmail.push(r);
+        else invalid++;
+        continue;
+      }
       if (seen.has(email)) { dupInFile.push(`${str(r.name, 80) || email} (${email})`); continue; }
       seen.add(email);
       const s = str(r.status, 40).toLowerCase();
@@ -330,8 +337,35 @@ router.post(
       campaignId = campaign._id;
       setImmediate(() => kickFresh()); // today's upload goes at once, before older emails
     }
+    // people without an email: saved for LinkedIn / phone follow-up (the same LinkedIn profile, or the same name at the
+    // same company, is never added twice). Their first message stays with them; they get no email.
+    let savedNoEmail = 0;
+    let noEmailInCrm = 0;
+    const escape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const seenNoEmail = new Set();
+    const stage = STAGES.includes(req.body.stage) ? req.body.stage : 'cold';
+    for (const r of noEmail) {
+      const info = { ...fields(r), batch, source: `File: ${batch}`, messages: cleanMessages(r.messages), fields: cleanFields(r.fields) };
+      delete info.email;
+      const li = String(info.linkedin || '').replace(/^https?:\/\/(www\.|[a-z]{2}\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+      const phone = String(info.phone || '').replace(/\D/g, '').slice(-10);
+      const key = li || (info.name ? `${String(info.name).toLowerCase()}|${String(info.company || '').toLowerCase()}` : '') || (phone.length === 10 ? `p:${phone}` : '') || JSON.stringify(info.fields || []);
+      if (seenNoEmail.has(key)) continue;
+      seenNoEmail.add(key);
+      // the same person already in the CRM: same LinkedIn profile, or same name at the same company, or (no name) same phone
+      const or = [];
+      if (li) or.push({ linkedin: new RegExp(`${escape(li.replace(/^linkedin\.com/, ''))}/?$`, 'i') });
+      if (info.name) or.push({ name: new RegExp(`^${escape(info.name)}$`, 'i'), company: info.company || '' });
+      else if (phone.length === 10) or.push({ company: info.company || '', phone: new RegExp(`${phone.split('').join('\\D*')}\\D*$`) }); // "+91 90000 11111" = "9000011111"
+      else if (info.company) or.push({ name: { $in: ['', null] }, company: info.company, email: { $exists: false } });
+      if (or.length && (await Contact.exists({ $or: or }))) { noEmailInCrm++; continue; }
+      const c = await new Contact({ ...info, status: 'new' }).save();
+      if (c.company) await linkCompanies([{ ...c.toObject(), pipeline: rowStage(r) }], stage);
+      savedNoEmail++;
+    }
+
     const resumed = campaign ? updatedIds.length : 0;
-    res.json({ inserted: inserted.length, updated, resumed, alreadyInCrm: existing.size - resumed, dupInFile, invalid, addedToCampaign: added, noFirstEmail, enrollError, campaignId, batch, companies });
+    res.json({ savedNoEmail, noEmailInCrm, inserted: inserted.length, updated, resumed, alreadyInCrm: existing.size - resumed, dupInFile, invalid, addedToCampaign: added, noFirstEmail, enrollError, campaignId, batch, companies });
   })
 );
 

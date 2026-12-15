@@ -42,6 +42,7 @@ export const api = {
   metaPending: (id) => request(`/meta/pending/${id}`),
   metaChoosePage: (id, pageId) => request(`/meta/pending/${id}`, json("POST", { pageId })),
   metaSync: (body) => request("/meta/sync", json("POST", body)),
+  metaHistory: (body) => request("/meta/history", json("POST", body)), // all past data, in the background
   metaDisconnect: (id) => request(`/meta/connections/${id}`, { method: "DELETE" }),
   // post-wise numbers (Posts page): { connections, posts } published from → to (YYYY-MM-DD)
   posts: (q) => request("/meta/posts?" + new URLSearchParams(Object.entries(q).filter(([, v]) => v))),

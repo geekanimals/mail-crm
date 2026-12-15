@@ -10,7 +10,7 @@ const syncLogSchema = new mongoose.Schema(
     end: { type: String, default: "" },
     ok: Boolean,
     message: String, // what was saved, or the error in plain words
-    trigger: { type: String, enum: ["auto", "manual", "connect"], default: "auto" },
+    trigger: { type: String, enum: ["auto", "manual", "connect", "history"], default: "auto" },
   },
   { timestamps: true }
 );

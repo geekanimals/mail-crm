@@ -261,7 +261,7 @@ export default function ImportPage() {
   const runImport = async (startNow) => {
     setBusy(true);
     const all = people();
-    const total = { inserted: 0, updated: 0, resumed: 0, alreadyInCrm: 0, invalid: 0, addedToCampaign: 0, noFirstEmail: 0, dupInFile: [], enrollError: null };
+    const total = { inserted: 0, updated: 0, resumed: 0, alreadyInCrm: 0, invalid: 0, addedToCampaign: 0, noFirstEmail: 0, savedNoEmail: 0, noEmailInCrm: 0, dupInFile: [], enrollError: null };
     let cid = campaignId;
     try {
       for (let i = 0; i < all.length; i += CHUNK) {
@@ -274,7 +274,8 @@ export default function ImportPage() {
       }
       setResult({ ...total, campaignId: cid, startNow });
       setFile(null);
-      notify(startNow || campaignId ? `${total.addedToCampaign} people will start receiving your emails` : `${total.inserted} contacts imported`);
+      const noMail = total.savedNoEmail ? ` · ${total.savedNoEmail} saved without email (LinkedIn / phone)` : '';
+      notify((startNow || campaignId ? `${total.addedToCampaign} people will start receiving your emails` : `${total.inserted} contacts imported`) + noMail);
     } catch (e) {
       notify(e.message, 'error');
     }
@@ -609,11 +610,13 @@ export default function ImportPage() {
       {result && !result.continue && (
         <div className="card">
           <div className="im-result">
-            <div><b>{num(result.inserted)}</b><span>New contacts</span></div>
-            <div><b>{num(result.alreadyInCrm)}</b><span>Already in CRM — skipped</span></div>
-            <div><b>{num(result.invalid)}</b><span>Invalid / no email</span></div>
+            <div><b>{num(result.inserted)}</b><span>New contacts (with email)</span></div>
+            <div><b>{num(result.savedNoEmail)}</b><span>Saved without email</span></div>
+            <div><b>{num(result.alreadyInCrm + (result.noEmailInCrm || 0))}</b><span>Already in CRM — skipped</span></div>
             <div><b>{num(result.addedToCampaign)}</b><span>Started sending</span></div>
           </div>
+          {result.savedNoEmail > 0 && <p className="im-note">{num(result.savedNoEmail)} people have no email address in the file. They are saved with their LinkedIn and phone (no email goes to them) and show on the <Link className="im-link" href="/linkedin">LinkedIn page</Link> under “Not added yet”. Add an email later in Edit to email them.</p>}
+          {result.invalid > 0 && <p className="im-note">{num(result.invalid)} completely empty row(s) were skipped.</p>}
           {result.resumed > 0 && <p className="im-note">{num(result.resumed)} of them were already saved from an earlier upload but had never been emailed - they are started now.</p>}
           {result.dupInFile?.length > 0 && <p className="im-note">{result.dupInFile.length} row(s) in the file repeat an email that is already in the file, so they were counted once: {result.dupInFile.join(', ')}.</p>}
           {result.enrollError && <p className="im-note">Could not start some people: {result.enrollError}</p>}

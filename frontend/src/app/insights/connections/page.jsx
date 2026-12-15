@@ -3,7 +3,7 @@
 // Connections: link each company's Facebook Page, Instagram (Meta login) and YouTube channel (Google login) once — numbers are then fetched
 // every week automatically and saved like an upload. Shows status, errors and the fetch history.
 import { useCallback, useEffect, useState } from "react";
-import { LuFacebook, LuInstagram, LuRefreshCw, LuYoutube } from "react-icons/lu";
+import { LuFacebook, LuHistory, LuInstagram, LuRefreshCw, LuYoutube } from "react-icons/lu";
 import PageHeader from "@/components/insights/PageHeader";
 import Card from "@/components/insights/Card";
 import { useData } from "@/components/insights/DataProvider";
@@ -43,6 +43,13 @@ export default function ConnectionsPage() {
   const [pick, setPick] = useState(null); // { id, account, pages } after Facebook login
 
   const load = useCallback(() => api.metaStatus().then(setStatus, (e) => setError(e.message)), []);
+  // while past data is being fetched, look again every 10 seconds
+  const anyPast = Boolean(status?.connections?.some((c) => c.history?.running));
+  useEffect(() => {
+    if (!anyPast) return;
+    const t = setInterval(load, 10000);
+    return () => clearInterval(t);
+  }, [anyPast, load]);
 
   useEffect(() => {
     load();
@@ -85,7 +92,12 @@ export default function ConnectionsPage() {
       return `Facebook Page "${r.connection.name}" connected for ${r.connection.account}.` + (r.firstFetch?.ok ? " Last week's numbers are saved; the 12 weeks before are being fetched in the background." : "");
     });
 
+  // "Fetch all past data": week by week back, up to ~2 years, in the background
+  const fetchPast = (body, label) =>
+    run(label, () => api.metaHistory(body), (r) => `Fetching past data for ${r.queued} connection${r.queued === 1 ? "" : "s"} in the background (one at a time, up to 2 years back). Progress shows on each one — you can leave this page.`);
+
   const conns = status?.connections || [];
+  const pastRunning = conns.some((c) => c.history?.running);
   const find = (account, platform) => conns.find((c) => c.account === account && c.platform === platform);
   const setup = status?.setup;
 
@@ -137,6 +149,9 @@ export default function ConnectionsPage() {
             <button type="button" disabled={!conns.length || Boolean(busy)} onClick={() => fetchNow({ weeks }, "all")} style={{ ...s.primary, ...(!conns.length ? s.off : {}) }}>
               <LuRefreshCw /> {busy === "all" ? "Fetching…" : "Fetch now for all"}
             </button>
+            <button type="button" disabled={!conns.length || Boolean(busy) || pastRunning} onClick={() => fetchPast({}, "past")} style={{ ...s.small, ...(!conns.length ? s.off : {}) }} title="Every connected account, week by week back as far as Facebook / Instagram / YouTube give (up to 2 years). Uploaded numbers are kept.">
+              <LuHistory /> {pastRunning ? "Fetching past data…" : "Fetch all past data"}
+            </button>
           </div>
         }
         style={{ marginBottom: 18 }}
@@ -163,9 +178,19 @@ export default function ConnectionsPage() {
                           {c.lastFetchWeek && ` · latest week ${weekLabel(c.lastFetchWeek)}`}
                         </div>
                         {c.lastError && <div style={{ ...s.meta, color: c.status === "error" ? theme.red : "#5f6f6a" }}>{c.lastError}</div>}
+                        {c.history && (c.history.running || c.history.note || c.history.error) && (
+                          <div style={{ ...s.meta, color: c.history.error ? theme.red : c.history.running ? theme.primary : "#5f6f6a" }}>
+                            Past data: {c.history.running && c.history.startedAt && c.history.done ? `going back… ${c.history.done} week${c.history.done === 1 ? "" : "s"} checked, ${c.history.saved || 0} saved${c.history.oldest ? `, back to ${weekLabel(c.history.oldest)}` : ""}` : ""}
+                            {c.history.note ? `${c.history.running && c.history.done ? " · " : ""}${c.history.note}` : ""}
+                            {c.history.error ? ` · ${c.history.error}` : ""}
+                          </div>
+                        )}
                         <div style={s.actions}>
                           <button type="button" disabled={Boolean(busy)} onClick={() => fetchNow({ account, platform: name, weeks }, key)} style={s.small}>
                             {busy === key ? "Fetching…" : "Fetch now"}
+                          </button>
+                          <button type="button" disabled={Boolean(busy) || Boolean(c.history?.running)} onClick={() => fetchPast({ account, platform: name }, `${key}|past`)} style={s.small} title="Week by week back, up to 2 years">
+                            {c.history?.running ? "Past data…" : "Past data"}
                           </button>
                           <button type="button" disabled={Boolean(busy)} onClick={() => connect(account, name)} style={s.small}>Reconnect</button>
                           <button

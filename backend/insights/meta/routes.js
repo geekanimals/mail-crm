@@ -86,6 +86,17 @@ connectRoutes.post(
   })
 );
 
+// "Fetch all past data" — { account?, platform? }: runs in the background, progress is on each connection (history)
+connectRoutes.post(
+  "/history",
+  asyncHandler(async (req, res) => {
+    const { startHistory } = await import("./history.js");
+    const n = await startHistory(req.body || {});
+    if (!n) throw badRequest("Nothing is connected yet (or it is already running)");
+    res.json({ queued: n });
+  })
+);
+
 connectRoutes.delete(
   "/connections/:id",
   asyncHandler(async (req, res) => {

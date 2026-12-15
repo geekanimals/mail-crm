@@ -47,7 +47,7 @@ export function mergeIntoFileWeek(existing, values, source = SOURCE) {
   return parts.join(" · ") || "kept the uploaded numbers";
 }
 
-async function saveWeek(conn, week, values) {
+export async function saveWeek(conn, week, values) {
   const key = { account: conn.account, platform: conn.platform, week: week.start };
   const existing = await Entry.findOne(key);
   const fromFiles = existing && (existing.sourceFiles || []).some((f) => !API_SOURCES.includes(f));
@@ -116,6 +116,7 @@ export async function syncNow({ account, platform, weeks = 1 } = {}) {
 let timer = null;
 export function startMetaTimer() {
   if (timer) return;
+  import("./history.js").then((m) => m.clearStaleHistory()).catch(() => {});
   const tick = () => syncDue().catch((e) => console.error("[insights] Meta timer:", e.message));
   setTimeout(tick, 2 * 60 * 1000);
   timer = setInterval(tick, 60 * 60 * 1000);
