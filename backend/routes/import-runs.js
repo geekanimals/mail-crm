@@ -1,0 +1,475 @@
+// Data imports with undo (old leads sheet, client invoice folders …).
+// An import is a list of steps in a JSON file under <project>/_import. Every record a run creates or changes is
+// remembered (the old copy is kept before the first change), so the whole run can be undone in one go:
+// created records are removed, changed ones are put back exactly as they were.
+import { Router } from 'express';
+import mongoose from 'mongoose';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Company, Contact, STAGES, STAGE_RANK, Suppression, companyKey, statusRank } from '../models.js';
+import { ClientDoc, claimEstimateNumber, estimateTotals } from '../documents.js';
+import { HrFile } from '../hr-models.js';
+import { UPLOAD_DIR } from './files.js';
+import { ah, checkId, fail, str, validEmail } from '../utils.js';
+
+const { Schema, model } = mongoose;
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const IMPORT_DIR = path.resolve(here, '..', '..', '_import');
+
+const ImportRun = model(
+  'ImportRun',
+  new Schema(
+    {
+      name: String,
+      file: String,
+      by: String,
+      status: { type: String, enum: ['running', 'done', 'failed', 'undoing', 'undone'], default: 'running' },
+      total: Number,
+      done: Number,
+      counts: { type: Schema.Types.Mixed, default: {} },
+      report: [String], // what could not be done, in plain words
+      newCounters: [String], // estimate number series this run started (removed again on undo)
+      error: String,
+      undoneAt: Date,
+      undoneBy: String,
+    },
+    { timestamps: true }
+  )
+);
+const ImportChange = model(
+  'ImportChange',
+  new Schema(
+    {
+      run: { type: Schema.Types.ObjectId, index: true },
+      model: String,
+      docId: Schema.Types.Mixed,
+      op: { type: String, enum: ['create', 'update'] },
+      before: Schema.Types.Mixed, // the record as it was (update)
+    },
+    { timestamps: true }
+  )
+);
+
+/** remembers every record a run touches (the first time only) */
+class Tracker {
+  constructor(run) {
+    this.run = run;
+    this.seen = new Set();
+  }
+  key(doc) {
+    return `${doc.constructor.modelName}:${doc._id}`;
+  }
+  async before(doc) {
+    if (!doc || doc.isNew) return;
+    const k = this.key(doc);
+    if (this.seen.has(k)) return;
+    this.seen.add(k);
+    // the stored record exactly as it is in the database (no filled-in defaults)
+    const raw = await doc.constructor.collection.findOne({ _id: doc._id });
+    await ImportChange.create({ run: this.run._id, model: doc.constructor.modelName, docId: doc._id, op: 'update', before: raw });
+  }
+  async created(doc) {
+    const k = this.key(doc);
+    this.seen.add(k);
+    await ImportChange.create({ run: this.run._id, model: doc.constructor.modelName, docId: doc._id, op: 'create' });
+  }
+}
+
+const esc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const liKey = (v) => String(v || '').toLowerCase().replace(/^https?:\/\/(www\.|[a-z]{2}\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+const INFO = ['name', 'company', 'title', 'phone', 'linkedin', 'website', 'industry', 'location', 'signal', 'leadDate', 'referredBy'];
+const blank = (v) => !String(v ?? '').trim();
+const appendNote = (old, add) => {
+  const have = String(old || '').toLowerCase();
+  if (String(add || '').trim().startsWith('[')) return have.includes(String(add).trim().toLowerCase()) ? old || '' : old ? `${old}\n${String(add).trim()}` : String(add).trim();
+  // parts already written in the notes (with or without their "Label:") are left out
+  const a = String(add || '')
+    .split(' · ')
+    .filter((x) => x.trim() && !have.includes(x.replace(/^[^:\]]{1,30}:\s*/, '').trim().toLowerCase()))
+    .join(' · ')
+    .trim();
+  if (!a) return old || '';
+  return old ? `${old}\n${a}` : a;
+};
+
+/* ---------------- companies ---------------- */
+async function findCompany(m = {}) {
+  if (m.id && mongoose.isValidObjectId(m.id)) {
+    const c = await Company.findById(m.id);
+    if (c) return c;
+  }
+  for (const n of [m.name, ...(m.aliases || [])].filter(Boolean)) {
+    const c = await Company.findOne({ key: companyKey(n) });
+    if (c) return c;
+  }
+  return null;
+}
+const FREE_MAIL = /^(gmail|yahoo|hotmail|outlook|rediffmail|icloud|live|proton|protonmail|ymail|aol)\./i;
+/** the company already in the CRM for a work email: a colleague's company, or the one with that website */
+async function companyByDomain(email) {
+  const dom = String(email || '').split('@')[1]?.toLowerCase();
+  if (!dom || FREE_MAIL.test(dom)) return null;
+  const mate = await Contact.findOne({ email: new RegExp(`@${esc(dom)}$`, 'i'), companyId: { $ne: null } }).select('companyId').lean();
+  if (mate) {
+    const c = await Company.findById(mate.companyId);
+    if (c) return c;
+  }
+  return Company.findOne({ website: new RegExp(`(^|[/.])${esc(dom)}(/|$)`, 'i') });
+}
+function stageChange(c, stage, mode = 'forward') {
+  if (!STAGES.includes(stage) || c.stage === stage) return false;
+  if (['account', 'old_client'].includes(c.stage) && !['account', 'old_client'].includes(stage)) return false; // an account never goes back
+  if (mode === 'forward' && !(STAGE_RANK[stage] > STAGE_RANK[c.stage])) return false;
+  c.stage = stage;
+  return true;
+}
+async function latestDeal(companyId) {
+  const { Deal } = await import('../lifecycle.js');
+  return Deal.findOne({ company: companyId }).sort({ createdAt: -1 });
+}
+async function ensureDeal(t, c, title) {
+  const { Deal } = await import('../lifecycle.js');
+  let d = await latestDeal(c._id);
+  if (!d) {
+    d = await Deal.create({ company: c._id, title: title || c.name, step: 'execution', timeline: [{ by: 'Import', text: 'Brought in from the old sheet / invoice folder' }] });
+    await t.created(d);
+  }
+  return d;
+}
+async function storeFile(t, ownerId, rel) {
+  const full = path.resolve(IMPORT_DIR, rel);
+  if (!full.startsWith(IMPORT_DIR + path.sep)) throw new Error(`Bad file path ${rel}`);
+  const buf = await fs.readFile(full);
+  const name = path.basename(full);
+  const stored = `${crypto.randomBytes(16).toString('hex')}${path.extname(name).toLowerCase()}`;
+  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+  await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
+  const ext = path.extname(name).toLowerCase();
+  const type = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }[ext] || 'application/octet-stream';
+  const f = await HrFile.create({ owner: ownerId, name, type, size: buf.length, path: stored, uploadedBy: 'Import' });
+  await t.created(f);
+  return { id: String(f._id), name, size: buf.length, type };
+}
+
+/** stage (set or forward), owner (if empty) and notes of a company, from a person's row */
+async function companyBits(t, c, s, run) {
+  await t.before(c);
+  let changed = false;
+  if (s.companyStage && stageChange(c, s.companyStage, s.companyStageMode || 'forward')) {
+    changed = true;
+    run.counts.stagesChanged = (run.counts.stagesChanged || 0) + 1;
+  }
+  if (s.companyOwner && blank(c.owner)) (c.owner = s.companyOwner), (changed = true);
+  if (s.companyNotes) {
+    const n = appendNote(c.notes, s.companyNotes);
+    if (n !== c.notes) (c.notes = n), (changed = true);
+  }
+  if (changed) await c.save();
+}
+
+/* ---------------- the steps ---------------- */
+const STEPS = {
+  /** a company: find (or create), stage, notes, owner, team tasks, Bill To, a deal for an account */
+  async company(t, s, run) {
+    let c = await findCompany(s.match);
+    if (!c) {
+      if (!s.create) return run.report.push(`Company not found: ${s.match?.name}`);
+      const name = str(s.create.name || s.match.name, 200);
+      c = await Company.create({ name, key: companyKey(name), stage: STAGES.includes(s.create.stage) ? s.create.stage : 'cold', source: s.source || 'Import', website: s.create.website || '', industry: s.create.industry || '', location: s.create.location || '' });
+      await t.created(c);
+      run.counts.companiesCreated = (run.counts.companiesCreated || 0) + 1;
+    } else await t.before(c);
+    let changed = false;
+    if (s.stage && stageChange(c, s.stage, s.stageMode)) {
+      changed = true;
+      run.counts.stagesChanged = (run.counts.stagesChanged || 0) + 1;
+    }
+    if (s.notes) {
+      const n = appendNote(c.notes, s.notes);
+      if (n !== c.notes) (c.notes = n), (changed = true);
+    }
+    if (s.owner && blank(c.owner)) (c.owner = s.owner), (changed = true);
+    for (const k of ['website', 'industry', 'location', 'linkedin']) if (s[k] && blank(c[k])) (c[k] = s[k]), (changed = true);
+    for (const task of s.tasks || []) {
+      if (!task.task || c.tasks.some((x) => x.member === task.member && x.task === task.task)) continue;
+      c.tasks.push({ member: task.member, task: str(task.task, 2000), done: false });
+      changed = true;
+    }
+    if (s.billing) {
+      c.billing = c.billing || {};
+      for (const k of ['legalName', 'address', 'gst']) if (s.billing[k] && blank(c.billing[k])) (c.billing[k] = s.billing[k]), (changed = true);
+    }
+    if (changed) await c.save();
+    if (['account', 'old_client'].includes(c.stage) && s.deal) await ensureDeal(t, c, s.deal);
+  },
+
+  /** a person: find by email / LinkedIn / name at the company; only empty details are filled; else created */
+  async contact(t, s, run) {
+    const m = s.match || {};
+    const email = validEmail(m.email);
+    let p = email ? await Contact.findOne({ email }) : null;
+    const li = liKey(m.linkedin);
+    if (!p && li.includes('/in/')) p = await Contact.findOne({ linkedin: new RegExp(`${esc(li.replace(/^linkedin\.com/, ''))}/?$`, 'i') });
+    if (!p && m.name) p = await Contact.findOne({ name: new RegExp(`^${esc(m.name.trim())}$`, 'i'), company: new RegExp(`^${esc(String(m.company || '').trim())}$`, 'i') });
+    const set = s.set || {};
+    if (!p && !email && s.orCompany && m.name) {
+      const c = await findCompany({ name: m.name });
+      if (c) return companyBits(t, c, s, run);
+    }
+    if (p) {
+      await t.before(p);
+      let changed = false;
+      for (const k of INFO) if (set[k] && blank(p[k])) (p[k] = str(set[k], 500)), (changed = true);
+      if (email && blank(p.email)) {
+        if (!(await Contact.exists({ email }))) (p.email = email), (changed = true);
+      }
+      const have = new Set((p.fields || []).map((f) => String(f.k).toLowerCase()));
+      const add = (s.fields || []).filter((f) => f.v && !have.has(String(f.k).toLowerCase()));
+      if (add.length) (p.fields = [...(p.fields || []), ...add]), (changed = true);
+      if (s.notes) {
+        const n = appendNote(p.notes, s.notes);
+        if (n !== p.notes) (p.notes = n), (changed = true);
+      }
+      if (s.outcome && !p.outcome) (p.outcome = s.outcome), (p.outcomeReason = s.outcomeReason || 'From the old sheet'), (p.outcomeAt = new Date()), (changed = true);
+      if (s.status && statusRank(s.status) > statusRank(p.status)) (p.status = s.status), (changed = true);
+      if (changed) {
+        await p.save();
+        run.counts.contactsUpdated = (run.counts.contactsUpdated || 0) + 1;
+      } else run.counts.contactsSame = (run.counts.contactsSame || 0) + 1;
+    } else {
+      if (!set.name && !email && !set.company) return;
+      let status = s.status || 'new';
+      if (email) {
+        const mem = await Suppression.findOne({ email }).lean();
+        if (mem && statusRank(mem.reason) > statusRank(status)) status = mem.reason;
+      }
+      p = new Contact({ ...Object.fromEntries(INFO.filter((k) => set[k]).map((k) => [k, str(set[k], 500)])), ...(email ? { email } : {}), fields: s.fields || [], notes: s.notes || '', status, source: s.source || 'Import', batch: s.batch || 'Import', ...(s.outcome ? { outcome: s.outcome, outcomeReason: s.outcomeReason || 'From the old sheet', outcomeAt: new Date() } : {}) });
+      await p.save();
+      await t.created(p);
+      run.counts.contactsCreated = (run.counts.contactsCreated || 0) + 1;
+    }
+    // their company: linked (created if new), its stage only moves forward
+    const cname = s.company?.name || p.company;
+    if (cname) {
+      let c = await findCompany({ name: cname, aliases: s.company?.aliases });
+      if (!c) c = await companyByDomain(p.email);
+      if (!c) {
+        c = await Company.create({ name: str(cname, 200), key: companyKey(cname), stage: STAGES.includes(s.company?.stage) ? s.company.stage : 'cold', source: s.source || 'Import', website: set.website || '', industry: set.industry || '', location: set.location || '' });
+        await t.created(c);
+        run.counts.companiesCreated = (run.counts.companiesCreated || 0) + 1;
+      } else {
+        const wantStage = s.company?.stage && stageChange({ stage: c.stage }, s.company.stage, 'forward');
+        const fill = ['website', 'industry', 'location'].filter((k) => set[k] && blank(c[k]));
+        if (wantStage || fill.length) {
+          await t.before(c);
+          if (wantStage) {
+            stageChange(c, s.company.stage, 'forward');
+            run.counts.stagesChanged = (run.counts.stagesChanged || 0) + 1;
+          }
+          for (const k of fill) c[k] = set[k];
+          await c.save();
+        }
+      }
+      if (!p.companyId) {
+        await t.before(p);
+        p.companyId = c._id;
+        if (blank(p.company)) p.company = c.name;
+        await p.save();
+      }
+    }
+    // Opportunity sheet: the company's stage / owner / notes
+    if (s.companyStage || s.companyOwner || s.companyNotes) {
+      const c = p.companyId ? await Company.findById(p.companyId) : null;
+      if (c) await companyBits(t, c, s, run);
+      else run.report.push(`${p.name || p.email}: no company, so its stage (${s.companyStage || '-'}) and notes could not be set`);
+    }
+  },
+
+  /** a bill (estimate) made outside the CRM, with its file */
+  async bill(t, s, run) {
+    const c = await findCompany(s.company);
+    if (!c) return run.report.push(`Bill ${s.number}: company not found (${s.company?.name})`);
+    const number = str(s.number, 40).toUpperCase();
+    const same = await ClientDoc.findOne({ kind: 'estimate', number: new RegExp(`^${esc(number)}$`, 'i') });
+    if (same) {
+      if (String(same.company) !== String(c._id)) return run.report.push(`Bill ${number} is already in the CRM for another company — not added for ${c.name}`);
+      // already there: only its file is added (if it has none)
+      if (s.file && !same.file?.id) {
+        await t.before(same);
+        same.file = await storeFile(t, c._id, s.file);
+        await same.save();
+      }
+      run.counts.billsAlreadyThere = (run.counts.billsAlreadyThere || 0) + 1;
+      return;
+    }
+    const tot = s.items?.length ? estimateTotals({ items: s.items, gstRate: s.gstRate ?? 18 }) : { items: [], subtotal: s.subtotal || s.total, gstRate: 0, gst: 0, total: s.total };
+    const m = number.match(/^(.*?)(\d{2}-\d{2})-(\d+)$/);
+    if (m) {
+      const counter = await mongoose.model('DocCounter').findById(`${m[1]}-${m[2]}`);
+      if (counter) await t.before(counter);
+      else run.newCounters = [...(run.newCounters || []), `${m[1]}-${m[2]}`];
+    }
+    const d = new ClientDoc({ company: c._id, kind: 'estimate', status: 'outside', number, estimate: { title: str(s.title, 120), date: s.date, billTo: s.billTo || {}, noGst: Boolean(s.noGst), ...tot }, outside: { note: str(s.note, 500), by: 'Import', at: new Date() }, by: 'Import' });
+    if (s.file) d.file = await storeFile(t, c._id, s.file);
+    await d.save();
+    await t.created(d);
+    if (m) await claimEstimateNumber(number);
+    run.counts.billsAdded = (run.counts.billsAdded || 0) + 1;
+    // the deal of an account follows its bills
+    const deal = await latestDeal(c._id);
+    if (deal) {
+      await t.before(deal);
+      const { syncDeal } = await import('./documents.js');
+      await syncDeal(c._id);
+    }
+  },
+
+  /** a signed agreement made outside the CRM */
+  async agreement(t, s, run) {
+    const c = await findCompany(s.company);
+    if (!c) return run.report.push(`Agreement: company not found (${s.company?.name})`);
+    if (await ClientDoc.exists({ company: c._id, kind: 'agreement', status: { $ne: 'replaced' } })) return run.report.push(`${c.name}: an agreement is already in the CRM — the signed copy is added to its deal instead`);
+    const d = new ClientDoc({ company: c._id, kind: 'agreement', status: 'outside', fields: {}, ...(s.signedBy ? { accepted: { name: s.signedBy, at: s.signedOn ? new Date(`${s.signedOn}T12:00:00+05:30`) : new Date() } } : {}), outside: { note: str(s.note, 500), by: 'Import', at: new Date() }, by: 'Import' });
+    if (s.file) d.signedFile = await storeFile(t, c._id, s.file);
+    await d.save();
+    await t.created(d);
+    run.counts.agreementsAdded = (run.counts.agreementsAdded || 0) + 1;
+  },
+
+  /** a file on the account's deal: tax invoice, PO, GST certificate, PAN … */
+  async dealDoc(t, s, run) {
+    const c = await findCompany(s.company);
+    if (!c) return run.report.push(`${s.name}: company not found (${s.company?.name})`);
+    if (!['account', 'old_client'].includes(c.stage)) return run.report.push(`${s.name}: ${c.name} is not an account, so it has no deal`);
+    const deal = await ensureDeal(t, c);
+    if (deal.documents.some((x) => x.name === s.name && (x.number || '') === (s.number || ''))) {
+      run.counts.docsAlreadyThere = (run.counts.docsAlreadyThere || 0) + 1;
+      return;
+    }
+    await t.before(deal);
+    const file = s.file ? await storeFile(t, deal._id, s.file) : undefined;
+    deal.documents.push({ kind: s.kind || 'other', name: str(s.name, 200), number: str(s.number, 60), amount: Math.round(Number(s.amount) || 0), file, note: str(s.note, 1000), by: 'Import' });
+    await deal.save();
+    run.counts.dealDocsAdded = (run.counts.dealDocsAdded || 0) + 1;
+  },
+};
+
+async function runSteps(run, steps) {
+  const t = new Tracker(run);
+  run.total = steps.length;
+  run.done = 0;
+  // steps about the same company (or person) stay in one lane, in order; lanes run side by side, so a big sheet is quick
+  const lanes = new Map();
+  for (const s of steps) {
+    const k = companyKey(s.company?.name || s.set?.company || s.match?.company || s.match?.name || '') || String(s.match?.email || s.number || Math.random());
+    if (!lanes.has(k)) lanes.set(k, []);
+    lanes.get(k).push(s);
+  }
+  const queue = [...lanes.values()];
+  let saving = Promise.resolve();
+  const work = async () => {
+    for (let lane = queue.shift(); lane; lane = queue.shift()) {
+      for (const s of lane) {
+        try {
+          if (!STEPS[s.type]) throw new Error(`Unknown step ${s.type}`);
+          await STEPS[s.type](t, s, run);
+        } catch (e) {
+          run.report.push(`${s.type} ${JSON.stringify(s.match || s.company || s.number || '').slice(0, 120)}: ${e.message}`);
+        }
+        run.done++;
+        if (run.done % 25 === 0) {
+          run.markModified('counts');
+          saving = saving.then(() => run.save()).catch(() => {});
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 12 }, work));
+  await saving;
+  run.status = 'done';
+  run.markModified('counts');
+  await run.save();
+}
+
+/** put everything a run touched back as it was */
+async function undoRun(run, by) {
+  run.status = 'undoing';
+  await run.save();
+  const changes = await ImportChange.find({ run: run._id }).sort({ createdAt: -1, _id: -1 }).lean();
+  const createdContacts = changes.filter((c) => c.op === 'create' && c.model === 'Contact').map((c) => c.docId);
+  let n = 0;
+  for (const ch of changes) {
+    if (++n % 50 === 0) await ImportRun.updateOne({ _id: run._id }, { $set: { updatedAt: new Date() } });
+    const M = mongoose.model(ch.model);
+    if (ch.op === 'create') {
+      if (ch.model === 'HrFile') {
+        const f = await M.findById(ch.docId).lean();
+        if (f?.path) await fs.unlink(path.join(UPLOAD_DIR, path.basename(f.path))).catch(() => {});
+      }
+      await M.deleteOne({ _id: ch.docId });
+    } else await M.collection.replaceOne({ _id: ch.docId }, ch.before, { upsert: true });
+  }
+  // people this run added may have been put on the LinkedIn board by the sheet reader meanwhile
+  if (createdContacts.length) await mongoose.model('LinkedinLead').deleteMany({ contact: { $in: createdContacts } }).catch(() => {});
+  for (const key of run.newCounters || []) await mongoose.model('DocCounter').deleteOne({ _id: key });
+  run.status = 'undone';
+  run.undoneAt = new Date();
+  run.undoneBy = by;
+  await run.save();
+}
+
+/** is another import busy? a run that has not moved for 3 minutes was stopped by a server restart */
+async function busy() {
+  const stale = new Date(Date.now() - 3 * 60 * 1000);
+  await ImportRun.updateMany({ status: { $in: ['running', 'undoing'] }, updatedAt: { $lt: stale } }, { status: 'failed', error: 'Stopped because the server restarted. Run the same file again to finish — what is already done is not repeated.' });
+  return ImportRun.exists({ status: { $in: ['running', 'undoing'] } });
+}
+
+const router = Router();
+router.get(
+  '/',
+  ah(async (_req, res) => res.json(await ImportRun.find().sort({ createdAt: -1 }).limit(30).lean()))
+);
+// { file: "steps.json", name } — the file is read from the _import folder of the project
+router.post(
+  '/',
+  ah(async (req, res) => {
+    const rel = str(req.body?.file, 200);
+    const full = path.resolve(IMPORT_DIR, rel);
+    if (!rel || !full.startsWith(IMPORT_DIR + path.sep)) throw fail(400, 'Give a file inside the _import folder');
+    let steps;
+    try {
+      steps = JSON.parse(await fs.readFile(full, 'utf8'));
+    } catch (e) {
+      throw fail(400, `Could not read ${rel}: ${e.message}`);
+    }
+    if (!Array.isArray(steps)) throw fail(400, 'The file must hold a list of steps');
+    if (await busy()) throw fail(409, 'Another import is still running');
+    const run = await ImportRun.create({ name: str(req.body?.name, 200) || rel, file: rel, by: req.user || 'admin', total: steps.length, done: 0 });
+    runSteps(run, steps).catch(async (e) => {
+      run.status = 'failed';
+      run.error = e.message;
+      await run.save().catch(() => {});
+    });
+    res.status(201).json(run);
+  })
+);
+router.post(
+  '/:id/undo',
+  ah(async (req, res) => {
+    const run = await ImportRun.findById(checkId(req.params.id));
+    if (!run) throw fail(404, 'Import not found');
+    if (!['done', 'failed'].includes(run.status)) throw fail(400, run.status === 'undone' ? 'Already undone' : 'Wait until it has finished');
+    if (await busy()) throw fail(409, 'Another import is still running');
+    undoRun(run, req.user || 'admin').catch(async (e) => {
+      run.status = 'failed';
+      run.error = `Undo stopped: ${e.message}`;
+      await run.save().catch(() => {});
+    });
+    res.json({ ok: true });
+  })
+);
+
+export default router;

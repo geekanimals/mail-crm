@@ -105,7 +105,11 @@ export async function startHistory({ account, platform } = {}) {
   return n;
 }
 
-/** after a restart nothing is running: say so instead of showing "running" for ever */
+/**
+ * After a restart: a run that has not moved for 30 minutes is not running any more, so it says so.
+ * (Only stale ones: the live server and a local copy share the database, and one restarting must not mark the
+ * other's run as stopped. A running one updates every few seconds; a "busy, waiting 15 minutes" one too.)
+ */
 export async function clearStaleHistory() {
-  await Connection.updateMany({ "history.running": true }, { $set: { "history.running": false, "history.note": "Stopped (the server restarted) — press again to go on" } });
+  await Connection.updateMany({ "history.running": true, updatedAt: { $lt: new Date(Date.now() - 30 * 60 * 1000) } }, { $set: { "history.running": false, "history.note": "Stopped (the server restarted) — press again to go on" } });
 }

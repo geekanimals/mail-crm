@@ -626,7 +626,74 @@ export default function ImportPage() {
           {result.campaignId && <p className="im-note"><Link className="im-link" href={`/campaigns?open=${result.campaignId}`}>Open the campaign to watch progress →</Link></p>}
         </div>
       )}
+      <DataImports />
     </>
+  );
+}
+
+/* ---------- data brought in with undo (old sheet, invoice folders) ---------- */
+const RUN_STATUS = { running: 'Running', done: 'Done', failed: 'Stopped', undoing: 'Undoing', undone: 'Undone' };
+const RUN_COUNTS = [
+  ['contactsCreated', 'people added'],
+  ['contactsUpdated', 'people updated'],
+  ['companiesCreated', 'companies added'],
+  ['stagesChanged', 'stages changed'],
+  ['billsAdded', 'bills added'],
+  ['billsAlreadyThere', 'bills already there'],
+  ['agreementsAdded', 'agreements added'],
+  ['dealDocsAdded', 'files added to deals'],
+];
+function DataImports() {
+  const [runs, setRuns] = useState([]);
+  const load = () => api('/api/import-runs').then(setRuns).catch(() => {});
+  useEffect(() => {
+    load();
+  }, []);
+  const active = runs.some((r) => ['running', 'undoing'].includes(r.status));
+  useEffect(() => {
+    if (!active) return undefined;
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [active]);
+  const undo = async (r) => {
+    if (!window.confirm(`Undo "${r.name}"? Everything it added is removed and everything it changed is put back as it was.`)) return;
+    try {
+      await api(`/api/import-runs/${r._id}/undo`, { method: 'POST' });
+      notify('Undo started');
+      load();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  if (!runs.length) return null;
+  return (
+    <div className="card im-runs">
+      <h3>Data brought in (can be undone)</h3>
+      {runs.map((r) => (
+        <div key={r._id} className="im-run">
+          <div>
+            <b>{r.name}</b>
+            <span className={`im-st ${r.status}`}>{RUN_STATUS[r.status] || r.status}</span>
+            <p>
+              {new Date(r.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+              {r.status === 'running' ? ` · ${num(r.done)} / ${num(r.total)}` : ''}
+              {RUN_COUNTS.filter(([k]) => r.counts?.[k]).map(([k, t]) => ` · ${num(r.counts[k])} ${t}`).join('')}
+              {r.undoneAt ? ` · undone ${new Date(r.undoneAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}
+            </p>
+            {r.error && <p className="im-bad">{r.error}</p>}
+            {r.report?.length > 0 && (
+              <details className="im-errors">
+                <summary>{r.report.length} could not be done</summary>
+                <ul>{r.report.map((x, i) => <li key={i}>{x}</li>)}</ul>
+              </details>
+            )}
+          </div>
+          {['done', 'failed'].includes(r.status) && (
+            <button className="btn soft" disabled={active} onClick={() => undo(r)}>Undo</button>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -761,5 +828,13 @@ const css = `
 .im-result b { font-size: 24px; }
 .im-result span { font-size: 12.5px; color: #64748b; }
 @media (max-width: 700px) { .im-result { grid-template-columns: repeat(2, 1fr); } }
+.im-runs { margin-top: 16px; }
+.im-runs h3 { font-size: 15px; margin-bottom: 10px; }
+.im-run { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid rgba(148,163,184,.2); }
+.im-run p { font-size: 12.5px; color: #64748b; margin: 4px 0 0; }
+.im-st { margin-left: 8px; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; }
+.im-st.done { background: rgba(22,163,74,.12); color: #166534; }
+.im-st.running, .im-st.undoing { background: rgba(50,193,223,.14); color: var(--c-700); }
+.im-st.failed { background: rgba(225,29,72,.1); color: #be123c; }
 .imp-back { display: inline-flex; align-items: center; gap: 4px; color: var(--c-700); font-weight: 600; margin-bottom: 8px; }
 `;
