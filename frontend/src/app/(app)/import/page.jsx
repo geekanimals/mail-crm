@@ -261,7 +261,7 @@ export default function ImportPage() {
   const runImport = async (startNow) => {
     setBusy(true);
     const all = people();
-    const total = { inserted: 0, updated: 0, resumed: 0, alreadyInCrm: 0, invalid: 0, addedToCampaign: 0, noFirstEmail: 0, savedNoEmail: 0, noEmailInCrm: 0, dupInFile: [], enrollError: null };
+    const total = { inserted: 0, updated: 0, resumed: 0, alreadyInCrm: 0, invalid: 0, addedToCampaign: 0, noFirstEmail: 0, savedNoEmail: 0, noEmailInCrm: 0, noEmailFilled: 0, emailAdded: 0, dupInFile: [], enrollError: null };
     let cid = campaignId;
     try {
       for (let i = 0; i < all.length; i += CHUNK) {
@@ -617,6 +617,8 @@ export default function ImportPage() {
           </div>
           {result.savedNoEmail > 0 && <p className="im-note">{num(result.savedNoEmail)} people have no email address in the file. They are saved with their LinkedIn and phone (no email goes to them) and show on the <Link className="im-link" href="/linkedin">LinkedIn page</Link> under “Not added yet”. Add an email later in Edit to email them.</p>}
           {result.invalid > 0 && <p className="im-note">{num(result.invalid)} completely empty row(s) were skipped.</p>}
+          {result.emailAdded > 0 && <p className="im-note">{num(result.emailAdded)} people were saved earlier without an email — their email (and anything else missing) is now added to the same contact, so they can be emailed.</p>}
+          {result.updated + (result.noEmailFilled || 0) > 0 && <p className="im-note">{num(result.updated + (result.noEmailFilled || 0))} people already in the CRM got the details they were missing from this file (phone, designation, LinkedIn, sheet columns …). Nothing already filled was changed.</p>}
           {result.resumed > 0 && <p className="im-note">{num(result.resumed)} of them were already saved from an earlier upload but had never been emailed - they are started now.</p>}
           {result.dupInFile?.length > 0 && <p className="im-note">{result.dupInFile.length} row(s) in the file repeat an email that is already in the file, so they were counted once: {result.dupInFile.join(', ')}.</p>}
           {result.enrollError && <p className="im-note">Could not start some people: {result.enrollError}</p>}

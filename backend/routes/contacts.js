@@ -258,6 +258,39 @@ function cleanMessages(list) {
   return out;
 }
 
+/**
+ * A person already in the CRM uploaded again: every detail that is still empty on them is filled from the new row
+ * (designation, phone, LinkedIn, website, signal, notes …, sheet columns they don't have yet, their first message).
+ * Nothing that is already filled is changed. Returns true when something was added.
+ */
+function fillBlanks(doc, row) {
+  let changed = false;
+  for (const k of INFO) {
+    if (row[k] && !String(doc[k] || '').trim()) {
+      doc[k] = row[k];
+      changed = true;
+    }
+  }
+  if (row.customSubject && !doc.customSubject) (doc.customSubject = row.customSubject), (changed = true);
+  if (row.customBody && !doc.customBody) (doc.customBody = row.customBody), (changed = true);
+  if ((row.messages || []).length && !(doc.messages || []).length) (doc.messages = row.messages), (changed = true);
+  const have = new Set((doc.fields || []).map((f) => String(f.k).toLowerCase()));
+  const add = (row.fields || []).filter((f) => f.v && !have.has(String(f.k).toLowerCase()));
+  if (add.length) (doc.fields = [...(doc.fields || []), ...add]), (changed = true);
+  return changed;
+}
+const escapeRe = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const liKey = (v) => String(v || '').replace(/^https?:\/\/(www\.|[a-z]{2}\.)?/i, '').replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+/** the same person saved earlier WITHOUT an email: same LinkedIn profile, or same name at the same company */
+async function noEmailTwin(info) {
+  const li = liKey(info.linkedin);
+  const or = [];
+  if (li && /\/in\//.test(li)) or.push({ linkedin: new RegExp(`${escapeRe(li.replace(/^linkedin\.com/, ''))}/?$`, 'i') });
+  if (info.name) or.push({ name: new RegExp(`^${escapeRe(info.name)}$`, 'i'), company: info.company || '' });
+  if (!or.length) return null;
+  return Contact.findOne({ $or: or, $and: [{ $or: [{ email: { $exists: false } }, { email: null }, { email: '' }] }] });
+}
+
 router.post(
   '/import',
   ah(async (req, res) => {
@@ -288,12 +321,44 @@ router.post(
     // (nobody is duplicated, changed or emailed again by a re-upload).
     const existingDocs = await Contact.find({ email: { $in: valid.map((v) => v.email) } }).select('email status').lean();
     const existing = new Map(existingDocs.map((c) => [c.email, c]));
-    const updated = 0;
+    // ...but whatever they are missing (phone, designation, LinkedIn, sheet columns …) is added from this file
+    let updated = 0;
+    for (const v of valid) {
+      if (!existing.has(v.email)) continue;
+      const doc = await Contact.findOne({ email: v.email });
+      if (doc && fillBlanks(doc, v)) {
+        await doc.save();
+        updated++;
+      }
+    }
+    // people saved earlier WITHOUT an email who now have one in this file: the email (and anything else missing)
+    // goes on that same person - no second contact - and they can be emailed now
+    let emailAdded = 0;
+    const gotEmail = [];
+    for (const v of valid) {
+      if (existing.has(v.email)) continue;
+      const twin = await noEmailTwin(v);
+      if (!twin) continue;
+      twin.email = v.email;
+      fillBlanks(twin, v);
+      if (v.status !== 'new' && twin.status === 'new') twin.status = v.status;
+      try {
+        await twin.save();
+      } catch {
+        continue; // (the email belongs to someone else after all)
+      }
+      existing.set(v.email, twin.toObject());
+      existingDocs.push(twin.toObject());
+      gotEmail.push(twin._id);
+      emailAdded++;
+    }
     // ...except people saved earlier who never got any email (e.g. an upload that stopped half-way):
     // they are started now instead of being stuck as "already in CRM" for ever.
     const neverStarted = existingDocs.filter((c) => c.status === 'new');
-    const inSequence = new Set((await Enrollment.distinct('contact', { contact: { $in: neverStarted.map((c) => c._id) } })).map(String));
+    // (a sequence that was stopped before its first email - e.g. its campaign was deleted - does not count: nothing went)
+    const inSequence = new Set((await Enrollment.distinct('contact', { contact: { $in: neverStarted.map((c) => c._id) }, $nor: [{ status: 'stopped', step: 0, lastSentAt: null }] })).map(String));
     const updatedIds = neverStarted.filter((c) => !inSequence.has(String(c._id))).map((c) => c._id);
+    for (const id of gotEmail) if (!updatedIds.some((x) => String(x) === String(id)) && !inSequence.has(String(id))) updatedIds.push(id);
 
     const fresh = valid.filter((v) => !existing.has(v.email));
     const memory = new Map((await Suppression.find({ email: { $in: fresh.map((v) => v.email) } }).lean()).map((s) => [s.email, s.reason]));
@@ -341,6 +406,7 @@ router.post(
     // same company, is never added twice). Their first message stays with them; they get no email.
     let savedNoEmail = 0;
     let noEmailInCrm = 0;
+    let noEmailFilled = 0;
     const escape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const seenNoEmail = new Set();
     const stage = STAGES.includes(req.body.stage) ? req.body.stage : 'cold';
@@ -358,14 +424,23 @@ router.post(
       if (info.name) or.push({ name: new RegExp(`^${escape(info.name)}$`, 'i'), company: info.company || '' });
       else if (phone.length === 10) or.push({ company: info.company || '', phone: new RegExp(`${phone.split('').join('\\D*')}\\D*$`) }); // "+91 90000 11111" = "9000011111"
       else if (info.company) or.push({ name: { $in: ['', null] }, company: info.company, email: { $exists: false } });
-      if (or.length && (await Contact.exists({ $or: or }))) { noEmailInCrm++; continue; }
+      const twin = or.length ? await Contact.findOne({ $or: or }) : null;
+      if (twin) {
+        // already saved: only what is missing on them is added
+        if (fillBlanks(twin, info)) {
+          await twin.save();
+          noEmailFilled++;
+        }
+        noEmailInCrm++;
+        continue;
+      }
       const c = await new Contact({ ...info, status: 'new' }).save();
       if (c.company) await linkCompanies([{ ...c.toObject(), pipeline: rowStage(r) }], stage);
       savedNoEmail++;
     }
 
     const resumed = campaign ? updatedIds.length : 0;
-    res.json({ savedNoEmail, noEmailInCrm, inserted: inserted.length, updated, resumed, alreadyInCrm: existing.size - resumed, dupInFile, invalid, addedToCampaign: added, noFirstEmail, enrollError, campaignId, batch, companies });
+    res.json({ savedNoEmail, noEmailInCrm, noEmailFilled, emailAdded, inserted: inserted.length, updated, resumed, alreadyInCrm: existing.size - resumed, dupInFile, invalid, addedToCampaign: added, noFirstEmail, enrollError, campaignId, batch, companies });
   })
 );
 
