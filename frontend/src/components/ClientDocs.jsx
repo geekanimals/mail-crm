@@ -3,7 +3,7 @@
 // every PDF can be downloaded at any time (draft, sent, accepted).
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuPencil, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
+import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuFolderOpen, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuPencil, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { ConfirmDialog, openFile } from '@/lib/hr';
 
@@ -345,6 +345,9 @@ function AccountBilling({ f, a, billsTable, payList, payForm, extras, setOutside
       <style>{css}</style>
       <b className="cd-title"><LuFileText /> Agreement, bills and payments</b>
       <p className="small muted">Everything signed, billed and received for this account. Bills and payments added here also go to its deal{deal ? '' : ' (when it has one)'}.</p>
+      {f.company.driveFolder && (
+        <a className="cd-drive" href={f.company.driveFolder} target="_blank" rel="noreferrer"><LuFolderOpen /> Google Drive folder (every file of this account, synced with the team sheet)</a>
+      )}
       <div className="cd-sum">
         <div><span>Total billed</span><b>₹{inr(billed)}</b></div>
         <div><span>Received</span><b>₹{inr(received)}</b></div>
@@ -958,6 +961,7 @@ function Modal({ children, onClose, wide }) {
 
 const css = `
 .cd-box { border: 1px solid rgba(26,169,200,.25); background: #f5fcff; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+.cd-drive { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 12px; font-weight: 600; font-size: 13.5px; color: var(--c-700); }
 .cd-title { display: flex; align-items: center; gap: 6px; }
 .cd-step { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px dashed rgba(148,163,184,.35); }
 .cd-step.locked { opacity: .6; }

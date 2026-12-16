@@ -17,6 +17,7 @@ export const HrFile = model(
       size: Number,
       path: String, // file name inside UPLOAD_DIR
       uploadedBy: String,
+      driveId: String, // came from the account's Google Drive folder (sheet sync), so it is not copied back there
     },
     { timestamps: true }
   )

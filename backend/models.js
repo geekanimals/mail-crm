@@ -77,6 +77,7 @@ export const Company = model(
       linkedin: { type: String, default: '' },
       stage: { type: String, enum: STAGES, default: 'cold', index: true },
       owner: { type: String, default: '' }, // team member responsible
+      driveFolder: { type: String, default: '' }, // Google Drive folder with all its files (made by the sheet sync)
       source: { type: String, default: '' },
       notes: { type: String, default: '' },
       // accounts: who works on it, what each one has to do, and the conversation about it

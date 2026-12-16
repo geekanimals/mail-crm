@@ -27,6 +27,7 @@ import newsletterRoutes from './routes/newsletter.js';
 import newsletterPublic from './routes/newsletter-public.js';
 import documentRoutes from './routes/documents.js';
 import importRunRoutes from './routes/import-runs.js';
+import sheetSyncRoutes, { status as sheetSyncStatus } from './routes/sheet-sync.js';
 import linkedinRoutes from './routes/linkedin.js';
 import agreementPublic from './routes/agreement-public.js';
 import { admin as websiteLeadRoutes, hook as websiteLeadHook } from './routes/website-leads.js';
@@ -69,6 +70,7 @@ const heavyWrites = (req, res, next) => (req.method === 'GET' ? next() : heavyLi
 app.use(['/api/files', '/api/contacts/import', '/api/contacts/import-continue', '/api/companies/import/google', '/api/settings/run', '/api/settings/test-smtp', '/api/replies/check', '/api/campaigns/:id/start', '/api/insights/uploads', '/api/newsletter/media'], heavyWrites);
 app.use('/api/settings/test-email', testEmailLimit);
 
+app.use('/api/public/sheet-sync', sheetSyncRoutes); // the team's Google Sheet (its script, with the shared secret)
 app.use('/api/public/website-lead', websiteLeadLimit, websiteLeadHook); // the website's client form (shared secret, no login)
 app.use('/api/public/agreement', publicLimit, agreementPublic); // the client's "Review & accept" link (no login)
 app.use('/api/auth', authRoutes);
@@ -89,6 +91,7 @@ app.use('/api/hr', ...admin, hrRoutes);
 app.use('/api/newsletter', ...admin, newsletterRoutes);
 app.use('/api/linkedin', ...admin, linkedinRoutes); // LinkedIn follow-ups board
 app.use('/api/documents', ...admin, documentRoutes);
+app.use('/api/sheet-sync', ...admin, sheetSyncStatus); // when the Google Sheet last synced
 app.use('/api/import-runs', ...admin, importRunRoutes); // data imports with undo (old sheet, invoice folders) // agreement -> estimate -> payment before an account
 app.use('/api/website-leads', requireAuth, websiteLeadRoutes); // admin: every form; an employee: the forms given to them (checked inside)
 app.use('/api', ...admin, dashboardRoutes);
