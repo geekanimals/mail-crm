@@ -13,15 +13,16 @@ const FILTERS = [
   { value: "down", label: "▼ Dropped" },
   { value: "up", label: "▲ Grew" },
 ];
-// average growth per period = the steady (compound) rate that takes the first number to the last one.
+// average growth per period: in numbers (the average change from one period to the next) and in % (the steady,
+// compound rate that takes the first number to the last one).
 // Big one-off spikes don't distort it the way an average of the % changes would. A period that is still running is left out.
 const avgGrowth = (vals, skipLast) => {
-  const v = skipLast ? vals.slice(0, -1) : vals;
+  const v = skipLast && vals.length > 2 ? vals.slice(0, -1) : vals;
   const i = v.findIndex((x) => x > 0);
   const last = v.at(-1);
   const steps = v.length - 1 - i;
-  if (i < 0 || steps < 1 || !(last > 0)) return null;
-  return (Math.pow(last / v[i], 1 / steps) - 1) * 100;
+  if (i < 0 || steps < 1) return null;
+  return { pct: last > 0 ? (Math.pow(last / v[i], 1 / steps) - 1) * 100 : null, per: (last - v[i]) / steps };
 };
 
 // data: filtered rows; periods: keys in the range (in order); labelOf: short label; word: "week" | "month"
@@ -52,6 +53,11 @@ export default function RangeMovers({ data, mode, periods, labelOf, word, metric
   const rangeTotal = m.snapshot ? end : sumVals.reduce((a, b) => a + b, 0);
   const g = avgGrowth(sumVals, Boolean(unfinished));
   const show2 = (v) => (m.snapshot ? fmtMetric(metric, v) : fmtValue(metric, v));
+  const signed = (v) => `${v < 0 ? "−" : "+"}${show2(Math.abs(m.money ? v : Math.round(v)))}`;
+  const firstL = labelOf(periods[0]);
+  const lastL = labelOf(periods.at(-1));
+  const grow = (gr) => (gr === null ? "—" : `${signed(gr.per)}${gr.pct === null ? "" : ` (${fmtPct(gr.pct)})`}`);
+  const tone = (v) => (v === null || v === undefined ? theme.text : v < 0 ? theme.red : v > 0 ? theme.green : theme.text);
 
   const downs = rows.filter((x) => x.diff < 0);
   const ups = rows.filter((x) => x.diff > 0);
@@ -64,22 +70,25 @@ export default function RangeMovers({ data, mode, periods, labelOf, word, metric
         <div style={s.sumItem}>
           <span style={s.sumLabel}>{m.snapshot ? `${m.label} at the end` : `Total ${m.label.toLowerCase()}`}</span>
           <b style={s.sumValue} title={fmtMetric(metric, rangeTotal)}>{show2(rangeTotal)}</b>
-          <span style={s.sumSub}>{labelOf(periods[0])} → {labelOf(periods.at(-1))} · {n} {word}{n === 1 ? "" : "s"}</span>
+          <span style={s.sumSub}>{firstL} → {lastL} · {n} {word}{n === 1 ? "" : "s"}</span>
         </div>
         <div style={s.sumItem}>
           <span style={s.sumLabel}>{m.snapshot ? "Gained in the range" : `Average per ${word}`}</span>
           <b style={s.sumValue}>{m.snapshot ? `${end - start < 0 ? "−" : "+"}${fmtMetric(metric, Math.abs(end - start))}` : show2(m.money ? rangeTotal / n : Math.round(rangeTotal / n))}</b>
-          <span style={s.sumSub}>{m.snapshot ? `${fmtMetric(metric, start)} → ${fmtMetric(metric, end)}` : `first ${word} ${show2(start)} → last ${word} ${show2(end)}`}</span>
+          <span style={s.sumSub}>{m.snapshot ? `${fmtMetric(metric, start)} → ${fmtMetric(metric, end)}` : `${firstL}: ${show2(start)} → ${lastL}: ${show2(end)}`}</span>
         </div>
         <div style={s.sumItem}>
-          <span style={s.sumLabel}>First → last {word}</span>
-          <b style={{ ...s.sumValue, color: end < start ? theme.red : theme.green }}>{fmtPct(change(start, end))}</b>
-          <span style={s.sumSub}>{end - start < 0 ? "−" : "+"}{show2(Math.abs(end - start))}</span>
+          <span style={s.sumLabel}>Change: {firstL} → {lastL}</span>
+          <b style={{ ...s.sumValue, color: tone(end - start) }}>{signed(end - start)}</b>
+          <span style={{ ...s.sumSub, color: tone(end - start), fontWeight: 700 }}>{fmtPct(change(start, end))}</span>
         </div>
         <div style={s.sumItem}>
           <span style={s.sumLabel}>Average growth per {word}</span>
-          <b style={{ ...s.sumValue, color: g === null ? theme.text : g < 0 ? theme.red : theme.green }}>{g === null ? "—" : fmtPct(g)}</b>
-          <span style={s.sumSub}>steady rate from the first {word} to the last{unfinished ? ` finished ${word}` : ""}</span>
+          <b style={{ ...s.sumValue, color: tone(g?.per) }}>{g === null ? "—" : signed(g.per)}</b>
+          <span style={s.sumSub}>
+            {g?.pct !== null && g?.pct !== undefined && <b style={{ color: tone(g.pct) }}>{fmtPct(g.pct)} per {word} · </b>}
+            from {firstL} to {unfinished && n > 2 ? `the last finished ${word}` : lastL}
+          </span>
         </div>
       </div>
       {unfinished && <p style={s.note}>{unfinished} is not finished yet, so its numbers (and the change into it) are lower than they will be.</p>}
@@ -107,8 +116,8 @@ export default function RangeMovers({ data, mode, periods, labelOf, word, metric
               <tr>
                 <th style={{ ...s.th, textAlign: "left" }}>Account · Platform</th>
                 <th style={{ ...s.th, textAlign: "left" }}>Every {word}</th>
-                <th style={s.th}>First {word}</th>
-                <th style={s.th}>Last {word}</th>
+                <th style={s.th}>{firstL}</th>
+                <th style={s.th}>{lastL}</th>
                 <th style={s.th}>Change</th>
                 <th style={s.th}>{m.snapshot ? "At the end" : "Total"}</th>
                 <th style={s.th}>Avg growth / {word}</th>
@@ -137,10 +146,12 @@ export default function RangeMovers({ data, mode, periods, labelOf, word, metric
                     <td style={s.td}>{show2(x.first)}</td>
                     <td style={{ ...s.td, fontWeight: 700, color: theme.text }}>{show2(x.last)}</td>
                     <td style={s.td}>
-                      <span style={{ ...s.pct, color: down ? theme.red : x.diff ? theme.green : theme.muted, background: down ? theme.redSoft : x.diff ? theme.greenSoft : "#e9f2ee" }}>{fmtPct(x.pct)}</span>
+                      <span style={{ ...s.pct, color: down ? theme.red : x.diff ? theme.green : theme.muted, background: down ? theme.redSoft : x.diff ? theme.greenSoft : "#e9f2ee" }}>
+                        {signed(x.diff)} ({fmtPct(x.pct)})
+                      </span>
                     </td>
                     <td style={s.td}>{show2(x.total)}</td>
-                    <td style={{ ...s.td, color: x.growth === null ? theme.muted : x.growth < 0 ? theme.red : theme.green, fontWeight: 600 }}>{x.growth === null ? "—" : fmtPct(x.growth)}</td>
+                    <td style={{ ...s.td, color: x.growth === null ? theme.muted : tone(x.growth.per), fontWeight: 600 }}>{grow(x.growth)}</td>
                   </tr>
                 );
               })}
