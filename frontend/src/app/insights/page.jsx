@@ -59,7 +59,7 @@ export default function OverviewPage() {
 
       <MissingNote missing={missing} periodLabel={curLabel} />
 
-      <HeroBanner rangeLabel={curLabel} prevLabel={prevLabel} cur={curT} prev={prevT} entries={curCount} />
+      <HeroBanner rangeLabel={curLabel} prevLabel={prevLabel} cur={curT} prev={prevT} entries={curCount} platform={filters.platform} />
 
       <div style={s.stats}>
         {CORE_METRICS.map((m) => (

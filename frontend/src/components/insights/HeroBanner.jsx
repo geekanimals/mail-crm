@@ -1,12 +1,12 @@
 "use client";
 
-import { theme } from "@/lib/insights/constants";
+import { metricFor, theme } from "@/lib/insights/constants";
 import { useScreen } from "@/lib/insights/useScreen";
 import { change, engagementRate } from "@/lib/insights/calc";
 import { fmt, fmtPct } from "@/lib/insights/format";
 
 // Gradient summary banner at the top of Overview
-export default function HeroBanner({ rangeLabel, prevLabel, cur, prev, entries }) {
+export default function HeroBanner({ rangeLabel, prevLabel, cur, prev, entries, platform }) {
   const pct = change(prev.views, cur.views);
   const er = engagementRate(cur);
   const erPrev = engagementRate(prev);
@@ -19,7 +19,7 @@ export default function HeroBanner({ rangeLabel, prevLabel, cur, prev, entries }
       <div style={s.left}>
         <div style={s.eyebrow}>Latest period · {rangeLabel}</div>
         <div style={{ ...s.big, ...(mobile ? { fontSize: 32 } : {}) }}>
-          {fmt(cur.views)} <span style={s.unit}>total views</span>
+          {fmt(cur.views)} <span style={s.unit}>total {metricFor("views", platform).label.toLowerCase()}</span>
         </div>
         <div style={s.line}>
           <span style={s.pill}>{fmtPct(pct)}</span> vs {prevLabel} ({fmt(prev.views)})
@@ -27,7 +27,7 @@ export default function HeroBanner({ rangeLabel, prevLabel, cur, prev, entries }
       </div>
       <div style={s.stats}>
         <Stat label="Engagement rate" value={er.toFixed(2) + "%"} sub={`previous ${erPrev.toFixed(2)}%`} />
-        <Stat label="New followers" value={"+" + fmt(Math.max(0, cur.followers - prev.followers))} sub="based on total" />
+        <Stat label={metricFor("newFollowers", platform).label} value={"+" + fmt(Math.max(0, cur.followers - prev.followers))} sub={`based on ${metricFor("followers", platform).label.toLowerCase()}`} />
         <Stat label="Entries" value={entries} sub="account × platform" />
       </div>
     </div>

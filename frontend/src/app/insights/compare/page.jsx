@@ -13,8 +13,8 @@ import Select from "@/components/insights/Select";
 import Tabs from "@/components/insights/Tabs";
 import CompareBars from "@/components/insights/CompareBars";
 import UpDownChart from "@/components/insights/UpDownChart";
-import ColumnCompare from "@/components/insights/ColumnCompare";
 import PeriodChart from "@/components/insights/PeriodChart";
+import RangeMovers from "@/components/insights/RangeMovers";
 import MissingNote from "@/components/insights/MissingNote";
 import { useData } from "@/components/insights/DataProvider";
 import { comboChanges, endOf, filterRows, groupCompare, likeForLike, listPeriods, periodTotals } from "@/lib/insights/calc";
@@ -32,6 +32,7 @@ export default function ComparePage() {
   const [metric, setMetric] = useState("views");
   const [by, setBy] = useState("platform");
   const [split, setSplit] = useState("total"); // the all-periods chart: total, or by platform / account
+  const [todayIso] = useState(() => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)); // India date
 
   const data = filterRows(rows, filters);
   const periods = listPeriods(rows, mode);
@@ -83,6 +84,8 @@ export default function ComparePage() {
   const prevT = periodTotals(cmp, mode, prev);
   const curT = periodTotals(cmp, mode, cur);
   const word = mode === "week" ? "week" : "month";
+  // the last period picked is still running (this month / this week): its numbers are not complete yet
+  const unfinished = to && (mode === "month" ? todayIso.startsWith(to) : endOf(rows, to) >= todayIso) ? label(to) : "";
   const shownMetrics = metricsFor(filters.platform).filter((m) => cols.includes(m.key));
 
   return (
@@ -125,12 +128,13 @@ export default function ComparePage() {
           <span style={s.count}>{between.length} {word}{between.length === 1 ? "" : "s"}</span>
           <span>
             {label(from)} → {label(to)} · the cards and the charts below compare <b>{shortLabel(from)}</b> with <b>{shortLabel(to)}</b>
-            {mode === "month" ? ". Monthly values are added up across the month; Total Followers is the latest number of the month." : "."}
+            {mode === "month" ? ". Monthly values are added up across the month; the follower / subscriber total is the latest number of the month." : "."}
           </span>
         </div>
       </Card>
 
       <MissingNote missing={missing} periodLabel={label(cur)} />
+
 
       <div style={s.stats}>
         {shownMetrics.map((m) => (
@@ -190,11 +194,11 @@ export default function ComparePage() {
 
       <Card
         title="Who went up, who dropped"
-        subtitle={`${metricFor(metric, filters.platform).full} for every account and platform · ${label(prev)} vs ${label(cur)} · biggest drop first`}
+        subtitle={`${metricFor(metric, filters.platform).full} for every account and platform, over every ${word} from ${label(from)} to ${label(to)} · biggest drop first`}
         right={<Select value={metric} onChange={setMetric} options={metricsFor(filters.platform).map((m) => ({ value: m.key, label: m.full }))} />}
         style={{ marginBottom: 18 }}
       >
-        <ColumnCompare list={comboChanges(cmp, mode, prev, cur)} metric={metric} prevLabel={label(prev)} curLabel={label(cur)} prevShort={shortLabel(prev)} curShort={shortLabel(cur)} />
+        <RangeMovers data={data} mode={mode} periods={between} labelOf={shortLabel} word={word} metric={metric} platform={filters.platform} unfinished={unfinished} />
       </Card>
 
       <Card

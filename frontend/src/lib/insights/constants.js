@@ -28,10 +28,19 @@ export const METRIC_KEYS = METRICS.map((m) => m.key);
 export const CORE_METRICS = METRICS.filter((m) => m.core);
 export const metricOf = (key) => METRICS.find((m) => m.key === key);
 
-// YouTube calls followers "subscribers" — use these wherever the platform is known
-const toSubs = (t) => t.replace(/Followers/g, "Subscribers").replace(/Follows/g, "Subscribers");
-const YT_METRICS = METRICS.map((m) => (/Follow/.test(m.full) ? { ...m, label: toSubs(m.label), full: toSubs(m.full) } : m));
-export const metricsFor = (platform) => (platform === "YouTube" ? YT_METRICS : METRICS);
+// Each platform's own words (YouTube: subscribers, Facebook: follows, LinkedIn / X: impressions, reposts …).
+// "All" keeps the shared names ("Views / Impressions" …).
+const WORDS = {
+  YouTube: { newFollowers: ["Subscribers Gained", "Subscribers Gained"], followers: ["Subscribers", "Total Subscribers"] },
+  Facebook: { newFollowers: ["New Follows", "New Follows"], followers: ["Follows", "Total Follows (Page followers)"], visits: ["Page Visits", "Page Visits"] },
+  Instagram: { visits: ["Profile Visits", "Profile Visits"], reach: ["Accounts Reached", "Accounts Reached"] },
+  LinkedIn: { views: ["Impressions", "Impressions"], shares: ["Reposts", "Reposts"], visits: ["Page Views", "Page Views"] },
+  "X / Twitter": { views: ["Impressions", "Impressions"], shares: ["Reposts", "Reposts"], saves: ["Bookmarks", "Bookmarks"], visits: ["Profile Visits", "Profile Visits"] },
+};
+const BY_PLATFORM = Object.fromEntries(
+  Object.entries(WORDS).map(([p, w]) => [p, METRICS.map((m) => (w[m.key] ? { ...m, label: w[m.key][0], full: w[m.key][1] } : m))])
+);
+export const metricsFor = (platform) => BY_PLATFORM[platform] || METRICS;
 export const metricFor = (key, platform) => metricsFor(platform).find((m) => m.key === key);
 
 export const PLATFORM_COLORS = {
