@@ -4,7 +4,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { LuBriefcase, LuEye, LuEyeOff, LuLock, LuSend, LuTrendingUp, LuUser, LuUserCog } from 'react-icons/lu';
-import { api, setRole, setToken } from '@/lib/api';
+import { API_URL, api, setRole, setToken } from '@/lib/api';
 
 const LOGO = process.env.NEXT_PUBLIC_LOGO_URL || '/fav.png';
 
@@ -28,7 +28,9 @@ export default function LoginPage() {
   // Continue with Google: Google's own button; the backend checks the email is a team member's or client's login
   useEffect(() => {
     let off = false;
-    api('/api/auth/google')
+    // plain fetch (not api()): if the backend is restarting, the login page must never bounce back to itself
+    fetch(`${API_URL}/api/auth/google`)
+      .then((r) => (r.ok ? r.json() : {}))
       .then(({ clientId }) => {
         if (!clientId || off) return;
         const start = () => {
