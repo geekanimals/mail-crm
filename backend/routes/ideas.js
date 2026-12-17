@@ -38,7 +38,7 @@ export const Idea = model(
 
 /** who is asking, as one stable key */
 export function who(req) {
-  if (req.role === 'admin') return { key: `admin:${req.user}`, name: 'Admin', kind: 'admin' };
+  if (req.role === 'admin') return { key: `admin:${req.user}`, name: req.full ? req.account.name : 'Admin', kind: 'admin' };
   if (req.role === 'insights') return { key: `insights:${req.user}`, name: req.user, kind: 'insights' };
   return { key: String(req.account._id), name: req.account.name, kind: req.role };
 }

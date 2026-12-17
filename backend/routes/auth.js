@@ -124,7 +124,7 @@ router.get('/me', requireAuth, (req, res) =>
 // team members and clients change their own password (the admin password stays in .env)
 router.post('/password', loginLimit.slice(0, 1), requireAuth, async (req, res, next) => {
   try {
-    if (req.role === 'admin' || req.role === 'insights') return res.status(400).json({ error: 'This password is set on the server (.env)' });
+    if (!req.account) return res.status(400).json({ error: 'This password is set on the server (.env)' }); // the .env admin / Insights logins
     const user = await User.findById(req.account._id);
     if (!checkPassword(String(req.body?.current || ''), user.passwordHash)) return res.status(400).json({ error: 'Current password is wrong' });
     const pw = String(req.body?.password || '');

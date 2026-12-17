@@ -22,7 +22,7 @@ export default function LoginPage() {
     setToken(r.token);
     setRole(r.role);
     // the login decides where to go: admin → CRM, Insights user → Insights Dashboard, team / client → portal
-    router.replace(r.role === 'admin' ? '/' : r.role === 'insights' ? '/insights' : '/portal');
+    router.replace(r.mustChangePassword ? '/portal' : r.role === 'admin' ? '/' : r.role === 'insights' ? '/insights' : '/portal'); // a new login sets its own password first (portal)
   };
 
   // Continue with Google: Google's own button; the backend checks the email is a team member's or client's login

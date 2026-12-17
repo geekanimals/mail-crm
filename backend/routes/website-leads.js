@@ -203,7 +203,7 @@ async function allowedForms(req) {
   const o = await owners();
   return OWNED.filter((k) => String(o[k] || '') === String(req.account._id));
 }
-const whoName = (req) => (req.role === 'admin' ? 'Admin' : req.account?.name || 'Team');
+const whoName = (req) => (req.role === 'admin' && !req.full ? 'Admin' : req.account?.name || 'Team'); // full-access team members sign with their own name
 
 /** a task for the employee who handles this form (one open task per entry) */
 async function ownerTask(lead) {
