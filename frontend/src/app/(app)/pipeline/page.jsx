@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { STAGES, plCss } from '@/components/CompanyDetails';
 import AddCompany from '@/components/AddCompany';
-import { LuChevronLeft, LuChevronRight, LuHandshake, LuPlus } from 'react-icons/lu';
+import { LuChevronLeft, LuChevronRight, LuHandshake, LuPencil, LuPlus, LuSheet } from 'react-icons/lu';
 import { api, campaignName, date, num, notify } from '@/lib/api';
 
 export default function PipelinePage() {
@@ -14,7 +14,21 @@ export default function PipelinePage() {
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [adding, setAdding] = useState(false); // the "Add company" form
+  const [sheetUrl, setSheetUrl] = useState(''); // the team's Google Sheet (synced with the CRM)
   const router = useRouter();
+  useEffect(() => {
+    api('/api/sheet-sync').then((r) => setSheetUrl(r.url || '')).catch(() => {});
+  }, []);
+  const editSheet = async () => {
+    const url = window.prompt('Team Google Sheet link (synced with the CRM). Leave empty to remove it.', sheetUrl);
+    if (url === null) return;
+    try {
+      setSheetUrl((await api('/api/sheet-sync', { method: 'PUT', body: { url: url.trim() } })).url);
+      notify('Sheet link saved');
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
   const open = (id, convert) => router.push(`/lead?company=${id}${convert ? '&convert=1' : ''}`); // the one page for this company
 
   const load = useCallback(() => {
@@ -44,13 +58,23 @@ export default function PipelinePage() {
 
   return (
     <>
-      <style>{plCss}</style>
+      <style>{plCss + sheetCss}</style>
       <div className="page-title">
         <div>
           <h1>Pipeline</h1>
           <p>Cold lead → Hot lead (they replied) → Opportunity (talks going on) → Account (converted). An account gets its team, their tasks and messages.</p>
         </div>
-        <button className="btn" onClick={() => setAdding(true)}><LuPlus /> Add company</button>
+        <div className="pl-head-btns">
+          {sheetUrl ? (
+            <span className="pl-sheet">
+              <a className="btn soft" href={sheetUrl} target="_blank" rel="noreferrer" title="Leads, opportunities and accounts – edits sync with the CRM every 5 minutes"><LuSheet /> Team Google Sheet</a>
+              <button className="pl-sheet-edit" onClick={editSheet} title="Change the sheet link" aria-label="Change the sheet link"><LuPencil /></button>
+            </span>
+          ) : (
+            <button className="btn soft" onClick={editSheet}><LuSheet /> Add team sheet link</button>
+          )}
+          <button className="btn" onClick={() => setAdding(true)}><LuPlus /> Add company</button>
+        </div>
       </div>
 
       {(
@@ -115,3 +139,11 @@ export default function PipelinePage() {
     </>
   );
 }
+
+const sheetCss = `
+.pl-head-btns { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pl-sheet { display: inline-flex; align-items: center; gap: 4px; }
+.pl-sheet .btn svg { color: #16a34a; }
+.pl-sheet-edit { border: 0; background: transparent; color: #64748b; padding: 8px; border-radius: 10px; cursor: pointer; display: grid; place-items: center; }
+.pl-sheet-edit:hover { background: rgba(50,193,223,.1); color: var(--c-700); }
+`;

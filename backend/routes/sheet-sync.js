@@ -31,7 +31,20 @@ const secretOk = (given) => {
   const b = crypto.createHash('sha256').update(want).digest();
   return crypto.timingSafeEqual(a, b);
 };
-const guard = (req, _res, next) => (secretOk(req.get('x-sheet-secret')) ? next() : next(fail(401, 'Wrong sheet secret')));
+const SHEET_URL = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/[A-Za-z0-9_-]+/;
+let knownUrl = null;
+/** the sheet's script sends its own address (x-sheet-url): kept so the CRM can link to the team sheet */
+async function rememberUrl(given) {
+  const m = String(given || '').match(SHEET_URL);
+  if (!m || m[0] === knownUrl) return;
+  knownUrl = m[0];
+  await setSetting('sheetUrl', m[0] + '/edit').catch(() => {});
+}
+const guard = (req, _res, next) => {
+  if (!secretOk(req.get('x-sheet-secret'))) return next(fail(401, 'Wrong sheet secret'));
+  rememberUrl(req.get('x-sheet-url'));
+  next();
+};
 
 const field = (p, k) => (p.fields || []).find((f) => String(f.k).toLowerCase() === k.toLowerCase())?.v || '';
 const setField = (p, k, v) => {
@@ -329,10 +342,21 @@ router.post(
   })
 );
 
-/** the admin's view: when the sheet last synced */
-export const status = Router().get(
-  '/',
-  ah(async (_req, res) => res.json({ ready: String(process.env.SHEET_SYNC_SECRET || '').trim().length >= 16, last: await getSetting('sheetSync', null), stages: STAGES }))
-);
+/** the admin's view: when the sheet last synced, and the team sheet's link (set by the sheet itself, or by hand) */
+export const status = Router()
+  .get(
+    '/',
+    ah(async (_req, res) => res.json({ ready: String(process.env.SHEET_SYNC_SECRET || '').trim().length >= 16, last: await getSetting('sheetSync', null), url: await getSetting('sheetUrl', ''), stages: STAGES }))
+  )
+  .put(
+    '/',
+    ah(async (req, res) => {
+      const url = str(req.body?.url, 300);
+      const m = url.match(SHEET_URL);
+      if (url && !m) throw fail(400, 'Paste the Google Sheet link (https://docs.google.com/spreadsheets/d/…)');
+      await setSetting('sheetUrl', m ? m[0] + '/edit' : '');
+      res.json({ url: m ? m[0] + '/edit' : '' });
+    })
+  );
 
 export default router;

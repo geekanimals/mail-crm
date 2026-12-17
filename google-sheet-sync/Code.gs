@@ -376,7 +376,7 @@ function cell_(v) {
 }
 function fetch_(method, path, body) {
   var p = PropertiesService.getScriptProperties();
-  var opt = { method: method, muteHttpExceptions: true, headers: { 'x-sheet-secret': p.getProperty('SECRET') } };
+  var opt = { method: method, muteHttpExceptions: true, headers: { 'x-sheet-secret': p.getProperty('SECRET'), 'x-sheet-url': SpreadsheetApp.getActive().getUrl() } }; // the CRM links to this sheet
   if (body) {
     opt.contentType = 'application/json';
     opt.payload = JSON.stringify(body);
