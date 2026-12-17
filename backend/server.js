@@ -9,6 +9,7 @@ import mongoose from 'mongoose';
 import { apiLimit, heavyLimit, publicLimit, testEmailLimit, websiteLeadLimit } from './limits.js';
 import { config, checkConfig } from './config.js';
 import { startWorker } from './worker.js';
+import { startPositionSync } from './position-sync.js';
 import authRoutes, { requireAdmin, requireAuth } from './routes/auth.js';
 import teamRoutes from './routes/team.js';
 import portalRoutes from './routes/portal.js';
@@ -175,6 +176,7 @@ mongoose
     console.log(`[startup] all steps: ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     startWorker(); // sending / inbox start after the fixes, as before
     startMetaTimer(); // Insights: weekly Facebook / Instagram auto-fetch
+    startPositionSync(); // team positions: the same on Bounty, both ways
   })
   .catch((e) => {
     console.error('[db] connection failed:', e.message);

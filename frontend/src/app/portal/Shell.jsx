@@ -1,8 +1,9 @@
 'use client';
 // Employee portal frame: glass sidebar on desktop, top bar + bottom tab bar + slide-in menu on phones.
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
-  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuTarget, LuUser, LuWallet, LuX,
+  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuTarget, LuUser, LuWallet, LuX,
 } from 'react-icons/lu';
 import { Avatar } from '@/lib/hr';
 
@@ -87,6 +88,9 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
             );
           })}
         </nav>
+        {me.full && (
+          <Link className="es-crm" href="/" title="Open the CRM"><LuPanelsTopLeft /><span>Open the CRM</span></Link>
+        )}
         <div className="es-me">
           <Avatar name={me.name} photo={me.photo} size={40} className="es-avatar" />
           <div className="es-metext"><b>{me.name}</b><small>{me.title || me.email}</small></div>
@@ -156,6 +160,9 @@ const css = `
 .es-metext { min-width: 0; flex: 1; }
 .es-metext b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .es-metext small { display: block; font-size: 12px; color: #5d7680; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.es-crm svg { flex-shrink: 0; font-size: 17px; }
+.es-crm { display: flex; align-items: center; gap: 10px; white-space: nowrap; overflow: hidden; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.7); border: 1px solid rgba(0,0,0,.08); font-weight: 600; font-size: 13.5px; color: inherit; text-decoration: none; }
+.es-crm:hover { background: #fff; }
 .es-out { width: 38px; height: 38px; border-radius: 12px; border: 1px solid rgba(225,29,72,.18); background: #fff; color: #e11d48; display: grid; place-items: center; font-size: 17px; cursor: pointer; flex-shrink: 0; }
 .es-out:hover { background: #e11d48; color: #fff; }
 
@@ -181,6 +188,8 @@ const css = `
   .es-side { overflow: hidden; transition: width .22s ease, box-shadow .22s ease; }
   .es-side:hover { width: 264px; box-shadow: 0 30px 70px rgba(11,60,75,.20), inset 0 1px 0 #fff; }
   .es-brand { padding: 0 4px 14px; }
+  .es-crm span { opacity: 0; transition: opacity .15s; }
+  .es-side:hover .es-crm span { opacity: 1; }
   .es-brand > div, .es-glabel, .es-link span, .es-metext { opacity: 0; white-space: nowrap; transition: opacity .15s; }
   .es-side:hover .es-brand > div, .es-side:hover .es-glabel, .es-side:hover .es-link span, .es-side:hover .es-metext { opacity: 1; }
   .es-link { padding: 11px 16px; }

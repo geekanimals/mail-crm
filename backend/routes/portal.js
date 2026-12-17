@@ -11,7 +11,7 @@ const router = Router();
 router.get(
   '/',
   ah(async (req, res) => {
-    const me = { _id: req.account?._id, name: req.user, role: req.role, email: req.account?.email, title: req.account?.title, mustChangePassword: Boolean(req.account?.mustChangePassword), photo: req.account?.photo || '' };
+    const me = { _id: req.account?._id, name: req.user, role: req.role, email: req.account?.email, title: req.account?.title, mustChangePassword: Boolean(req.account?.mustChangePassword), photo: req.account?.photo || '', full: Boolean(req.full) };
     if (req.role === 'team') {
       const list = await Company.find({ stage: { $in: ['account', 'old_client'] }, $or: [{ team: req.user }, { 'tasks.member': req.user }] }).select('name stage tasks team messages').lean();
       const accounts = list

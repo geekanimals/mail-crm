@@ -90,6 +90,14 @@ const css = `
 .hr-link:hover b { color: var(--c-700); text-decoration: underline; }
 .hr-a { color: var(--c-700); font-weight: 600; font-size: 13px; }
 .tm-made { border: 1px solid rgba(22,163,74,.25); background: rgba(240,253,244,.85); }
+.bs-card { display: grid; gap: 10px; padding: 18px 22px; }
+.bs-head { justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: nowrap; }
+.bs-head b { display: block; margin-bottom: 4px; }
+.bs-head p { margin: 0; line-height: 1.55; max-width: 820px; }
+.bs-head .btn { flex-shrink: 0; }
+.bs-err { margin: 0; color: #b42318; }
+.bs-only { margin: 0; line-height: 1.55; }
+@media (max-width: 640px) { .bs-head { flex-wrap: wrap; } }
 .tm-cred { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 14px; margin: 12px 0; background: #fff; border-radius: 12px; padding: 12px 14px; }
 .tm-cred span { color: #64748b; }
 .tm-cred b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }

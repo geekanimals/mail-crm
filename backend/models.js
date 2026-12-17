@@ -118,6 +118,18 @@ export const Company = model(
 );
 
 /* ---------- logins for team members and clients (the admin login stays in .env) ---------- */
+// A team member's position decides what they can open. Super Admin, Software Developer and HR get the whole CRM
+// (like the admin) and still have their own employee portal; the others get the employee portal.
+export const POSITIONS = [
+  ['super_admin', 'Super Admin'],
+  ['software_developer', 'Software Developer'],
+  ['hr', 'HR'],
+  ['manager', 'Manager'],
+  ['executive', 'Executive'],
+  ['employee', 'Employee'],
+];
+export const FULL_ACCESS = ['super_admin', 'software_developer', 'hr'];
+export const hasFullAccess = (u) => Boolean(u && u.role === 'team' && FULL_ACCESS.includes(u.position));
 export const User = model(
   'User',
   new Schema(
@@ -126,6 +138,9 @@ export const User = model(
       email: { type: String, required: true, unique: true, lowercase: true, trim: true }, // login ID
       role: { type: String, enum: ['team', 'client'], required: true, index: true },
       title: { type: String, default: '' }, // e.g. "Account manager" (team) or the client's designation
+      position: { type: String, enum: POSITIONS.map(([k]) => k), default: 'employee' }, // team: what they can open (see POSITIONS)
+      positionSetAt: Date, // when the position was last chosen in the CRM (position-sync.js)
+      bountyPosition: String, // the Bounty position at the last sync: super | manager | executive | none (unset = never synced)
       companyId: { type: id, ref: 'Company', index: true }, // clients: their account
       bountyBrandId: { type: String, default: '' }, // clients: the same login on Bounty (Geek OS)
       bountyMemberId: { type: String, default: '' },

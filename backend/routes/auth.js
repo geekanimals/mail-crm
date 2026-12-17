@@ -7,7 +7,7 @@ import { Router } from 'express';
 import jwt from 'jsonwebtoken';
 import { loginLimit } from '../limits.js';
 import { config } from '../config.js';
-import { User, checkPassword, hashPassword } from '../models.js';
+import { POSITIONS, User, checkPassword, hasFullAccess, hashPassword } from '../models.js';
 import { bountyChangePassword, bountySignIn } from '../bounty.js';
 
 const router = Router();
@@ -35,7 +35,7 @@ router.post('/login', loginLimit, async (req, res, next) => {
     if (!user || !ok || !user.active) return res.status(401).json({ error: 'Invalid ID or password' });
     user.lastLoginAt = new Date();
     await user.save();
-    res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: user.role, mustChangePassword: Boolean(user.mustChangePassword) });
+    res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: hasFullAccess(user) ? 'admin' : user.role, mustChangePassword: Boolean(user.mustChangePassword) });
   } catch (e) {
     next(e);
   }
@@ -66,7 +66,7 @@ router.post('/google', googleLimit, async (req, res, next) => {
     if (!user || !user.active) return res.status(403).json({ error: `${email} is not registered in Geek CRM. Ask the admin to add this email, or sign in with your ID and password.` });
     user.lastLoginAt = new Date();
     await user.save();
-    res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: user.role, mustChangePassword: false });
+    res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: hasFullAccess(user) ? 'admin' : user.role, mustChangePassword: false });
   } catch (e) {
     next(e);
   }
@@ -93,6 +93,11 @@ export async function requireAuth(req, res, next) {
     req.user = user.name;
     req.role = user.role;
     req.account = user;
+    // Super Admin / Software Developer / HR: the whole CRM like the admin; their own portal stays an employee's
+    if (hasFullAccess(user)) {
+      req.full = true;
+      if (!/^\/api\/(me|portal)(\/|$|\?)/.test(req.originalUrl)) req.role = 'admin';
+    }
     next();
   } catch {
     res.status(401).json({ error: 'Please log in again' });
@@ -105,7 +110,16 @@ export function requireAdmin(req, res, next) {
   next();
 }
 
-router.get('/me', requireAuth, (req, res) => res.json({ user: req.user, role: req.role, email: req.account?.email, mustChangePassword: Boolean(req.account?.mustChangePassword) }));
+router.get('/me', requireAuth, (req, res) =>
+  res.json({
+    user: req.user,
+    role: req.role,
+    email: req.account?.email,
+    full: Boolean(req.full), // a team member with the whole CRM (they also have their own portal)
+    position: req.account ? POSITIONS.find(([k]) => k === req.account.position)?.[1] || '' : '',
+    mustChangePassword: Boolean(req.account?.mustChangePassword),
+  })
+);
 
 // team members and clients change their own password (the admin password stays in .env)
 router.post('/password', loginLimit.slice(0, 1), requireAuth, async (req, res, next) => {

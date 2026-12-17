@@ -5,7 +5,8 @@ import { Router } from 'express';
 import { Attendance, HrDocument, HrFile, HrTask, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
 import { UPLOAD_DIR, photoFor, removeFile } from './files.js';
 import { openLifecycleTasks, reassignTask } from '../lifecycle.js';
-import { Company, User, hashPassword } from '../models.js';
+import { Company, User, hashPassword, POSITIONS } from '../models.js';
+import { positionSyncStatus, sendPosition, syncPositions } from '../position-sync.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
 
 const router = Router();
@@ -19,6 +20,8 @@ export const strongEnough = (pw) => {
   if (p.length < 8) throw fail(400, 'Password must be at least 8 characters');
   return p;
 };
+
+const positionOf = (v) => (POSITIONS.some(([k]) => k === v) ? v : 'employee');
 
 router.get(
   '/',
@@ -46,6 +49,8 @@ router.post(
       email,
       role: 'team',
       title: str(req.body?.title, 100),
+      position: positionOf(req.body?.position),
+      ...(positionOf(req.body?.position) !== 'employee' ? { positionSetAt: new Date() } : {}), // chosen by hand: the CRM wins on the first Bounty sync
       passwordHash: hashPassword(strongEnough(req.body?.password)),
       mustChangePassword: true, // they set their own password at the first login
       employee,
@@ -53,6 +58,17 @@ router.post(
       history: [{ date: employee.joiningDate || todayStr(), text: `Joined${str(req.body?.title, 100) ? ` as ${str(req.body.title, 100)}` : ''}` }],
     });
     res.status(201).json(u);
+    if (u.position !== 'employee') sendPosition(u); // the same position on Bounty
+  })
+);
+
+// Bounty position sync: last check, and "check now"
+router.get('/position-sync', ah(async (_req, res) => res.json(await positionSyncStatus())));
+router.post(
+  '/position-sync',
+  ah(async (_req, res) => {
+    await syncPositions();
+    res.json(await positionSyncStatus());
   })
 );
 
@@ -73,9 +89,16 @@ router.put(
     if (!u) throw fail(404, 'Team member not found');
     const old = u.name;
     const oldTitle = u.title;
+    const before = { position: u.position, active: u.active, email: u.email };
     const oldGross = (u.salary?.basic || 0) + (u.salary?.hra || 0) + (u.salary?.allowances || 0);
     if (req.body?.name !== undefined && str(req.body.name, 80)) u.name = str(req.body.name, 80);
     if (req.body?.title !== undefined) u.title = str(req.body.title, 100);
+    if (req.body?.position !== undefined && positionOf(req.body.position) !== u.position) {
+      const label = (k) => POSITIONS.find(([x]) => x === k)?.[1] || k;
+      u.history.push({ date: todayStr(), text: `Position changed from ${label(u.position || 'employee')} to ${label(positionOf(req.body.position))}` });
+      u.position = positionOf(req.body.position);
+      u.positionSetAt = new Date();
+    }
     if (req.body?.employee && typeof req.body.employee === 'object') {
       const e = empFields(req.body.employee, u.toObject().employee || {});
       if (e.code && (await User.exists({ _id: { $ne: u._id }, role: 'team', 'employee.code': e.code }))) throw fail(409, 'This employee ID is already used');
@@ -108,6 +131,7 @@ router.put(
       u.mustChangePassword = true; // reset by the admin: they choose a new one at the next login
     }
     await u.save();
+    if (u.position !== before.position || u.active !== before.active || u.email !== before.email) sendPosition(u, { oldEmail: before.email }); // the same on Bounty
     // renamed: their tasks follow them
     if (old !== u.name) {
       await Company.updateMany({ 'tasks.member': old }, { $set: { 'tasks.$[t].member': u.name } }, { arrayFilters: [{ 't.member': old }] });
@@ -125,6 +149,7 @@ router.delete(
     await handOver(req, found);
     const u = await User.findOneAndDelete({ _id: found._id });
     if (!u) throw fail(404, 'Team member not found');
+    sendPosition({ ...u.toObject(), active: false }); // no Bounty team access either
     // their HR records go with them (attendance, leaves, tasks, reports, targets, documents, slips, files).
     // To keep the history, turn the login off instead of deleting.
     const files = await HrFile.find({ owner: u._id }).select('path').lean();

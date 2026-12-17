@@ -44,6 +44,7 @@ export default function AppLayout({ children }) {
   const [noteCount, setNoteCount] = useState(0);
   const [now, setNow] = useState(0);
   const bellRef = useRef(null);
+  const [mine, setMine] = useState(null); // a team member with the whole CRM: their position and a link to their portal
 
   useEffect(() => {
     if (!getToken()) {
@@ -54,7 +55,10 @@ export default function AppLayout({ children }) {
       .then((r) => {
         setRole(r.role);
         if (r.role !== 'admin') router.replace(r.role === 'insights' ? '/insights' : '/portal'); // Insights users, team members & clients have their own page
-        else setUser(r.user);
+        else {
+          setUser(r.user);
+          if (r.full) setMine({ position: r.position }); // Super Admin / Software Developer / HR: CRM + their own portal
+        }
       })
       .catch(() => router.replace('/login'));
   }, [router]);
@@ -234,11 +238,12 @@ export default function AppLayout({ children }) {
                   </div>
                 )}
               </div>
+              {mine && <Link className="top-portal" href="/portal">My portal</Link>}
               <div className="top-user">
                 <span className="avatar">{user.slice(0, 2).toUpperCase()}</span>
                 <div className="top-user-text">
                   <b>{user}</b>
-                  <small>Admin</small>
+                  <small>{mine?.position || 'Admin'}</small>
                 </div>
               </div>
             </div>
@@ -404,6 +409,8 @@ body { background: #f3fbfd; color: var(--text); overflow-x: clip; }
 .bell-done { width: 30px; height: 30px; flex-shrink: 0; border-radius: 10px; border: 0; background: var(--c-50); color: var(--c-700); display: grid; place-items: center; cursor: pointer; font-size: 15px; transition: background .15s, color .15s; }
 .bell-done:hover { background: var(--c); color: #fff; }
 
+.top-portal { padding: 9px 14px; border-radius: 14px; background: rgba(255,255,255,.75); border: 1px solid var(--c-100); font-weight: 600; font-size: 13px; color: var(--c-700); text-decoration: none; white-space: nowrap; }
+.top-portal:hover { background: #fff; }
 .top-user { display: flex; align-items: center; gap: 10px; padding: 5px 16px 5px 5px; border-radius: 17px; background: rgba(255, 255, 255, .75); border: 1px solid var(--c-100); }
 .top-user b { display: block; font-size: 13.5px; color: var(--text); font-weight: 600; }
 .top-user small { color: var(--muted); font-size: 11.5px; }

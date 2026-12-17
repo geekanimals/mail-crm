@@ -1,9 +1,21 @@
 'use client';
 // Employees: add a person (login + all HR details), change details, salary, reset password, block login, documents.
-import { useState } from 'react';
-import { LuCopy, LuKeyRound, LuPencil, LuPlus, LuTrash2, LuUserCheck, LuUserPlus, LuUserX } from 'react-icons/lu';
+import { useEffect, useState } from 'react';
+import { LuCopy, LuKeyRound, LuRefreshCw, LuPencil, LuPlus, LuTrash2, LuUserCheck, LuUserPlus, LuUserX } from 'react-icons/lu';
 import { api, date, notify } from '@/lib/api';
 import { AttachButton, Avatar, ConfirmDialog, FileList, PhotoPicker, fullDay, rupees, time } from '@/lib/hr';
+
+// same list as the backend (models.js POSITIONS): Super Admin, Software Developer and HR open the whole CRM
+const POSITIONS = [
+  ['super_admin', 'Super Admin'],
+  ['software_developer', 'Software Developer'],
+  ['hr', 'HR'],
+  ['manager', 'Manager'],
+  ['executive', 'Executive'],
+  ['employee', 'Employee'],
+];
+const FULL = ['super_admin', 'software_developer', 'hr'];
+const positionName = (k) => (k && k !== 'employee' ? POSITIONS.find(([x]) => x === k)?.[1] : '');
 
 const EMP = [
   ['code', 'Employee ID', 'GEEK-001'], ['department', 'Department', 'Marketing'], ['joiningDate', 'Joining date', '', 'date'],
@@ -20,6 +32,53 @@ const makePassword = () => {
   crypto.getRandomValues(pick);
   return Array.from(pick, (n) => chars[n % chars.length]).join('').replace(/(.{4})(.{4})(.{4})/, '$1-$2-$3');
 };
+const BOUNTY_NAME = { super: 'Super Admin', manager: 'Manager', executive: 'Executive' };
+const ago = (d) => {
+  const m = Math.round((Date.now() - new Date(d)) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : date(d);
+};
+
+/** Bounty (Geek OS) gets the same position for the same email, both ways */
+function BountySync({ reload }) {
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api('/api/team/position-sync').then(setS).catch(() => {});
+  }, []);
+  if (!s?.on) return null;
+  const last = s.last;
+  const now = async () => {
+    setBusy(true);
+    try {
+      const r = await api('/api/team/position-sync', { method: 'POST' });
+      setS(r);
+      const l = r.last || {};
+      notify(l.pushed || l.pulled ? `Bounty sync: ${l.pushed} sent, ${l.pulled} updated from Bounty` : 'Bounty and the CRM already match');
+      if (l.pulled) reload?.();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card bs-card">
+      <div className="row bs-head">
+        <div>
+          <b>Same position on Bounty</b>
+          <p className="muted small">Super Admin, Software Developer and HR are Super Admin on Bounty; Manager and Executive are the same there. A change on either side shows on the other (Bounty is checked every {s.every} minutes).{last?.at ? ` Last checked ${ago(last.at)}.` : ''}</p>
+        </div>
+        <button className="btn ghost sm" disabled={busy} onClick={now}><LuRefreshCw /> {busy ? 'Checking…' : 'Check now'}</button>
+      </div>
+      {last?.errors?.length > 0 && (
+        <p className="bs-err small">Could not update on Bounty: {last.errors.map((e) => `${e.email} (${e.error})`).join(' · ')}</p>
+      )}
+      {last?.bountyOnly?.length > 0 && (
+        <p className="muted small bs-only">On Bounty&apos;s team but no CRM login yet: {last.bountyOnly.map((p) => `${p.name || p.email} (${p.email}, ${BOUNTY_NAME[p.position] || p.position})`).join(' · ')}. Add them here as employees to give them the CRM too.</p>
+      )}
+    </div>
+  );
+}
+
 const DOC_TYPES = ['Offer letter', 'Contract', 'ID proof', 'Address proof', 'PAN card', 'Certificate', 'Other'];
 
 export default function People({ overview, team, reload }) {
@@ -30,14 +89,14 @@ export default function People({ overview, team, reload }) {
   const [ask, setAsk] = useState(null); // "are you sure?" pop-up
   const [show, setShow] = useState('active'); // active | inactive | all
 
-  const startAdd = () => setForm({ name: '', title: '', email: '', password: makePassword(), employee: blankEmp(), salary: blankSal() });
-  const startEdit = (m) => setForm({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', email: m.email, employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
+  const startAdd = () => setForm({ name: '', title: '', position: 'employee', email: '', password: makePassword(), employee: blankEmp(), salary: blankSal() });
+  const startEdit = (m) => setForm({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', position: m.position || 'employee', email: m.email, employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
 
   const save = async (e) => {
     e.preventDefault();
     try {
       if (form._id) {
-        await api(`/api/team/${form._id}`, { method: 'PUT', body: { name: form.name, title: form.title, email: form.email, employee: form.employee, salary: form.salary } });
+        await api(`/api/team/${form._id}`, { method: 'PUT', body: { name: form.name, title: form.title, position: form.position, email: form.email, employee: form.employee, salary: form.salary } });
         notify('Saved');
       } else {
         const u = await api('/api/team', { method: 'POST', body: form });
@@ -111,6 +170,8 @@ export default function People({ overview, team, reload }) {
         <button className="btn" onClick={startAdd}><LuUserPlus /> Add employee</button>
       </div>
 
+      <BountySync reload={reload} />
+
       {made && (
         <div className="card tm-made">
           <h2>Login created for {made.name}</h2>
@@ -142,6 +203,11 @@ export default function People({ overview, team, reload }) {
           <div className="hr-grid">
             <label className="field">Full name *<input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="field">Designation<input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Account manager" /></label>
+            <label className="field">Position (what they can open)
+              <select value={form.position || 'employee'} onChange={(e) => setForm({ ...form, position: e.target.value })}>
+                {POSITIONS.map(([k, v]) => <option key={k} value={k}>{v}{FULL.includes(k) ? ' – full access' : ''}</option>)}
+              </select>
+            </label>
             <label className="field">Email (login ID) *<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
             {!form._id && (
               <label className="field">First password *
@@ -204,7 +270,7 @@ export default function People({ overview, team, reload }) {
                   const t = today.get(String(m._id));
                   return (
                     <tr key={m._id} className={m.active ? '' : 'tm-off'}>
-                      <td><div className="tm-who"><Avatar name={m.name} photo={m.photo} size={36} /><div><button className="hr-link" onClick={() => showDetails(m._id)}><b>{m.name}</b></button><small className="tm-sub">{[m.employee?.code, m.title].filter(Boolean).join(' · ')}</small></div></div></td>
+                      <td><div className="tm-who"><Avatar name={m.name} photo={m.photo} size={36} /><div><button className="hr-link" onClick={() => showDetails(m._id)}><b>{m.name}</b></button><small className="tm-sub">{[m.employee?.code, m.title, positionName(m.position)].filter(Boolean).join(' · ')}</small></div></div></td>
                       <td data-label="Email">{m.email}{m.mustChangePassword && <small className="tm-sub">Has not set own password yet</small>}</td>
                       <td data-label="Today">{t?.onLeave ? <span className="badge paused">On leave</span> : t?.checkIn ? <span className="badge active">In {time(t.checkIn)}{t.checkOut ? ` · out ${time(t.checkOut)}` : ''}</span> : <span className="muted small">Not checked in</span>}</td>
                       <td data-label="Open tasks">{t?.openTasks || '—'}</td>

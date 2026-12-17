@@ -5,6 +5,7 @@
 //   brand-login (Edge Function)      -> make the brand's login (Bounty creates the password)
 // The client's CRM login then gets the same email + password, so one login works on both.
 // .env: BOUNTY_SUPABASE_URL, BOUNTY_SUPABASE_ANON_KEY, BOUNTY_ADMIN_EMAIL, BOUNTY_ADMIN_PASSWORD
+import crypto from 'node:crypto';
 import { fail } from './utils.js';
 
 const env = (k) => String(process.env[k] || '').trim();
@@ -82,4 +83,62 @@ export async function bountyChangePassword(email, current, next) {
   if (!s) return false;
   const r = await call('/auth/v1/user', { method: 'PUT', token: s.access_token, body: { password: next } });
   return r.ok;
+}
+
+/* ---------- team positions: the same position on Bounty ----------
+   Uses the Super Admin's own Team functions on Bounty (as the Team / Super Admins pages do by hand):
+     api.staff_list, api.staff_add, api.staff_set_active, admin_add_platform_admin, admin_remove_platform_admin
+   Bounty positions: super (Super Admin) | manager | executive | none (no team access). Creators and brands are never touched. */
+async function rpc(fn, body, profile) {
+  const token = await adminToken();
+  const r = await call(`/rest/v1/rpc/${fn}`, { token, body, profile });
+  if (!r.ok) throw fail(502, `Bounty: ${errText(r)}`);
+  return r.out;
+}
+
+/** everyone in Bounty's team: [{ memberId, email, name, position }] */
+export async function bountyStaffList() {
+  const rows = await rpc('staff_list', {}, 'api');
+  return (Array.isArray(rows) ? rows : []).map((r) => ({
+    memberId: r.member_id,
+    email: String(r.email || '').trim().toLowerCase(),
+    name: r.name || '',
+    position: r.kind === 'super' ? 'super' : r.active === false ? 'none' : r.kind === 'executive' ? 'executive' : 'manager',
+  }));
+}
+
+/** a Bounty login for someone new (a long random password nobody knows: they sign in with Google, same Gmail) */
+async function bountySignUp(email, name) {
+  const password = `${crypto.randomBytes(24).toString('base64url')}Aa1!`;
+  const r = await call('/auth/v1/signup', { body: { email, password, data: { full_name: name || '', role: 'manager', org_name: 'Geek Creative Agency team' } } });
+  if (!r.ok) throw fail(502, `Bounty: ${errText(r)}`);
+}
+
+/** give this email the position on Bounty. list = bountyStaffList() if you already have it. Returns the Bounty position now. */
+export async function bountyStaffSet({ email, name, position }, list) {
+  email = String(email || '').trim().toLowerCase();
+  const cur = (list || (await bountyStaffList())).find((r) => r.email === email);
+  const now = cur?.position || 'none';
+  if (now === position) return now;
+  if (now === 'super' && email === env('BOUNTY_ADMIN_EMAIL').toLowerCase()) return 'super'; // the CRM's own Bounty login stays Super Admin
+  if (now === 'super') await rpc('admin_remove_platform_admin', { p_user_id: cur.memberId });
+  if (position === 'super') {
+    if (cur && now !== 'none') await rpc('staff_set_active', { p_member: cur.memberId, p_active: false }, 'api').catch(() => {});
+    const add = () => rpc('admin_add_platform_admin', { p_email: email });
+    await add().catch(async (e) => {
+      if (!/No user with email/i.test(e.message)) throw e;
+      await bountySignUp(email, name);
+      await add();
+    });
+  } else if (position === 'manager' || position === 'executive') {
+    const add = () => rpc('staff_add', { p_email: email, p_name: name || null, p_role: position, p_google: null }, 'api');
+    await add().catch(async (e) => {
+      if (!/No login with this email/i.test(e.message)) throw e;
+      await bountySignUp(email, name);
+      await add();
+    });
+  } else if (cur && now !== 'super') {
+    await rpc('staff_set_active', { p_member: cur.memberId, p_active: false }, 'api');
+  }
+  return position;
 }
