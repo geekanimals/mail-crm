@@ -237,7 +237,24 @@ export async function markUnsubscribed(contact) {
   await notify('unsubscribed', contact);
 }
 
+// a 4xx answer is temporary ("try again later"): the contact is only marked bounced on the 3rd one.
+// Some 4xx answers are really permanent (their domain has no mailboxes, the address does not exist): those bounce at once.
+const PERMANENT_REASONS = ['Email address does not exist', 'Email domain does not exist', 'Their domain has no working mailboxes', 'Their mailbox is disabled'];
+const SOFT_LIMIT = 3;
 async function markBounced(contact, why = null) {
+  const temporary = why && /^4/.test(String(why.code || '').trim()) && !PERMANENT_REASONS.includes(why.reason);
+  if (temporary) {
+    const c = await Contact.findOneAndUpdate(
+      { _id: contact._id, status: { $nin: ['unsubscribed', 'bounced'] } },
+      { $inc: { softBounces: 1 }, $set: { bounce: { ...why, soft: true, at: new Date() } } },
+      { new: true }
+    ).lean();
+    if (!c) return;
+    if (c.softBounces < SOFT_LIMIT) {
+      await notify('failed', contact, { text: `Temporary delivery problem (${why.code}) – try ${c.softBounces} of ${SOFT_LIMIT}; the next email goes as planned` });
+      return;
+    }
+  }
   const bounce = why ? { ...why, at: new Date() } : undefined;
   await Contact.updateOne({ _id: contact._id, status: { $ne: 'unsubscribed' } }, { $set: { status: 'bounced', ...(bounce ? { bounce } : {}) } });
   await stopAll(contact._id, 'bounced');

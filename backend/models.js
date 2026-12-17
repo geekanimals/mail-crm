@@ -44,7 +44,8 @@ const contactSchema = new Schema(
     lastContactedAt: Date,
     repliedAt: Date,
     // why the last email bounced, read from the receiving server's answer or the bounce email in the inbox
-    bounce: new Schema({ reason: String, code: String, detail: String, at: Date, via: String }, { _id: false }),
+    bounce: new Schema({ reason: String, code: String, detail: String, at: Date, via: String, soft: Boolean }, { _id: false }),
+    softBounces: { type: Number, default: 0 }, // temporary (4xx) delivery problems in a row; bounced only after 3
     newsletter: { type: Boolean, default: false, index: true }, // finished the sequence with no reply -> newsletter list
     newsletterAt: Date,
     newsletterCount: { type: Number, default: 0 }, // issues this person has been sent
