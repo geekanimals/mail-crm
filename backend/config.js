@@ -21,6 +21,8 @@ export const config = {
   // Insights login (opens only the Insights Dashboard). Leave empty to turn it off.
   insightsUser: str('INSIGHTS_USERNAME'),
   insightsPass: process.env.INSIGHTS_PASSWORD || '',
+  // "Continue with Google" for team members and clients (Google Cloud → Credentials → OAuth client ID, web). Empty = off.
+  googleClientId: str('GOOGLE_CLIENT_ID'),
   // Insights auto-fetch from Meta (the "Bounty and Threads" Meta app). Leave empty to turn it off.
   meta: {
     appId: str('META_APP_ID'), // Facebook app ID

@@ -1,6 +1,7 @@
 // Login. Admin = ADMIN_USERNAME / ADMIN_PASSWORD from .env → CRM.
 // Insights = INSIGHTS_USERNAME / INSIGHTS_PASSWORD from .env → only the Insights Dashboard.
-// Team members and clients get a login (email + password) created by the admin.
+// Team members and clients get a login (email + password) created by the admin. They can also use
+// "Continue with Google": only when that Google account's email is a team member's or client's login here.
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
@@ -35,6 +36,37 @@ router.post('/login', loginLimit, async (req, res, next) => {
     user.lastLoginAt = new Date();
     await user.save();
     res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: user.role, mustChangePassword: Boolean(user.mustChangePassword) });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/* ---------------- Continue with Google (team members and clients) ---------------- */
+// the login page asks for this to show the Google button (the client ID is public, not a secret)
+router.get('/google', (_req, res) => res.json({ clientId: config.googleClientId || '' }));
+
+// the ID token Google gave the browser is checked with Google; its email must be an active team / client login here
+const googleLimit = loginLimit.slice(0, 1); // per-IP cap (the per-ID cap reads a username this call does not send)
+router.post('/google', googleLimit, async (req, res, next) => {
+  try {
+    if (!config.googleClientId) return res.status(503).json({ error: 'Google sign-in is not set up yet' });
+    const credential = String(req.body?.credential || '');
+    if (!credential || credential.length > 5000) return res.status(400).json({ error: 'Google sign-in failed. Try again.' });
+    const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+    const g = r.ok ? await r.json() : null;
+    const valid =
+      g &&
+      g.aud === config.googleClientId &&
+      ['accounts.google.com', 'https://accounts.google.com'].includes(g.iss) &&
+      String(g.email_verified) === 'true' &&
+      Number(g.exp) * 1000 > Date.now();
+    if (!valid) return res.status(401).json({ error: 'Google sign-in failed. Try again.' });
+    const email = String(g.email || '').toLowerCase();
+    const user = await User.findOne({ email, role: { $in: ['team', 'client'] } });
+    if (!user || !user.active) return res.status(403).json({ error: `${email} is not registered in Geek CRM. Ask the admin to add this email, or sign in with your ID and password.` });
+    user.lastLoginAt = new Date();
+    await user.save();
+    res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: user.role, mustChangePassword: false });
   } catch (e) {
     next(e);
   }

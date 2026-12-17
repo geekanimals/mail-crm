@@ -1,7 +1,8 @@
 'use client';
-// Login page - admin (ID & password from .env), team members, clients and Insights users (email + password made by the admin)
+// Login page - admin (ID & password from .env), team members, clients and Insights users (email + password made by the admin).
+// Team members and clients can also use "Continue with Google" (only an email that already has a login here gets in).
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LuBriefcase, LuEye, LuEyeOff, LuLock, LuSend, LuTrendingUp, LuUser, LuUserCog } from 'react-icons/lu';
 import { api, setRole, setToken } from '@/lib/api';
 
@@ -14,16 +15,60 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const gBox = useRef(null);
+  const [google, setGoogle] = useState(false); // the Google button is shown (Google sign-in is set up)
+
+  const done = (r) => {
+    setToken(r.token);
+    setRole(r.role);
+    // the login decides where to go: admin → CRM, Insights user → Insights Dashboard, team / client → portal
+    router.replace(r.role === 'admin' ? '/' : r.role === 'insights' ? '/insights' : '/portal');
+  };
+
+  // Continue with Google: Google's own button; the backend checks the email is a team member's or client's login
+  useEffect(() => {
+    let off = false;
+    api('/api/auth/google')
+      .then(({ clientId }) => {
+        if (!clientId || off) return;
+        const start = () => {
+          if (off || !window.google?.accounts?.id || !gBox.current) return;
+          window.google.accounts.id.initialize({
+            client_id: clientId,
+            callback: async ({ credential }) => {
+              setBusy(true);
+              setError('');
+              try {
+                done(await api('/api/auth/google', { method: 'POST', body: { credential } }));
+              } catch (err) {
+                setError(err.message);
+                setBusy(false);
+              }
+            },
+          });
+          window.google.accounts.id.renderButton(gBox.current, { theme: 'outline', size: 'large', shape: 'pill', text: 'continue_with', width: gBox.current.offsetWidth || 340 });
+          setGoogle(true);
+        };
+        if (window.google?.accounts?.id) return start();
+        const tag = document.createElement('script');
+        tag.src = 'https://accounts.google.com/gsi/client';
+        tag.async = true;
+        tag.onload = start;
+        document.head.appendChild(tag);
+      })
+      .catch(() => {});
+    return () => {
+      off = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      const r = await api('/api/auth/login', { method: 'POST', body: form });
-      setToken(r.token);
-      setRole(r.role);
-      // the login decides where to go: admin → CRM, Insights user → Insights Dashboard, team / client → portal
-      router.replace(r.role === 'admin' ? '/' : r.role === 'insights' ? '/insights' : '/portal');
+      done(await api('/api/auth/login', { method: 'POST', body: form }));
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -65,6 +110,11 @@ export default function LoginPage() {
             </div>
           </label>
           <button className="login-btn" disabled={busy}>{busy ? 'Signing in…' : 'Sign in to Geek'}</button>
+          <div className="login-google" style={google ? undefined : { display: 'none' }}>
+            <div className="login-or"><span>or</span></div>
+            <div ref={gBox} className="login-gbtn" />
+            <p className="login-gnote">Employees and clients: use the Google account with the email your Geek login was made with.</p>
+          </div>
         </form>
       </section>
     </div>
@@ -99,6 +149,11 @@ const css = `
 .login-btn { background: linear-gradient(150deg, #4fcde7, #32c1df 55%, #1fb0cf); color: #fff; border: 0; border-radius: 14px; padding: 13px; font-weight: 600; font-size: 15px; cursor: pointer; box-shadow: 0 10px 24px rgba(50,193,223,.4), inset 0 1px 0 rgba(255,255,255,.35); transition: transform .15s, box-shadow .15s; }
 .login-btn:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(50,193,223,.5), inset 0 1px 0 rgba(255,255,255,.35); }
 .login-btn:disabled { opacity: .6; transform: none; }
+.login-google { display: flex; flex-direction: column; gap: 12px; }
+.login-or { display: flex; align-items: center; gap: 12px; color: #8aa1a9; font-size: 12.5px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: rgba(11,60,75,.12); }
+.login-gbtn { min-height: 44px; display: flex; justify-content: center; }
+.login-card .login-gnote { margin-top: 0; font-size: 12.5px; color: #7b929a; text-align: center; line-height: 1.45; }
 .login-error { background: rgba(225,29,72,.08); color: #9f1239; padding: 10px 12px; border-radius: 12px; font-size: 13.5px; }
 @media (max-width: 900px) {
   .login { grid-template-columns: 1fr; }

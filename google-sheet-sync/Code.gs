@@ -7,6 +7,8 @@
  * - Edit any cell (Status, Remarks, Stage, Owner, GST ...) and the CRM is updated within 5 minutes.
  * - Changes made in the CRM (new leads, replies, stage changes ...) come back into the sheet every 5 minutes.
  * - The latest edit wins.
+ * - The sheet and every account folder are shared (Editor) with the emails given in Set up, so the team can edit
+ *   rows and drop files into the folders. New account folders get the same access on their own.
  * - Stage "Account" / "Old client": a Drive folder is made for the company (link in "Drive Folder").
  *   Its CRM files (estimates, invoices, POs, GST, agreement) are copied in, and any file the team puts in the folder
  *   is read and sent to the CRM (estimates become bills, invoices / POs / GST go on the account's deal).
@@ -26,7 +28,9 @@ function onOpen() {
     .createMenu('Geek CRM')
     .addItem('Sync now', 'syncNow')
     .addItem('Set up', 'setup')
+    .addItem('Team emails (edit access)', 'setTeam')
     .addItem('Sync status', 'showStatus')
+    .addItem('Fix Stage dropdown', 'fixDropdown')
     .addToUi();
 }
 
@@ -37,16 +41,19 @@ function setup() {
   if (url.getSelectedButton() !== ui.Button.OK) return;
   var secret = ui.prompt('Sheet sync secret', 'The SHEET_SYNC_SECRET value from the CRM server .env file', ui.ButtonSet.OK_CANCEL);
   if (secret.getSelectedButton() !== ui.Button.OK) return;
+  var team = ui.prompt('Team emails (edit access)', 'Emails that can edit the sheet and add files to the account folders, separated by commas', ui.ButtonSet.OK_CANCEL);
+  if (team.getSelectedButton() !== ui.Button.OK) return;
   props.setProperty('CRM_URL', url.getResponseText().trim().replace(/\/+$/, ''));
   props.setProperty('SECRET', secret.getResponseText().trim());
+  props.setProperty('TEAM', emails_(team.getResponseText()).join(','));
+  props.deleteProperty('SHARED');
   props.deleteProperty('LAST_PULL');
   props.setProperty('LAST_PUSH', new Date().toISOString());
 
   var sh = sheet_();
   sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold').setBackground('#fff200');
   sh.setFrozenRows(1);
-  var rule = SpreadsheetApp.newDataValidation().requireValueInList(STAGES, true).setAllowInvalid(false).build();
-  sh.getRange(2, col_('Stage'), sh.getMaxRows() - 1, 1).setDataValidation(rule);
+  stageDropdown_(sh);
   sh.hideColumns(col_('CRM ID'), 2);
 
   ScriptApp.getProjectTriggers().forEach(function (t) {
@@ -58,9 +65,61 @@ function setup() {
   sync();
 }
 
+function setTeam() {
+  var ui = SpreadsheetApp.getUi();
+  var props = PropertiesService.getScriptProperties();
+  var r = ui.prompt('Team emails (edit access)', 'Now: ' + (props.getProperty('TEAM') || 'none') + '\nType the full list, separated by commas', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  props.setProperty('TEAM', emails_(r.getResponseText()).join(','));
+  props.deleteProperty('SHARED');
+  ui.alert(share_() || 'Saved');
+}
+
+/** the sheet and the "Geek CRM - Accounts" folder (every account folder sits inside it, so it gets the same access) */
+function share_() {
+  var props = PropertiesService.getScriptProperties();
+  var team = emails_(props.getProperty('TEAM') || '');
+  if (!team.length || props.getProperty('SHARED') === team.join(',')) return '';
+  var ss = SpreadsheetApp.getActive();
+  var parent = folder_(DriveApp.getRootFolder(), PARENT_FOLDER);
+  var have = {};
+  ss.getEditors().forEach(function (u) {
+    have[u.getEmail().toLowerCase()] = true;
+  });
+  var add = team.filter(function (e) {
+    return !have[e];
+  });
+  if (add.length) ss.addEditors(add);
+  var haveF = {};
+  parent.getEditors().forEach(function (u) {
+    haveF[u.getEmail().toLowerCase()] = true;
+  });
+  var addF = team.filter(function (e) {
+    return !haveF[e];
+  });
+  if (addF.length) parent.addEditors(addF);
+  props.setProperty('SHARED', team.join(','));
+  return 'Edit access given to: ' + team.join(', ');
+}
+function emails_(text) {
+  return String(text || '')
+    .split(/[\s,;]+/)
+    .map(function (e) {
+      return e.trim().toLowerCase();
+    })
+    .filter(function (e) {
+      return /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(e);
+    });
+}
+
 function showStatus() {
   var p = PropertiesService.getScriptProperties();
   SpreadsheetApp.getUi().alert('Last sync: ' + (p.getProperty('LAST_RUN') || 'never') + '\n' + (p.getProperty('LAST_RESULT') || ''));
+}
+
+function fixDropdown() {
+  stageDropdown_(sheet_());
+  SpreadsheetApp.getUi().alert('Every row now has the Stage dropdown: ' + STAGES.join(', '));
 }
 
 function syncNow() {
@@ -96,6 +155,8 @@ function sync() {
     log.push(push_(sh, props));
     props.setProperty('LAST_PUSH', startIso);
     log.push(pull_(sh, props));
+    var shared = share_();
+    if (shared) log.push(shared);
     log.push(drive_(sh, started));
     props.setProperty('LAST_RESULT', log.join('\n'));
   } catch (err) {
@@ -185,6 +246,7 @@ function pull_(sh, props) {
     page++;
   } while (res.more);
   if (added.length) sh.getRange(sh.getLastRow() + 1, 1, added.length, HEADERS.length).setValues(added);
+  stageDropdown_(sh); // every row (new ones too) gets the Stage dropdown
   if (now) props.setProperty('LAST_PULL', now);
   return 'From CRM: ' + updated + ' rows updated, ' + added.length + ' added';
 }
@@ -269,6 +331,13 @@ function drive_(sh, started) {
 }
 
 /* ---------------- helpers ---------------- */
+/** the Stage column: a dropdown with every stage, on every row (only these values can be picked) */
+function stageDropdown_(sh) {
+  var rows = Math.max(sh.getMaxRows(), sh.getLastRow() + 200) - 1;
+  if (sh.getMaxRows() < rows + 1) sh.insertRowsAfter(sh.getMaxRows(), rows + 1 - sh.getMaxRows());
+  var rule = SpreadsheetApp.newDataValidation().requireValueInList(STAGES, true).setAllowInvalid(false).setHelpText('Pick a stage: ' + STAGES.join(', ')).build();
+  sh.getRange(2, col_('Stage'), rows, 1).setDataValidation(rule);
+}
 function textOf_(file) {
   var type = file.getMimeType();
   try {
