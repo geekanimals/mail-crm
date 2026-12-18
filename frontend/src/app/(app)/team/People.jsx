@@ -12,6 +12,7 @@ const POSITIONS = [
   ['hr', 'HR'],
   ['manager', 'Manager'],
   ['executive', 'Executive'],
+  ['hr_intern', 'HR Intern'],
   ['employee', 'Employee'],
 ];
 const FULL = ['super_admin', 'software_developer', 'hr'];
@@ -205,7 +206,7 @@ export default function People({ overview, team, reload }) {
             <label className="field">Designation<input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Account manager" /></label>
             <label className="field">Position (what they can open)
               <select value={form.position || 'employee'} onChange={(e) => setForm({ ...form, position: e.target.value })}>
-                {POSITIONS.map(([k, v]) => <option key={k} value={k}>{v}{FULL.includes(k) ? ' – full access' : ''}</option>)}
+                {POSITIONS.map(([k, v]) => <option key={k} value={k}>{v}{FULL.includes(k) ? ' – full access' : k === 'hr_intern' ? ' – upload leads, view contacts' : ''}</option>)}
               </select>
             </label>
             <label className="field">Email (login ID) *<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>

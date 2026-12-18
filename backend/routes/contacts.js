@@ -304,9 +304,17 @@ async function noEmailTwin(info) {
   return Contact.findOne({ $or: or, $and: [{ $or: [{ email: { $exists: false } }, { email: null }, { email: '' }] }] });
 }
 
+// an HR Intern's upload: fresh cold leads with the normal follow-ups. The choices only the admin makes (stage, another
+// campaign, gap, CC, own follow-ups) are never taken from their request, whatever it says.
+function internUpload(b) {
+  const rows = (Array.isArray(b?.rows) ? b.rows : []).filter((r) => r && typeof r === 'object').map((r) => ({ ...r, pipeline: '', messages: Array.isArray(r.messages) ? r.messages.slice(0, 1) : [] }));
+  return { rows, batch: b?.batch, startNow: true, stage: 'cold' };
+}
+
 router.post(
   '/import',
   ah(async (req, res) => {
+    if (req.intern) req.body = internUpload(req.body);
     const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 5000) : [];
     const batch = str(req.body.batch, 200) || `Import ${new Date().toISOString().slice(0, 10)}`;
     const seen = new Set();

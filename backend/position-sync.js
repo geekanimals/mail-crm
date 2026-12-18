@@ -2,7 +2,7 @@
 //   CRM Super Admin / Software Developer / HR  <->  Bounty Super Admin
 //   CRM Manager                               <->  Bounty Manager
 //   CRM Executive                             <->  Bounty Executive
-//   CRM Employee, or login turned off         <->  no Bounty team access
+//   CRM Employee / HR Intern, or login off    <->  no Bounty team access
 // A change in the CRM goes to Bounty at once; Bounty is checked every few minutes and its changes come here.
 // First sync: the CRM wins where its position was chosen by hand; elsewhere the CRM takes Bounty's.
 // After that the latest change wins (each side's change is noticed against the last agreed position).

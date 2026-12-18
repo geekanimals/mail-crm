@@ -7,7 +7,7 @@ import { Router } from 'express';
 import jwt from 'jsonwebtoken';
 import { loginLimit } from '../limits.js';
 import { config } from '../config.js';
-import { POSITIONS, User, checkPassword, hasFullAccess, hashPassword } from '../models.js';
+import { POSITIONS, User, checkPassword, hasFullAccess, hashPassword, isIntern } from '../models.js';
 import { bountyChangePassword, bountySignIn } from '../bounty.js';
 
 const router = Router();
@@ -110,11 +110,23 @@ export function requireAdmin(req, res, next) {
   next();
 }
 
+// HR Intern: only these calls of the admin side - see the contact list, and upload a file of fresh leads.
+// Everything else (edit, delete, follow-ups, one person's emails, campaigns, settings ...) stays with the admin.
+const INTERN_CALLS = ['GET /api/contacts', 'POST /api/contacts/import', 'GET /api/campaigns/defaults'];
+export function requireAdminOrIntern(req, res, next) {
+  if (req.role === 'admin') return next();
+  const call = `${req.method} ${(req.baseUrl + req.path).replace(/\/+$/, '')}`;
+  if (!isIntern(req.account) || !INTERN_CALLS.includes(call)) return requireAdmin(req, res, next);
+  req.intern = true;
+  next();
+}
+
 router.get('/me', requireAuth, (req, res) =>
   res.json({
     user: req.user,
     role: req.role,
     email: req.account?.email,
+    intern: isIntern(req.account), // HR Intern: Upload leads + Contacts (view only), and their own portal
     full: Boolean(req.full), // a team member with the whole CRM (they also have their own portal)
     position: req.account ? POSITIONS.find(([k]) => k === req.account.position)?.[1] || '' : '',
     mustChangePassword: Boolean(req.account?.mustChangePassword),

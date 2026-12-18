@@ -10,6 +10,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { LuCalendarDays, LuChevronLeft, LuDownload, LuFileSpreadsheet, LuPlay, LuUpload } from 'react-icons/lu';
 import { api, campaignName, num, notify } from '@/lib/api';
+import { useIntern } from '@/lib/access';
 
 // [key, label, rules tried in order, never these] - e.g. "company_name" is never taken as the person's name
 const BASIC = [
@@ -180,6 +181,7 @@ function findMessageColumns(headers, subjectOnly = false) {
 }
 
 export default function ImportPage() {
+  const intern = useIntern(); // HR Intern: fresh leads only, with the normal follow-ups (no stage, campaign, gap or CC choices)
   const [mode, setMode] = useState('fresh'); // fresh = new leads, continue = already contacted
   const [file, setFile] = useState(null); // { name, headers, rows }
   const [map, setMap] = useState({});
@@ -198,7 +200,7 @@ export default function ImportPage() {
   const [pstage, setPstage] = useState('cold'); // pipeline stage for the companies in this upload
 
   useEffect(() => {
-    api('/api/campaigns').then((l) => setCampaigns(l.filter((c) => c.status !== 'completed'))).catch(() => {});
+    if (!intern) api('/api/campaigns').then((l) => setCampaigns(l.filter((c) => c.status !== 'completed'))).catch(() => {});
     api('/api/campaigns/defaults')
       .then((d) => {
         setDefaults(d);
@@ -207,7 +209,7 @@ export default function ImportPage() {
         setToday(new Date());
       })
       .catch(() => {});
-  }, []);
+  }, [intern]);
 
   const onFile = async (f) => {
     if (!f) return;
@@ -362,10 +364,10 @@ export default function ImportPage() {
   return (
     <>
       <style>{css}</style>
-      <Link href="/" className="imp-back"><LuChevronLeft /> Dashboard</Link>
+      {!intern && <Link href="/" className="imp-back"><LuChevronLeft /> Dashboard</Link>}
       <div className="page-title">
         <div>
-          <h1>Import Contacts</h1>
+          <h1>{intern ? 'Upload leads' : 'Import Contacts'}</h1>
           <p>{mode === 'fresh'
             ? 'Write only the first email in the file. The follow-ups are fixed (only the name and company change). As soon as someone replies, no further email goes to them.'
             : 'For people who were already emailed, write their status (first sent / followup 2 sent …) and the next follow-up continues from there.'}</p>
@@ -373,13 +375,13 @@ export default function ImportPage() {
         {mode !== 'google' && <button className="btn soft" onClick={sample}><LuDownload /> Download sample</button>}
       </div>
 
-      <div className="im-modes">
+      {!intern && <div className="im-modes">
         {[['fresh', 'Fresh leads', 'New people · first email from your file'], ['continue', 'Already contacted', 'Continue from the next follow-up'], ['google', 'Google Sheet (old data)', 'Old leads, opportunities, accounts · no emails sent']].map(([k, t, d]) => (
           <button key={k} className={mode === k ? 'on' : ''} onClick={() => { setMode(k); setFile(null); setResult(null); }}>
             <b>{t}</b><span>{d}</span>
           </button>
         ))}
-      </div>
+      </div>}
 
       {mode === 'google' && <GoogleImport />}
 
@@ -439,7 +441,7 @@ export default function ImportPage() {
                 </tbody>
               </table>
             </div>
-            <p className="small muted im-note">Gap between follow-ups and CC are chosen after you upload. Saturday &amp; Sunday are off — only working days are counted.</p>
+            <p className="small muted im-note">{intern ? '' : 'Gap between follow-ups and CC are chosen after you upload. '}Saturday &amp; Sunday are off — only working days are counted.</p>
           </div>
           )}
         </>
@@ -449,7 +451,7 @@ export default function ImportPage() {
         <div className="card">
           <h2>{file.name} · {num(file.rows.length)} people</h2>
           <div className="im-grid">
-            {BASIC.filter(([k]) => mode === 'continue' || k !== 'lastSent').map(([key, label]) => (
+            {BASIC.filter(([k]) => (mode === 'continue' || k !== 'lastSent') && !(intern && k === 'pipeline')).map(([key, label]) => (
               <label className="field" key={key}>
                 {mode === 'continue' && key === 'status' ? 'Status (already sent) *' : mode === 'fresh' && key === 'status' ? 'Previous status' : label}
                 <select value={map[key] ?? ''} onChange={(e) => setMap({ ...map, [key]: e.target.value === '' ? undefined : Number(e.target.value) })}>
@@ -474,7 +476,7 @@ export default function ImportPage() {
             )}
           </div>
           )}
-          {mode === 'fresh' && hasOwnFu && (
+          {mode === 'fresh' && hasOwnFu && !intern && (
             <label className="im-own">
               <input type="checkbox" checked={ownFollowUps} onChange={(e) => setOwnFollowUps(e.target.checked)} />
               Your file also has {msgCols.length - 1} follow-up column(s). Use those instead of the fixed follow-ups
@@ -527,7 +529,7 @@ export default function ImportPage() {
 
           <div className="im-sched">
             <h3><LuCalendarDays /> Follow-ups</h3>
-            <div className="im-grid">
+            {!intern && <div className="im-grid">
               <label className="field">
                 Gap between follow-ups
                 <select value={gap} onChange={(e) => setGap(Number(e.target.value))} disabled={Boolean(campaignId)}>
@@ -538,7 +540,7 @@ export default function ImportPage() {
                 CC on every email
                 <input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="mayank@geekcreativeagency.com" disabled={Boolean(campaignId)} />
               </label>
-            </div>
+            </div>}
             {mode === 'continue' ? (
               <p className="small muted">Next email = last sent date + this gap (working days). Already overdue → goes today.</p>
             ) : campaignId ? (
@@ -548,18 +550,18 @@ export default function ImportPage() {
                 {plan.map(([l, d]) => <span key={l}><b>{l}</b>{dayName(d)}</span>)}
               </div>
             )}
-            <p className="small muted">{defaults.skipWeekends ? 'Saturday & Sunday are off: nothing is sent and they are not counted (Thursday + 2 working days = Monday). ' : ''}Several CCs: separate with commas. Empty = no CC.</p>
+            <p className="small muted">{defaults.skipWeekends ? 'Saturday & Sunday are off: nothing is sent and they are not counted (Thursday + 2 working days = Monday). ' : ''}{!intern && 'Several CCs: separate with commas. Empty = no CC.'}</p>
           </div>
 
           <div className="im-grid">
             <label className="field">Name for this upload<input value={batch} onChange={(e) => setBatch(e.target.value)} /></label>
-            <label className="field">
+            {!intern && <label className="field">
               Pipeline stage (companies)
               <select value={pstage} onChange={(e) => setPstage(e.target.value)}>
                 {STAGES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
-            </label>
-            {mode === 'fresh' && <label className="field">
+            </label>}
+            {mode === 'fresh' && !intern && <label className="field">
               Add to an existing campaign (optional)
               <select value={campaignId} onChange={(e) => setCampaignId(e.target.value)}>
                 <option value="">— no —</option>
@@ -579,7 +581,7 @@ export default function ImportPage() {
             <button className="btn" disabled={busy || map.email === undefined} onClick={() => runImport(true)}>
               <LuPlay /> {busy ? `Working… ${prog}` : campaignId ? 'Import & add to campaign' : 'Import & start sending'}
             </button>
-            <button className="btn ghost" disabled={busy || map.email === undefined} onClick={() => runImport(false)}><LuUpload /> Import only</button>
+            {!intern && <button className="btn ghost" disabled={busy || map.email === undefined} onClick={() => runImport(false)}><LuUpload /> Import only</button>}
             <button className="btn ghost" onClick={() => setFile(null)}>Cancel</button>
           </div>
           )}
@@ -603,7 +605,7 @@ export default function ImportPage() {
               <ul>{result.errors.map((e) => <li key={e}>{e}</li>)}</ul>
             </details>
           )}
-          {result.campaignId && <p className="im-note"><Link className="im-link" href={`/campaigns?open=${result.campaignId}`}>Open the campaign to watch progress →</Link></p>}
+          {result.campaignId && !intern && <p className="im-note"><Link className="im-link" href={`/campaigns?open=${result.campaignId}`}>Open the campaign to watch progress →</Link></p>}
         </div>
       )}
 
@@ -615,7 +617,7 @@ export default function ImportPage() {
             <div><b>{num(result.alreadyInCrm + (result.noEmailInCrm || 0))}</b><span>Already in CRM — skipped</span></div>
             <div><b>{num(result.addedToCampaign)}</b><span>Started sending</span></div>
           </div>
-          {result.savedNoEmail > 0 && <p className="im-note">{num(result.savedNoEmail)} people have no email address in the file. They are saved with their LinkedIn and phone (no email goes to them) and show on the <Link className="im-link" href="/linkedin">LinkedIn page</Link> under “Not added yet”. Add an email later in Edit to email them.</p>}
+          {result.savedNoEmail > 0 && <p className="im-note">{num(result.savedNoEmail)} people have no email address in the file. They are saved with their LinkedIn and phone (no email goes to them) and show on the {intern ? 'LinkedIn page' : <Link className="im-link" href="/linkedin">LinkedIn page</Link>} under “Not added yet”. Add an email later in Edit to email them.</p>}
           {result.invalid > 0 && <p className="im-note">{num(result.invalid)} completely empty row(s) were skipped.</p>}
           {result.emailAdded > 0 && <p className="im-note">{num(result.emailAdded)} people were saved earlier without an email — their email (and anything else missing) is now added to the same contact, so they can be emailed.</p>}
           {result.updated + (result.noEmailFilled || 0) > 0 && <p className="im-note">{num(result.updated + (result.noEmailFilled || 0))} people already in the CRM got the details they were missing from this file (phone, designation, LinkedIn, sheet columns …). Nothing already filled was changed.</p>}
@@ -623,10 +625,10 @@ export default function ImportPage() {
           {result.dupInFile?.length > 0 && <p className="im-note">{result.dupInFile.length} row(s) in the file repeat an email that is already in the file, so they were counted once: {result.dupInFile.join(', ')}.</p>}
           {result.enrollError && <p className="im-note">Could not start some people: {result.enrollError}</p>}
           {result.noFirstEmail > 0 && <p className="im-note">{num(result.noFirstEmail)} people were not started because their row has no first email (subject + body). Add it to the file and upload again.</p>}
-          {result.campaignId && <p className="im-note"><Link className="im-link" href={`/campaigns?open=${result.campaignId}`}>Open the campaign to watch progress →</Link></p>}
+          {result.campaignId && !intern && <p className="im-note"><Link className="im-link" href={`/campaigns?open=${result.campaignId}`}>Open the campaign to watch progress →</Link></p>}
         </div>
       )}
-      <DataImports />
+      {!intern && <DataImports />}
     </>
   );
 }

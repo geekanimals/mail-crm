@@ -2,7 +2,7 @@
 //  team   -> the tasks assigned to them on every account, can tick them done
 //  client -> their own account: progress of the work the team is doing for them
 import { Router } from 'express';
-import { Company } from '../models.js';
+import { Company, isIntern } from '../models.js';
 import { DEAL_STEPS, Deal, STEP } from '../lifecycle.js';
 import { ah, checkId, fail, str } from '../utils.js';
 
@@ -11,7 +11,7 @@ const router = Router();
 router.get(
   '/',
   ah(async (req, res) => {
-    const me = { _id: req.account?._id, name: req.user, role: req.role, email: req.account?.email, title: req.account?.title, mustChangePassword: Boolean(req.account?.mustChangePassword), photo: req.account?.photo || '', full: Boolean(req.full) };
+    const me = { _id: req.account?._id, name: req.user, role: req.role, email: req.account?.email, title: req.account?.title, mustChangePassword: Boolean(req.account?.mustChangePassword), photo: req.account?.photo || '', full: Boolean(req.full), intern: isIntern(req.account), hr: req.account?.position === 'hr' };
     if (req.role === 'team') {
       const list = await Company.find({ stage: { $in: ['account', 'old_client'] }, $or: [{ team: req.user }, { 'tasks.member': req.user }] }).select('name stage tasks team messages').lean();
       const accounts = list

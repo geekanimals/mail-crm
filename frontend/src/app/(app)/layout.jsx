@@ -3,9 +3,10 @@
 // and the shared UI styles (buttons, cards, tables, badges, inputs) used by every page.
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
-import { LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUpload, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
 import { api, campaignName, getToken, setRole, setToken } from '@/lib/api';
+import { AccessProvider, INTERN_PAGES } from '@/lib/access';
 
 const ICON = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png'; // square logo (always shown)
 const WORDMARK = process.env.NEXT_PUBLIC_BRAND_LOGO_URL || '/logo.png'; // brand name, next to the logo when the sidebar opens
@@ -31,6 +32,12 @@ const MENU = [
   ['/settings', 'Settings', LuSettings],
 ];
 
+// HR Intern: only these two pages
+const INTERN_MENU = [
+  ['/import', 'Upload leads', LuUpload],
+  ['/contacts', 'Contacts', LuUsers],
+];
+
 export default function AppLayout({ children }) {
   const router = useRouter();
   const path = usePathname();
@@ -46,6 +53,8 @@ export default function AppLayout({ children }) {
   const [now, setNow] = useState(0);
   const bellRef = useRef(null);
   const [mine, setMine] = useState(null); // a team member with the whole CRM: their position and a link to their portal
+  const [intern, setIntern] = useState(false); // HR Intern: Upload leads + Contacts only
+  const access = useMemo(() => ({ intern }), [intern]);
 
   useEffect(() => {
     if (!getToken()) {
@@ -55,7 +64,11 @@ export default function AppLayout({ children }) {
     api('/api/auth/me')
       .then((r) => {
         setRole(r.role);
-        if (r.role !== 'admin') router.replace(r.role === 'insights' ? '/insights' : '/portal'); // Insights users, team members & clients have their own page
+        if (r.intern && !r.mustChangePassword) {
+          setIntern(true);
+          setMine({ position: r.position });
+          setUser(r.user);
+        } else if (r.role !== 'admin') router.replace(r.role === 'insights' ? '/insights' : '/portal'); // Insights users, team members & clients have their own page
         else {
           setUser(r.user);
           if (r.full) setMine({ position: r.position }); // Super Admin / Software Developer / HR: CRM + their own portal
@@ -64,9 +77,15 @@ export default function AppLayout({ children }) {
       .catch(() => router.replace('/login'));
   }, [router]);
 
+  // an HR Intern on any other CRM page goes to Upload leads
+  const closed = intern && !INTERN_PAGES.includes(path);
+  useEffect(() => {
+    if (closed) router.replace('/import');
+  }, [closed, router]);
+
   // badges: new replies (sidebar) + unread notifications (bell). Refresh on page change and every 60 s.
   useEffect(() => {
-    if (!getToken()) return undefined;
+    if (!getToken() || !user || intern) return undefined;
     const refresh = () => {
       api('/api/settings').then((s) => setUnread(s.unhandled || 0)).catch(() => {});
       api('/api/notifications').then((n) => setNoteCount(n.unread || 0)).catch(() => {});
@@ -76,7 +95,7 @@ export default function AppLayout({ children }) {
     refresh();
     const timer = setInterval(refresh, 60000);
     return () => clearInterval(timer);
-  }, [path]);
+  }, [path, user, intern]);
 
   useEffect(() => {
     if (!bellOpen) return undefined;
@@ -153,7 +172,7 @@ export default function AppLayout({ children }) {
     router.replace('/login');
   };
 
-  if (!user) return <div className="loading"><style>{css}</style><span className="spinner" /></div>;
+  if (!user || closed) return <div className="loading"><style>{css}</style><span className="spinner" /></div>;
 
   const isActive = (href) => (href === '/' ? path === '/' || path.startsWith('/campaigns') || path.startsWith('/emails') || path.startsWith('/import') : path.startsWith(href) || (href === '/pipeline' && path.startsWith('/lead'))); // campaigns and the upload page open from the dashboard; a lead page belongs to Pipeline
   const hour = new Date().getHours();
@@ -175,7 +194,7 @@ export default function AppLayout({ children }) {
           <button className="side-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><LuX /></button>
         </div>
         <nav>
-          {MENU.map(([href, label, Icon]) => (
+          {(intern ? INTERN_MENU : MENU).map(([href, label, Icon]) => (
             <Link key={href} href={href} onClick={() => setMenuOpen(false)} className={isActive(href) ? 'active' : ''}>
               <span className="nav-ico"><Icon /></span>
               <span className="nav-label">{label}</span>
@@ -202,7 +221,7 @@ export default function AppLayout({ children }) {
               <b>{greeting}, {user}</b>
             </div>
             <div className="top-right">
-              <div className="bell-wrap" ref={bellRef}>
+              {!intern && <div className="bell-wrap" ref={bellRef}>
                 <button className={`top-bell ${bellOpen ? 'on' : ''}`} onClick={toggleBell} aria-label="Notifications" aria-expanded={bellOpen}>
                   <LuBell />
                   {noteCount > 0 && <i>{noteCount > 99 ? '99+' : noteCount}</i>}
@@ -238,7 +257,7 @@ export default function AppLayout({ children }) {
                     </div>
                   </div>
                 )}
-              </div>
+              </div>}
               {mine && <Link className="top-portal" href="/portal">My portal</Link>}
               <div className="top-user">
                 <span className="avatar">{user.slice(0, 2).toUpperCase()}</span>
@@ -250,7 +269,7 @@ export default function AppLayout({ children }) {
             </div>
           </div>
         </header>
-        <main className="content">{children}</main>
+        <main className="content"><AccessProvider value={access}>{children}</AccessProvider></main>
       </div>
 
       {toast && <div className={`toast ${toast.type}`}>{toast.text}</div>}

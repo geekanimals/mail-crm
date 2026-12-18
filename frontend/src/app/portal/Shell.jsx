@@ -3,9 +3,10 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
-  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuTarget, LuUser, LuWallet, LuX,
+  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
 } from 'react-icons/lu';
 import { Avatar } from '@/lib/hr';
+import { api } from '@/lib/api';
 
 const LOGO = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png';
 
@@ -37,8 +38,21 @@ export const NAV = [
 const ALL = NAV.flatMap((g) => g.items);
 const BOTTOM = ['home', 'tasks', 'attendance', 'leaves'];
 
+// HR only: everyone's attendance, requests and records (the CRM's Employees page). [tab, label, icon, what waits]
+const HR_LINKS = [
+  ['people', 'All employees', LuUsers],
+  ['attendance', 'Team attendance', LuClock, 'pendingFixes'],
+  ['leaves', 'Leave requests', LuCalendarDays, 'pendingLeaves'],
+  ['reports', 'Weekly reports', LuFileText],
+  ['payroll', 'Payroll', LuWallet],
+];
+
 export default function Shell({ me, tab, setTab, hideAccounts, showForms = false, needs = 0, onLogout, children }) {
   const [open, setOpen] = useState(false); // phone menu
+  const [waiting, setWaiting] = useState({}); // HR: leave and time fix requests not answered yet
+  useEffect(() => {
+    if (me.hr) api('/api/hr/overview').then(setWaiting).catch(() => {});
+  }, [me.hr]);
   const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0));
   const current = ALL.find(([k]) => k === tab) || ALL[0];
   const go = (k) => {
@@ -87,9 +101,25 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
               </div>
             );
           })}
+          {me.hr && (
+            <div className="es-group">
+              <span className="es-glabel">Team (HR)</span>
+              {HR_LINKS.map(([k, label, I, count]) => (
+                <Link key={k} className="es-link" href={k === 'people' ? '/team' : `/team?tab=${k}`} title={label}>
+                  <I /> <span>{label}{waiting[count] > 0 ? ` (${waiting[count]})` : ''}</span>
+                </Link>
+              ))}
+            </div>
+          )}
         </nav>
         {me.full && (
           <Link className="es-crm" href="/" title="Open the CRM"><LuPanelsTopLeft /><span>Open the CRM</span></Link>
+        )}
+        {me.intern && (
+          <>
+            <Link className="es-crm" href="/import" title="Upload leads"><LuUpload /><span>Upload leads</span></Link>
+            <Link className="es-crm" href="/contacts" title="Contacts"><LuUsers /><span>Contacts</span></Link>
+          </>
         )}
         <div className="es-me">
           <Avatar name={me.name} photo={me.photo} size={40} className="es-avatar" />
@@ -149,6 +179,7 @@ const css = `
 .es-group { display: flex; flex-direction: column; gap: 2px; }
 .es-glabel { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #8aa1aa; padding: 0 12px 6px; }
 .es-link { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 14px; background: transparent; color: #3a5560; font: inherit; font-size: 14.5px; font-weight: 600; cursor: pointer; text-align: left; transition: background .15s, color .15s, transform .15s; }
+a.es-link { text-decoration: none; }
 .es-link svg { font-size: 19px; flex-shrink: 0; color: #6b8a94; transition: color .15s; }
 .es-link:hover { background: rgba(50,193,223,.10); color: #0b87a5; }
 .es-link:hover svg { color: #0b87a5; }

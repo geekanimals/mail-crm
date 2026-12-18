@@ -10,7 +10,7 @@ import { apiLimit, heavyLimit, publicLimit, testEmailLimit, websiteLeadLimit } f
 import { config, checkConfig } from './config.js';
 import { startWorker } from './worker.js';
 import { startPositionSync } from './position-sync.js';
-import authRoutes, { requireAdmin, requireAuth } from './routes/auth.js';
+import authRoutes, { requireAdmin, requireAdminOrIntern, requireAuth } from './routes/auth.js';
 import teamRoutes from './routes/team.js';
 import portalRoutes from './routes/portal.js';
 import contactRoutes from './routes/contacts.js';
@@ -84,8 +84,9 @@ app.use('/api/actions', requireAuth, actionRoutes); // Needs you: admin all, emp
 app.use('/api/insights-oauth', insightsOAuthRoutes); // public: Meta sends people back here after Facebook / Instagram login
 app.use('/api/insights', requireAuth, insightsRoutes); // Insights Dashboard: admin + Insights logins (checked inside)
 const admin = [requireAuth, requireAdmin]; // everything else: admin only
-app.use('/api/contacts', ...admin, contactRoutes);
-app.use('/api/campaigns', ...admin, campaignRoutes);
+const adminOrIntern = [requireAuth, requireAdminOrIntern]; // admin, or an HR Intern for the few calls they need
+app.use('/api/contacts', ...adminOrIntern, contactRoutes);
+app.use('/api/campaigns', ...adminOrIntern, campaignRoutes);
 app.use('/api/companies', ...admin, companyRoutes);
 app.use('/api/team', ...admin, teamRoutes);
 app.use('/api/hr', ...admin, hrRoutes);

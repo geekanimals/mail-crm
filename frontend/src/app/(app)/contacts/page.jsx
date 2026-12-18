@@ -8,6 +8,7 @@ import { CORE, FollowUp, STAGE, Value, ctCss, label } from '@/components/PersonD
 import { LuCalendarClock, LuChevronLeft, LuChevronRight, LuFileSpreadsheet, LuLinkedin, LuPause, LuPlay, LuUserPlus, LuX } from 'react-icons/lu';
 import { LI_NAME, LiAdd } from '@/components/LinkedIn';
 import { api, date, leadHref, num, notify } from '@/lib/api';
+import { useIntern } from '@/lib/access';
 
 const TABS = ['', 'new', 'contacted', 'replied', 'unsubscribed', 'bounced'];
 const SEQS = [['', 'Everyone'], ['running', 'Follow-ups running'], ['paused', 'Paused'], ['none', 'Not in follow-ups']];
@@ -24,6 +25,7 @@ const FILTER_NAME = { stage: 'Company stage', seq: 'Follow-ups', phone: 'Phone',
 const EMPTY = { name: '', email: '', company: '', title: '', phone: '', linkedin: '', stage: 'cold' };
 const empty = (v) => !v || /^(none|n\/?a|-|null)$/i.test(String(v).trim());
 export default function ContactsPage() {
+  const intern = useIntern(); // HR Intern: look, search, filter and sort only
   const router = useRouter();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
@@ -185,8 +187,8 @@ export default function ContactsPage() {
           <p>Every person with all their details. Replied, unsubscribed and bounced contacts are never emailed again.</p>
         </div>
         <div className="row">
-          <Link href="/import" className="btn ghost"><LuFileSpreadsheet /> Import file</Link>
-          <button className="btn" onClick={() => setForm(EMPTY)}><LuUserPlus /> Add Contact</button>
+          <Link href="/import" className="btn ghost"><LuFileSpreadsheet /> {intern ? 'Upload leads' : 'Import file'}</Link>
+          {!intern && <button className="btn" onClick={() => setForm(EMPTY)}><LuUserPlus /> Add Contact</button>}
         </div>
       </div>
 
@@ -271,7 +273,7 @@ export default function ContactsPage() {
             <table className="cards">
               <thead>
                 <tr>
-                  <th className="ct-sticky"><span className="ct-namehead"><input type="checkbox" className="ct-check" checked={pageAll} onChange={togglePage} title="Select everyone on this page" /> {head({ title: 'Name', sortKey: 'name' })}</span></th>
+                  <th className="ct-sticky"><span className="ct-namehead">{!intern && <input type="checkbox" className="ct-check" checked={pageAll} onChange={togglePage} title="Select everyone on this page" />} {head({ title: 'Name', sortKey: 'name' })}</span></th>
                   <th>{head({ title: 'Company', sortKey: 'company', filterKey: 'stage' })}</th>
                   <th>{head({ title: 'Follow-ups', filterKey: 'seq' })}</th>
                   <th>{head({ title: 'Phone', sortKey: 'phone', filterKey: 'phone' })}</th>
@@ -279,7 +281,7 @@ export default function ContactsPage() {
                   <th>{head({ title: 'Email status', sortKey: 'status', filterKey: 'status' })}</th>
                   <th>{head({ title: 'Last emailed', sortKey: 'emailed', filterKey: 'emailed' })}</th>
                   {extra.map((k) => <th key={k}>{head({ title: label(k), sortKey: `col:${k}`, sheetCol: k })}</th>)}
-                  <th>Actions</th>
+                  {!intern && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -287,8 +289,8 @@ export default function ContactsPage() {
                   <tr key={c._id} className={allPicked || picked.has(c._id) ? 'ct-picked' : ''}>
                     <td className="ct-sticky">
                       <div className="ct-namecell">
-                      <input type="checkbox" className="ct-check" checked={allPicked || picked.has(c._id)} disabled={allPicked} onChange={() => toggle(c._id)} />
-                      <button className="ct-name" onClick={() => router.push(leadHref(c))}>
+                      {!intern && <input type="checkbox" className="ct-check" checked={allPicked || picked.has(c._id)} disabled={allPicked} onChange={() => toggle(c._id)} />}
+                      <button className="ct-name" disabled={intern} style={intern ? { cursor: 'default' } : undefined} onClick={() => router.push(leadHref(c))}>
                         <b>{c.name || c.email || '—'}</b>
                         {c.title && <small className="ct-title">{c.title}</small>}
                         <small>{c.email || 'no email'}</small>
@@ -296,7 +298,12 @@ export default function ContactsPage() {
                       </div>
                     </td>
                     <td data-label="Company">
-                      {c.companyId ? (
+                      {c.companyId && intern ? (
+                        <span className="ct-company">
+                          <b>{c.companyId.name}</b>
+                          <span className={`stage ${c.companyId.stage}`}>{STAGE[c.companyId.stage]}</span>
+                        </span>
+                      ) : c.companyId ? (
                         <Link href={leadHref({ companyId: c.companyId })} className="ct-company">
                           <b>{c.companyId.name}</b>
                           <span className={`stage ${c.companyId.stage}`}>{STAGE[c.companyId.stage]}</span>
@@ -305,7 +312,7 @@ export default function ContactsPage() {
                     </td>
                     <td data-label="Follow-ups" className="fu-cell">
                       <FollowUp f={c.followUp} />
-                      <div className="row fu-row">
+                      {!intern && <div className="row fu-row">
                         {c.li ? (
                           <Link href="/linkedin" className="ct-li on" title="Open the LinkedIn board"><LuLinkedin /> {LI_NAME[c.li.stage]}{c.li.stage === 'followup' ? ` · ${c.li.followups}` : ''}</Link>
                         ) : (
@@ -328,7 +335,7 @@ export default function ContactsPage() {
                             <button className="btn ghost sm" onClick={() => setDaysFor({ id: c._id, value: c.followUp.gap })}><LuCalendarClock /> Days</button>
                           )
                         )}
-                      </div>
+                      </div>}
                     </td>
                     <td data-label="Phone">{String(c.phone || '').match(/\+?\d[\d\s-]{7,}\d/)?.[0] || '—'}</td>
                     <td data-label="LinkedIn">{empty(c.linkedin) ? '—' : <Value v={/^https?:/i.test(c.linkedin) ? c.linkedin : `https://${c.linkedin}`} />}</td>
@@ -346,13 +353,13 @@ export default function ContactsPage() {
                       const v = cellOf(c, k);
                       return <td key={k} data-label={label(k)} className="ct-cell" title={empty(v) ? '' : v}>{empty(v) ? '—' : <Value v={v} />}</td>;
                     })}
-                    <td data-label="Actions">
+                    {!intern && <td data-label="Actions">
                       <div className="row ct-actions">
                         {!['replied', 'unsubscribed'].includes(c.status) && <button className="btn ghost sm" onClick={() => action(c, 'replied')}>Replied</button>}
                         {c.status !== 'unsubscribed' && c.email && <button className="btn ghost sm" onClick={() => action(c, 'unsubscribe')}>Unsubscribe</button>}
                         <button className="btn ghost sm ct-del" onClick={() => action(c, 'delete')}>Delete</button>
                       </div>
-                    </td>
+                    </td>}
                   </tr>
                 ))}
               </tbody>
