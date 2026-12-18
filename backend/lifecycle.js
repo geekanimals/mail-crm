@@ -66,6 +66,14 @@ export const Deal = model(
           emailedTo: { type: String, default: '' },
           emailedAt: Date,
           doc: String, // the bill on the company page it came from (ClientDoc id)
+          // invoices (team sheet "Invoice" tab): date, amounts and status as the team keeps them
+          date: { type: String, default: '' }, // YYYY-MM-DD
+          client: { type: String, default: '' },
+          basic: { type: Number, default: 0 },
+          gst: { type: Number, default: 0 },
+          tdsRate: { type: String, default: '' },
+          status: { type: String, default: '' },
+          remarks: { type: String, default: '' },
           by: String,
           at: { type: Date, default: () => new Date() },
         },

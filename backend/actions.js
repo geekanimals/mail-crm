@@ -77,6 +77,7 @@ export const ScheduledEmail = model(
       kind: { type: String, enum: ['later', 'winback', 'after_meeting', 'referral'], default: 'later' },
       sendAt: { type: Date, index: true },
       subject: String, // a first email in a new thread (referral); later ones are "Re:" the thread
+      ownSubject: { type: Boolean, default: false }, // FFU set by status: goes with its own subject even in the thread
       body: String,
       cc: [String], // e.g. the person who referred them
       nextBodies: [String], // the follow-ups chosen at the same time (if there is no reply), in order
@@ -757,7 +758,7 @@ async function sendPlanned(s) {
   const replies = await Reply.find({ contact: contact._id, messageId: { $type: 'string' } }).sort({ receivedAt: 1 }).select('messageId receivedAt').lean();
   const threadIds = [...logs, ...replies].sort((a, b) => new Date(a.sentAt || a.receivedAt) - new Date(b.sentAt || b.receivedAt)).map((x) => x.messageId).filter(Boolean);
   const root = (logs[0]?.subject || s.subject || `${contact.company || 'Geek Creative Agency'}`).replace(/^(re:\s*)+/i, '');
-  const subject = logs.length ? `Re: ${root}` : s.subject || root; // a first email (referral) starts its own thread
+  const subject = s.ownSubject && s.subject ? s.subject : logs.length ? `Re: ${root}` : s.subject || root; // a first email (referral) starts its own thread; an FFU keeps the subject written for it
   const W = await w();
   const trackingId = crypto.randomBytes(16).toString('hex');
   const email = buildEmail(contact, subject, s.body, trackingId, prev, { signature: !W.hasSignature(s.body) });

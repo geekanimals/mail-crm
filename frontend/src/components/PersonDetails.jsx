@@ -59,6 +59,65 @@ const waHref = (n) => {
   const d = String(n).replace(/\D/g, '');
   return `https://wa.me/${d.length === 10 ? `91${d}` : d}`;
 };
+/** the lead status (the same list as the team sheet). FFU statuses need the date, subject and message: the email goes by itself */
+export function StatusBox({ id, ls, onSaved }) {
+  const pick = () => ({ status: ls.now || '', date: ls.date ? new Date(new Date(ls.date).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : '', subject: ls.subject || '', message: ls.message || '' });
+  const [f, setF] = useState(pick);
+  const [busy, setBusy] = useState(false);
+  const [today] = useState(() => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10));
+  const ffu = (ls.ffu || []).includes(f.status);
+  const isLi = f.status === 'LinkedIn FFU';
+  const changed = f.status !== (ls.now || '') || (ffu && (f.date !== pick().date || f.subject !== (ls.subject || '') || f.message !== (ls.message || '')));
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const r = await api(`/api/contacts/${id}/lead-status`, { method: 'PUT', body: f });
+      notify(`Status: ${r.now || 'none'}${ffu ? ` · follow-up on ${new Date(f.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}`);
+      onSaved?.();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="st-box" onSubmit={save}>
+      <div className="st-row">
+        <label className="field st-pick">
+          Status
+          <select value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })}>
+            <option value="">No status yet</option>
+            {(ls.list || []).map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </label>
+        {ffu && (
+          <label className="field st-date">
+            FFU date *
+            <input type="date" required min={today} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+          </label>
+        )}
+        <button className="btn sm" disabled={busy || !changed}>{busy ? 'Saving…' : 'Save status'}</button>
+      </div>
+      {ffu && (
+        <>
+          {!isLi && (
+            <label className="field">
+              FFU subject *
+              <input required maxLength={300} value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} placeholder="Subject of the follow-up email" />
+            </label>
+          )}
+          <label className="field">
+            FFU message *
+            <textarea required rows={5} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} placeholder={isLi ? 'What to send them on LinkedIn on that day' : 'Hi …'} />
+          </label>
+          <small className="muted">{isLi ? 'On the FFU date this shows on the LinkedIn board as due (LinkedIn messages are sent by hand).' : 'The email goes by itself on the FFU date at 10 AM, from the follow-up mailbox (signature added).'}</small>
+        </>
+      )}
+      {ls.by && ls.at && <small className="muted">Last set by {ls.by}, {date(ls.at)}</small>}
+    </form>
+  );
+}
+
 export const Value = ({ v }) => (isUrl(v) ? <a href={v.trim()} target="_blank" rel="noopener noreferrer" className="ct-link">{v.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)} <LuExternalLink /></a> : <span>{v}</span>);
 
 
@@ -197,6 +256,8 @@ export default function PersonDetails({ id, inline = false, onClose, onChanged, 
           ))}
         </div>
       )}
+      {show('overview') && !edit && open.leadStatus && <StatusBox key={`${open.leadStatus.now}|${open.leadStatus.at || ''}`} id={oc._id} ls={open.leadStatus} onSaved={() => (load(), onChanged?.())} />}
+
       {show('overview') && oc.status === 'bounced' && (
         <div className="ct-bounce-box">
           <b>Why the email bounced: {oc.bounce?.reason || 'reason not found yet'}</b>
@@ -464,6 +525,11 @@ export const ctCss = `
 .fu-tag { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 99px; }
 .fu-tag.paused { background: #fef3c7; color: #b45309; }
 .ct-actions .fu-play { color: var(--c-700); font-weight: 600; }
+.st-box { background: rgba(255,255,255,.7); border: 1px solid rgba(148,163,184,.25); border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; margin: 4px 0 6px; }
+.st-row { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; }
+.st-pick { flex: 1 1 260px; min-width: 220px; }
+.st-date { flex: 0 0 180px; }
+.st-box textarea { resize: vertical; }
 .fu-panel { background: rgba(255,255,255,.65); border: 1px solid rgba(148,163,184,.25); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
 .ct-overlay { position: fixed; inset: 0; background: rgba(14,42,51,.2); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 40; display: flex; justify-content: flex-end; }
 .ct-panel { background: rgba(255,255,255,.9); backdrop-filter: blur(30px) saturate(180%); -webkit-backdrop-filter: blur(30px) saturate(180%); border-left: 1px solid rgba(255,255,255,.8); box-shadow: -20px 0 60px rgba(30,41,99,.15); width: 520px; max-width: 100%; height: 100%; overflow-y: auto; padding: 22px; display: flex; flex-direction: column; gap: 10px; }

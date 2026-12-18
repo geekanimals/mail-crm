@@ -29,7 +29,13 @@ const contactSchema = new Schema(
     outcome: { type: String, enum: [null, 'later', 'not_interested', 'no_reply'], default: null }, // decided in Needs you
     outcomeReason: { type: String, default: null },
     outcomeAt: Date,
-    laterAt: Date, // future follow-up date
+    laterAt: Date, // future follow-up date (FFU date)
+    // lead status chosen by hand in the CRM or the team sheet (lead-status.js); the newest of this and what the CRM saw wins
+    leadStatus: { type: String, default: '' },
+    leadStatusAt: Date,
+    leadStatusBy: { type: String, default: '' },
+    ffuSubject: { type: String, default: '' }, // the future follow-up email (sent on laterAt)
+    ffuBody: { type: String, default: '' },
     source: { type: String, default: '' }, // which file / sheet it came from
     // every column from the uploaded sheet, exactly as it was (A to Z)
     fields: [{ _id: false, k: String, v: String }],
@@ -66,9 +72,7 @@ export const STAGES = ['cold', 'hot', 'opportunity', 'account', 'old_client', 'l
 export const STAGE_RANK = { cold: 0, hot: 1, opportunity: 2, later: 2.5, not_interested: 2.5, account: 3, old_client: 3 };
 export const companyKey = (name) =>
   String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/\b(pvt|private|ltd|limited|llp|inc|co)\b\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
-export const Company = model(
-  'Company',
-  new Schema(
+const companySchema = new Schema(
     {
       name: { type: String, required: true, trim: true },
       key: { type: String, unique: true }, // name in lowercase, used to avoid duplicates
@@ -77,6 +81,7 @@ export const Company = model(
       location: { type: String, default: '' },
       linkedin: { type: String, default: '' },
       stage: { type: String, enum: STAGES, default: 'cold', index: true },
+      stageAt: Date, // when the stage last changed
       owner: { type: String, default: '' }, // team member responsible
       driveFolder: { type: String, default: '' }, // Google Drive folder with all its files (made by the sheet sync)
       source: { type: String, default: '' },
@@ -114,8 +119,11 @@ export const Company = model(
       ],
     },
     { timestamps: true }
-  )
-);
+  );
+companySchema.pre('save', function () {
+  if (this.isModified('stage')) this.stageAt = new Date();
+});
+export const Company = model('Company', companySchema);
 
 /* ---------- logins for team members and clients (the admin login stays in .env) ---------- */
 // A team member's position decides what they can open. Super Admin, Software Developer and HR get the whole CRM

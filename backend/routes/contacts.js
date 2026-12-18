@@ -221,7 +221,20 @@ router.get(
     }
     const followUp = (await followUpInfo([contact]))[String(contact._id)] || null;
     const { phoneList } = await import('../phones.js');
-    res.json({ contact, phones: phoneList(contact), emails, manual, replies: replies.map((r) => ({ ...r, snippet: newText(r.snippet) || r.snippet })), planned, followUp });
+    const { LEAD_STATUSES, FFU_STATUSES, statusOfOne } = await import('../lead-status.js');
+    const leadStatus = { now: await statusOfOne(contact), list: LEAD_STATUSES, ffu: FFU_STATUSES, date: contact.laterAt || null, subject: contact.ffuSubject || '', message: contact.ffuBody || '', by: contact.leadStatusBy || '', at: contact.leadStatusAt || null };
+    res.json({ contact, phones: phoneList(contact), emails, manual, replies: replies.map((r) => ({ ...r, snippet: newText(r.snippet) || r.snippet })), planned, followUp, leadStatus });
+  })
+);
+
+// lead status chosen by hand (the same list as the team sheet); FFU statuses need date + subject + message
+router.put(
+  '/:id/lead-status',
+  ah(async (req, res) => {
+    const { setLeadStatus, statusOfOne } = await import('../lead-status.js');
+    const by = req.role === 'admin' && !req.full ? 'Admin' : req.user || 'Team';
+    const p = await setLeadStatus(checkId(req.params.id), req.body?.status, { ffu: { date: req.body?.date, subject: req.body?.subject, message: req.body?.message }, by });
+    res.json({ ok: true, now: await statusOfOne(p) });
   })
 );
 
