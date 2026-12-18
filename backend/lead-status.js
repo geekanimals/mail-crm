@@ -1,6 +1,6 @@
 // Lead status: one word for where a person is, the same in the CRM and in the team sheet.
 //   Email:      Email leads (replied) · Email leads - NI · Email referred someone · Email future follow ups
-//   Meeting:    Meeting to be done · Meeting done · Opportunity · Accounts
+//   Meeting:    Meeting to be done · Meeting done · Opportunity · Group created (stays in Opportunity) · Accounts
 //   After it:   After meeting NI · After meeting NR · After meeting FFU
 //   LinkedIn:   LinkedIn connect · LinkedIn leads · LinkedIn NI · LinkedIn referred someone · LinkedIn FFU
 //   Others (email bounce)
@@ -18,6 +18,7 @@ export const LEAD_STATUSES = [
   'Meeting to be done',
   'Meeting done',
   'Opportunity',
+  'Group created',
   'Accounts',
   'After meeting NI',
   'After meeting NR',
@@ -31,7 +32,7 @@ export const LEAD_STATUSES = [
 ];
 export const FFU_STATUSES = ['Email future follow ups', 'After meeting FFU', 'LinkedIn FFU'];
 /** people with these statuses show in the sheet's Opportunity tab (with everyone whose company is an Opportunity) */
-export const OPPORTUNITY_STATUSES = ['Meeting done', 'Opportunity', 'After meeting NI', 'After meeting NR', 'After meeting FFU'];
+export const OPPORTUNITY_STATUSES = ['Meeting done', 'Opportunity', 'Group created', 'After meeting NI', 'After meeting NR', 'After meeting FFU'];
 const ACCOUNT = ['account', 'old_client'];
 const t = (d) => (d ? new Date(d).getTime() || 0 : 0);
 const actions = () => import('./actions.js');
@@ -184,7 +185,7 @@ export async function setLeadStatus(contact, status, { ffu = {}, by = 'admin', f
     if (['Email leads', 'Email referred someone', 'Meeting to be done', 'LinkedIn leads', 'LinkedIn referred someone'].includes(status)) {
       if (['later', 'not_interested'].includes(c.stage)) await moveTo('hot');
       else await bumpStage(c._id, 'hot');
-    } else if (['Meeting done', 'Opportunity'].includes(status)) {
+    } else if (['Meeting done', 'Opportunity', 'Group created'].includes(status)) {
       if (!ACCOUNT.includes(c.stage)) await moveTo('opportunity');
     } else if (status === 'Accounts') {
       if (!ACCOUNT.includes(c.stage)) await moveTo('account');
@@ -215,7 +216,7 @@ export async function setLeadStatus(contact, status, { ffu = {}, by = 'admin', f
 
   // Needs you: a question this status answers goes away
   const answers = ['reply', 'manual'];
-  if (['Meeting done', 'Opportunity', 'Accounts', 'After meeting NI', 'After meeting NR', 'After meeting FFU'].includes(status)) answers.push('meeting_outcome');
+  if (['Meeting done', 'Opportunity', 'Group created', 'Accounts', 'After meeting NI', 'After meeting NR', 'After meeting FFU'].includes(status)) answers.push('meeting_outcome');
   if (status) {
     await A.Action.updateMany(
       { contact: p._id, kind: { $in: answers }, status: 'open' },

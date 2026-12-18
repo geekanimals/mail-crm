@@ -190,9 +190,15 @@ async function tabRows(name) {
     const people = (await Contact.find({}).select('-messages -customBody -customSubject -phones').lean()).filter(inSheet);
     const ctx = await statusContext(people);
     for (const p of people) p._status = statusOf(p, ctx);
+    // each person is in one tab only: a lead leaves All Leads once it is an Opportunity, and leaves Opportunity once
+    // its company is an Account (the Accounts tab shows it then)
+    const coStage = (p) => ctx.companies.get(String(p.companyId || ''))?.stage || '';
+    const isAccount = (p) => ACCOUNT.includes(coStage(p));
+    const isOpp = (p) => !isAccount(p) && (OPPORTUNITY_STATUSES.includes(p._status) || p._status === 'Accounts' || coStage(p) === 'opportunity');
     if (name === 'All Leads') {
-      const sr = numbering(people);
-      return people
+      const leads = people.filter((p) => !isAccount(p) && !isOpp(p));
+      const sr = numbering(leads);
+      return leads
         .map((p) => {
           const c = ctx.companies.get(String(p.companyId || ''));
           const n = sr.get(String(p._id));
@@ -224,7 +230,7 @@ async function tabRows(name) {
     }
     // Opportunity: people after a meeting, or at a company that is an Opportunity
     const rows = people
-      .filter((p) => OPPORTUNITY_STATUSES.includes(p._status) || ctx.companies.get(String(p.companyId || ''))?.stage === 'opportunity')
+      .filter(isOpp)
       .map((p) => {
         const c = ctx.companies.get(String(p.companyId || ''));
         const m = ctx.meet.get(`p:${p._id}`) || ctx.meet.get(`c:${p.companyId}`) || null;
@@ -330,7 +336,7 @@ async function applyStatus(p, v, ctx, by) {
   const ffuChanged = FFU_STATUSES.includes(want) && (ffu.date !== dayOf(p.laterAt) || ffu.subject !== (p.ffuSubject || '') || ffu.message !== (p.ffuBody || ''));
   // the same word already, but its move in the CRM did not happen yet (e.g. the meeting date typed in the same row)
   const stage = p.companyId ? (await Company.findById(p.companyId).select('stage').lean())?.stage : null;
-  const pending = stage && ((['Meeting done', 'Opportunity'].includes(want) && !['opportunity', ...ACCOUNT].includes(stage)) || (want === 'Accounts' && !ACCOUNT.includes(stage)));
+  const pending = stage && ((['Meeting done', 'Opportunity', 'Group created'].includes(want) && !['opportunity', ...ACCOUNT].includes(stage)) || (want === 'Accounts' && !ACCOUNT.includes(stage)));
   if (want === now && !ffuChanged && !pending) return { changed: 0 };
   if (!want) {
     if (!p.leadStatus) return { changed: 0 };
