@@ -128,7 +128,7 @@ export const Company = model('Company', companySchema);
 /* ---------- logins for team members and clients (the admin login stays in .env) ---------- */
 // A team member's position decides what they can open. Super Admin, Software Developer and HR get the whole CRM
 // (like the admin) and still have their own employee portal; the others get the employee portal.
-// HR Intern: the employee portal + uploading fresh leads + looking at Contacts, nothing else of the CRM.
+// HR Intern: the employee portal + uploading fresh leads + looking at Contacts + the Team Sheet, nothing else of the CRM.
 export const POSITIONS = [
   ['super_admin', 'Super Admin'],
   ['software_developer', 'Software Developer'],

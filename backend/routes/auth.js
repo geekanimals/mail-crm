@@ -110,9 +110,10 @@ export function requireAdmin(req, res, next) {
   next();
 }
 
-// HR Intern: only these calls of the admin side - see the contact list, and upload a file of fresh leads.
+// HR Intern: only these calls of the admin side - see the contact list, upload a file of fresh leads, and the Team Sheet's link.
+// (Google itself lets them edit the sheet: its script shares it with every active team login.)
 // Everything else (edit, delete, follow-ups, one person's emails, campaigns, settings ...) stays with the admin.
-const INTERN_CALLS = ['GET /api/contacts', 'POST /api/contacts/import', 'GET /api/campaigns/defaults'];
+const INTERN_CALLS = ['GET /api/contacts', 'POST /api/contacts/import', 'GET /api/campaigns/defaults', 'GET /api/sheet-sync'];
 export function requireAdminOrIntern(req, res, next) {
   if (req.role === 'admin') return next();
   const call = `${req.method} ${(req.baseUrl + req.path).replace(/\/+$/, '')}`;
@@ -126,7 +127,7 @@ router.get('/me', requireAuth, (req, res) =>
     user: req.user,
     role: req.role,
     email: req.account?.email,
-    intern: isIntern(req.account), // HR Intern: Upload leads + Contacts (view only), and their own portal
+    intern: isIntern(req.account), // HR Intern: Upload leads + Contacts (view only) + Team Sheet, and their own portal
     full: Boolean(req.full), // a team member with the whole CRM (they also have their own portal)
     position: req.account ? POSITIONS.find(([k]) => k === req.account.position)?.[1] || '' : '',
     mustChangePassword: Boolean(req.account?.mustChangePassword),

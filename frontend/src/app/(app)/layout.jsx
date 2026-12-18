@@ -32,10 +32,11 @@ const MENU = [
   ['/settings', 'Settings', LuSettings],
 ];
 
-// HR Intern: only these two pages
+// HR Intern: only these pages
 const INTERN_MENU = [
   ['/import', 'Upload leads', LuUpload],
   ['/contacts', 'Contacts', LuUsers],
+  ['/sheet', 'Team Sheet', LuSheet],
 ];
 
 export default function AppLayout({ children }) {
@@ -53,7 +54,7 @@ export default function AppLayout({ children }) {
   const [now, setNow] = useState(0);
   const bellRef = useRef(null);
   const [mine, setMine] = useState(null); // a team member with the whole CRM: their position and a link to their portal
-  const [intern, setIntern] = useState(false); // HR Intern: Upload leads + Contacts only
+  const [intern, setIntern] = useState(false); // HR Intern: Upload leads, Contacts and Team Sheet only
   const access = useMemo(() => ({ intern }), [intern]);
 
   useEffect(() => {

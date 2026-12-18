@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
-  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
+  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
 } from 'react-icons/lu';
 import { Avatar } from '@/lib/hr';
 import { api } from '@/lib/api';
@@ -119,6 +119,7 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
           <>
             <Link className="es-crm" href="/import" title="Upload leads"><LuUpload /><span>Upload leads</span></Link>
             <Link className="es-crm" href="/contacts" title="Contacts"><LuUsers /><span>Contacts</span></Link>
+            <Link className="es-crm" href="/sheet" title="Team Sheet"><LuSheet /><span>Team Sheet</span></Link>
           </>
         )}
         <div className="es-me">

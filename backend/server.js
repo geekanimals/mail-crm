@@ -93,7 +93,7 @@ app.use('/api/hr', ...admin, hrRoutes);
 app.use('/api/newsletter', ...admin, newsletterRoutes);
 app.use('/api/linkedin', ...admin, linkedinRoutes); // LinkedIn follow-ups board
 app.use('/api/documents', ...admin, documentRoutes);
-app.use('/api/sheet-sync', ...admin, sheetSyncStatus); // when the Google Sheet last synced
+app.use('/api/sheet-sync', ...adminOrIntern, sheetSyncStatus); // when the Google Sheet last synced
 app.use('/api/import-runs', ...admin, importRunRoutes); // data imports with undo (old sheet, invoice folders) // agreement -> estimate -> payment before an account
 app.use('/api/website-leads', requireAuth, websiteLeadRoutes); // admin: every form; an employee: the forms given to them (checked inside)
 app.use('/api', ...admin, dashboardRoutes);
