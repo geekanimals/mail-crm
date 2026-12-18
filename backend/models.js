@@ -159,6 +159,7 @@ export const User = model(
       active: { type: Boolean, default: true },
       lastLoginAt: Date,
       mustChangePassword: { type: Boolean, default: false },
+      passwordSkipped: { type: Boolean, default: false }, // signs in with Google and skipped setting a password: not asked again there
       photo: { type: String, default: '' }, // profile photo: id of an HrFile (image)
       // ---- employee (HR) details - team members only, filled by the admin ----
       employee: {

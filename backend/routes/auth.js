@@ -66,7 +66,7 @@ router.post('/google', googleLimit, async (req, res, next) => {
     if (!user || !user.active) return res.status(403).json({ error: `${email} is not registered in Geek CRM. Ask the admin to add this email, or sign in with your ID and password.` });
     user.lastLoginAt = new Date();
     await user.save();
-    res.json({ token: sign({ sub: String(user._id), role: user.role }), user: user.name, role: hasFullAccess(user) ? 'admin' : user.role, mustChangePassword: false });
+    res.json({ token: sign({ sub: String(user._id), role: user.role, via: 'google' }), user: user.name, role: hasFullAccess(user) ? 'admin' : user.role, mustChangePassword: false });
   } catch (e) {
     next(e);
   }
@@ -92,6 +92,10 @@ export async function requireAuth(req, res, next) {
     if (!user || !user.active || user.role !== p.role) throw new Error();
     req.user = user.name;
     req.role = user.role;
+    // signed in with Google: setting a password is optional, and once skipped it is not asked again
+    // (an ID + password login still has to replace the password the admin made)
+    req.google = p.via === 'google';
+    if (req.google && user.passwordSkipped) user.mustChangePassword = false;
     req.account = user;
     // Super Admin / Software Developer / HR: the whole CRM like the admin; their own portal stays an employee's
     if (hasFullAccess(user)) {
@@ -133,6 +137,17 @@ router.get('/me', requireAuth, (req, res) =>
     mustChangePassword: Boolean(req.account?.mustChangePassword),
   })
 );
+
+// signed in with Google: skip setting a password (they keep using Google)
+router.post('/password/skip', requireAuth, async (req, res, next) => {
+  try {
+    if (!req.account || !req.google) return res.status(403).json({ error: 'Please set your own password first' });
+    await User.updateOne({ _id: req.account._id }, { $set: { passwordSkipped: true } });
+    res.json({ ok: true });
+  } catch (e) {
+    next(e);
+  }
+});
 
 // team members and clients change their own password (the admin password stays in .env)
 router.post('/password', loginLimit.slice(0, 1), requireAuth, async (req, res, next) => {

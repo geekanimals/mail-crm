@@ -58,6 +58,15 @@ export default function PortalPage() {
     setRole(null);
     router.replace('/login');
   };
+  // signed in with Google: no password needed
+  const skipPassword = async () => {
+    try {
+      await api('/api/auth/password/skip', { method: 'POST' });
+      load();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
   const tick = async (accountId, t) => {
     try {
       await api(`/api/portal/tasks/${accountId}/${t._id}`, { method: 'PUT', body: { done: !t.done } });
@@ -161,8 +170,19 @@ export default function PortalPage() {
           <p className="pt-muted">Loading…</p>
         ) : me.mustChangePassword ? (
           <section className="pt-card">
-            <h2>Welcome, {me.name}! Please set your own password</h2>
-            <p className="pt-muted">For your safety, choose a new password before you start. Only you will know it.</p>
+            {me.google ? (
+              <>
+                <h2>Welcome, {me.name}!</h2>
+                <p className="pt-muted">You signed in with Google, so you don&apos;t need a password. Skip this and use &quot;Continue with Google&quot; every time.</p>
+                <div className="em-row" style={{ margin: '16px 0 28px' }}><button className="pt-btn solid" onClick={skipPassword}>Skip, I&apos;ll use Google</button></div>
+                <h3 className="pt-sub">Or set a password too (optional)</h3>
+              </>
+            ) : (
+              <>
+                <h2>Welcome, {me.name}! Please set your own password</h2>
+                <p className="pt-muted">For your safety, choose a new password before you start. Only you will know it.</p>
+              </>
+            )}
             <PasswordForm first onDone={load} />
           </section>
         ) : null}
