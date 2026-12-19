@@ -268,7 +268,7 @@ async function tabRows(name) {
           updatedAt: stamp(p.updatedAt, p.leadStatusAt, m?.updatedAt, c?.stageAt),
         };
       });
-    return numberRows(rows);
+    return steadyRows(rows, new Map(people.map((p) => [`p:${p._id}`, field(p, TYPED)])));
   }
   if (name === 'Accounts') {
     const cos = await Company.find({ stage: { $in: ACCOUNT } }).lean();
@@ -324,6 +324,23 @@ async function tabRows(name) {
     return numberRows(rows);
   }
   throw fail(400, `Unknown tab "${name}"`);
+}
+/**
+ * Opportunity: the numbers stay as the team knows them. A row keeps its place, and whoever comes in is added at the end
+ * (the order is remembered in the settings). Only when someone leaves the tab do the numbers after them move up.
+ */
+async function steadyRows(rows, typed) {
+  const key = 'sheetOrder:Opportunity';
+  const saved = await getSetting(key, null);
+  const at = new Map((saved || []).map((id, i) => [id, i]));
+  const old = rows.filter((r) => at.has(r.id)).sort((a, b) => at.get(a.id) - at.get(b.id));
+  // new ones: by date, then the ones typed in the sheet in the order they were typed
+  const rank = (r) => (typed.get(r.id) ? `1${typed.get(r.id)}` : `0${r.sortKey || '9'}`);
+  const fresh = rows.filter((r) => !at.has(r.id)).sort((a, b) => rank(a).localeCompare(rank(b)) || a.id.localeCompare(b.id));
+  const all = [...old, ...fresh];
+  const ids = all.map((r) => r.id);
+  if (!saved || ids.join() !== saved.join()) await setSetting(key, ids);
+  return all.map((r, i) => ({ id: r.id, order: (i + 1) * 1000, values: { 'Sr. No': String(i + 1), ...r.values }, updatedAt: r.updatedAt }));
 }
 /** the other tabs: numbered 1, 2, 3 … in date order */
 function numberRows(rows) {
@@ -635,6 +652,21 @@ async function applyInvoiceRow(r) {
   return { id: `i:${deal._id}:${x._id}`, changed: changes };
 }
 
+/** Google reads "+91 99..." as a sum: the cell then says #ERROR! or a minus number. Such a cell is never saved over the real one */
+const PHONE_COLS = ['Mobile', 'Contact', 'Mobile No'];
+function withoutBroken(r) {
+  const values = {};
+  const bad = [];
+  for (const [k, x] of Object.entries(r?.values || {})) {
+    const t = str(x, 60);
+    if (/^#(ERROR!|REF!|VALUE!|NAME\?|N\/A|DIV\/0!|NUM!|NULL!)/.test(t) || /^Loading\.\.\.$/.test(t)) bad.push(k);
+    else if (PHONE_COLS.includes(k) && /^-\d{5,}$/.test(t)) bad.push(k);
+    else values[k] = x;
+  }
+  const phone = bad.some((k) => PHONE_COLS.includes(k));
+  return { r: { ...r, values }, broken: bad.length ? `${bad.join(', ')} not saved: the sheet could not read it.${phone ? " Type the number without +, or with a ' in front: '+91 98765 43210" : ''}` : '' };
+}
+
 /* ---------------- routes ---------------- */
 const router = Router();
 router.use(guard);
@@ -664,9 +696,15 @@ router.post(
     if (!tabOf(name)) throw fail(400, `Unknown tab "${name}"`);
     const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 500) : [];
     const out = [];
-    for (const r of rows) {
+    for (const row of rows) {
+      const { r, broken } = withoutBroken(row);
       try {
+        if (broken && r.id && !Object.keys(r.values).length) {
+          out.push({ key: r.key, id: r.id, changed: 0, note: broken });
+          continue;
+        }
         const done = name === 'Accounts' ? await applyAccountRow(r) : name === 'Estimates' ? await applyEstimateRow(r) : name === 'Invoice' ? await applyInvoiceRow(r) : await applyPersonRow(name, r);
+        if (broken) done.note = [done.note, broken].filter(Boolean).join('\n');
         out.push({ key: r.key, ...done });
       } catch (e) {
         out.push({ key: r.key, skip: e.message });
