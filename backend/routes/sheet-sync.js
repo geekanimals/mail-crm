@@ -107,6 +107,22 @@ const setField = (p, k, v) => {
   else list.push({ k, v });
   p.fields = list;
 };
+// a person the team typed in the Opportunity tab stays there (field TYPED = when), also without a Status, until a status
+// that belongs to All Leads is picked later
+const TYPED = 'Typed in Opportunity';
+const STAY = [...OPPORTUNITY_STATUSES, 'Meeting to be done'];
+const typedHere = (p) => {
+  const at = field(p, TYPED);
+  return !!at && (!p.leadStatus || STAY.includes(p.leadStatus) || !(new Date(p.leadStatusAt) > new Date(at)));
+};
+/** the Email cell: one address, or the first one when several were typed (the rest are named in the note) */
+function emailCell(v) {
+  const one = validEmail(v);
+  if (one || !str(v)) return { email: one, note: '' };
+  const all = [...new Set(str(v).split(/[\s,;/|]+/).map(validEmail).filter(Boolean))];
+  if (!all.length) return { email: null, note: `"${str(v, 100)}" is not an email address` };
+  return { email: all[0], note: all.length > 1 ? `One person has one email here: ${all[0]} is used. Add ${all.slice(1).join(', ')} in a row of its own.` : '' };
+}
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /* ---------------- dates: everything is kept as YYYY-MM-DD (the sheet shows it as a real date) ---------------- */
@@ -205,7 +221,7 @@ async function tabRows(name) {
     // its company is an Account (the Accounts tab shows it then)
     const coStage = (p) => ctx.companies.get(String(p.companyId || ''))?.stage || '';
     const isAccount = (p) => ACCOUNT.includes(coStage(p));
-    const isOpp = (p) => !isAccount(p) && (OPPORTUNITY_STATUSES.includes(p._status) || p._status === 'Accounts' || coStage(p) === 'opportunity');
+    const isOpp = (p) => !isAccount(p) && (OPPORTUNITY_STATUSES.includes(p._status) || p._status === 'Accounts' || coStage(p) === 'opportunity' || typedHere(p));
     if (name === 'All Leads') {
       const leads = people.filter((p) => !isAccount(p) && !isOpp(p));
       const sr = numbering(leads);
@@ -326,7 +342,7 @@ async function personFor(r, v, { make = true } = {}) {
     const p = await Contact.findById(idv);
     return p ? { p } : { skip: 'Not in the CRM any more (deleted there)' };
   }
-  const email = validEmail(v.Email);
+  const email = emailCell(v.Email).email;
   let p = email ? await Contact.findOne({ email }) : null;
   const name = str(v.Name, 120);
   const company = str(v.Company || v['Brand name'], 200);
@@ -382,7 +398,9 @@ async function linkReferral(p, v, r) {
 }
 
 async function applyPersonRow(tab, r) {
-  const v = r.values || {};
+  let v = r.values || {};
+  // a new row: its empty cells say nothing (they must not empty a person who is in the CRM already)
+  if (!r.id) v = Object.fromEntries(Object.entries(v).filter(([, x]) => str(x) !== ''));
   const val = (k, max = 500) => str(v[k], max);
   const edited = new Date(r.editedAt || Date.now());
   const found = await personFor(r, v);
@@ -404,7 +422,7 @@ async function applyPersonRow(tab, r) {
     const d = parseDay(v['Lead Date']) || val('Lead Date', 60);
     if (d !== (parseDay(p.leadDate) || p.leadDate || '')) (p.leadDate = d), changes++;
   }
-  const email = validEmail(v.Email);
+  const { email, note: emailNote } = emailCell(v.Email);
   if (email && email !== p.email && !(await Contact.exists({ email, _id: { $ne: p._id } }))) (p.email = email), changes++;
   for (const k of ['Remarks', 'Email/Linkedin Sent Date']) {
     if (!(k in v)) continue;
@@ -451,7 +469,13 @@ async function applyPersonRow(tab, r) {
 
   const fresh = await Contact.findById(p._id);
   const st = await applyStatus(fresh, v, await statusContext([fresh]), 'Team sheet');
-  return { id: `p:${p._id}`, changed: changes + st.changed, ...(st.note ? { note: st.note } : {}) };
+  if (tab === 'Opportunity' && !r.id) {
+    const last = await Contact.findById(p._id);
+    setField(last, TYPED, new Date(Date.now() + 1000).toISOString());
+    await last.save();
+  }
+  const note = [emailNote, st.note].filter(Boolean).join('\n');
+  return { id: `p:${p._id}`, changed: changes + st.changed, ...(note ? { note } : {}) };
 }
 
 async function applyAccountRow(r) {
