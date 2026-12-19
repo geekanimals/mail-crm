@@ -10,7 +10,11 @@
  *   (type a new row with 5.1 and the person is added to row 5's company as a referral).
  * - Status is a dropdown. Future follow ups need FFU Date, FFU Subject and FFU Message (the email goes by itself on the day).
  * - Dates are real dates: edit them by hand and the CRM keeps your date.
- * - Edit any cell and the CRM is updated within 5 minutes; CRM changes come back every 5 minutes. The latest edit wins.
+ * - Edit any cell and the CRM is updated within 5 minutes; CRM changes come back every 5 minutes.
+ *   Only the cells that really changed are written, on both sides: a cell someone typed in is never replaced before the CRM
+ *   has taken it. If the CRM cannot take it, it stays as typed, with a note that says why.
+ * - Links in Meeting Notes / Remarks are kept. Extra columns the team adds at the right are never touched.
+ * - Rows are not moved around by the sync. "Geek CRM > Put rows in order" sorts them by Sr. No.
  * - Only people with an active login in the Geek CRM (Employees page) can open or edit this sheet and the account
  *   folders; nobody else can even view it. The list follows the CRM by itself.
  * - Accounts: a Drive folder each ("Drive Folder" column); CRM files are copied in, and files the team adds are read
@@ -21,12 +25,15 @@ var PARENT_FOLDER = 'Geek CRM - Accounts';
 var AUTO = ['Last Updated', 'CRM ID', 'Order', 'Edited']; // filled by the sync, never sent to the CRM
 var HIDDEN = ['CRM ID', 'Order', 'Edited'];
 var TIME_LIMIT_MS = 5 * 60 * 1000;
+var STORE = '_CRM sync (do not edit)'; // hidden tab: what each row looked like at the last sync
+var MAX_CELLS = 400; // cells written per tab in one sync (the rest in the next one)
 
 /* ---------------- menu + setup ---------------- */
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Geek CRM')
     .addItem('Sync now', 'syncNow')
+    .addItem('Put rows in order', 'sortRows')
     .addItem('Set up', 'setup')
     .addItem('Sync status', 'showStatus')
     .addToUi();
@@ -42,10 +49,10 @@ function setup() {
   if (url.getResponseText().trim()) props.setProperty('CRM_URL', url.getResponseText().trim().replace(/\/+$/, ''));
   if (secret.getResponseText().trim()) props.setProperty('SECRET', secret.getResponseText().trim());
   if (!props.getProperty('CRM_URL') || !props.getProperty('SECRET')) return ui.alert('The CRM address and the secret are both needed.');
-  ['SHARED', 'SHARED_AT', 'NOTES', 'TEAM'].forEach(function (k) {
+  ['SHARED', 'SHARED_AT', 'NOTES', 'TEAM', 'RULES_AT', 'DRIVE_AT'].forEach(function (k) {
     props.deleteProperty(k);
   });
-  props.setProperty('LAST_PUSH', new Date().toISOString());
+  if (!props.getProperty('LAST_PUSH')) props.setProperty('LAST_PUSH', new Date().toISOString());
 
   var cfg = api_('get', '/tabs');
   var ss = SpreadsheetApp.getActive();
@@ -62,7 +69,6 @@ function setup() {
     ScriptApp.deleteTrigger(tr);
   });
   ScriptApp.newTrigger('sync').timeBased().everyMinutes(5).create();
-  ScriptApp.newTrigger('onEditStamp').forSpreadsheet(ss).onEdit().create();
   ui.alert('Set up done. The first sync brings every lead, opportunity, account, estimate and invoice from the CRM (about a minute). Starting it now.');
   sync();
 }
@@ -111,182 +117,409 @@ function syncNow() {
   showStatus();
 }
 
-/* ---------------- an edit stamps the row (so it is sent to the CRM) ---------------- */
-function onEditStamp(e) {
-  var r = e.range;
-  var sh = r.getSheet();
-  if (r.getRow() < 2) return;
-  var tabs = JSON.parse(PropertiesService.getScriptProperties().getProperty('TABS') || '[]');
-  if (tabs.indexOf(sh.getName()) < 0) return;
-  var H = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-  var edited = H.indexOf('Edited') + 1;
-  if (!edited) return;
-  var first = r.getColumn();
-  var last = first + r.getNumColumns() - 1;
-  var real = false;
-  for (var c = first; c <= last; c++) if (AUTO.indexOf(String(H[c - 1])) < 0) real = true;
-  if (!real) return;
-  var now = new Date();
-  var vals = [];
-  for (var i = 0; i < r.getNumRows(); i++) vals.push([now]);
-  sh.getRange(r.getRow(), edited, r.getNumRows(), 1).setValues(vals);
+/** menu: sort every tab by its Sr. No (whole rows, with their links and extra columns) */
+function sortRows() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return SpreadsheetApp.getUi().alert('A sync is running. Try again in a minute.');
+  try {
+    var tabs = JSON.parse(PropertiesService.getScriptProperties().getProperty('TABS') || '[]');
+    tabs.forEach(function (name) {
+      var sh = SpreadsheetApp.getActive().getSheetByName(name);
+      if (!sh || sh.getLastRow() < 3) return;
+      var c = index_(sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0])['Order'];
+      if (c !== undefined) sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).sort({ column: c + 1, ascending: true });
+    });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
-/* ---------------- the sync ---------------- */
+/** not used any more: kept so an old trigger of the first version does not fail */
+function onEditStamp() {}
+
+/* ---------------- the sync ----------------
+ * The hidden store tab keeps, for every row, the value each cell had when the sheet and the CRM last agreed ("base").
+ *   cell differs from base  -> a person changed it: it goes to the CRM
+ *   CRM differs from base   -> the CRM changed it: it goes in the cell
+ * So an edit is found by itself, whoever made it and however (typing, paste, phone), and it can not be lost.
+ */
 function sync() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   var started = Date.now();
   var props = PropertiesService.getScriptProperties();
   var log = [];
+  var ss = SpreadsheetApp.getActive();
+  var store = null;
   try {
     if (!props.getProperty('CRM_URL') || !props.getProperty('SECRET')) throw new Error('Not set up: use Geek CRM > Set up');
     var cfg = api_('get', '/tabs');
     props.setProperty('TABS', JSON.stringify(cfg.tabs.map(function (t) { return t.name; })));
-    var ss = SpreadsheetApp.getActive();
     var startIso = new Date().toISOString();
-    var notes = JSON.parse(props.getProperty('NOTES') || '{}');
+    store = storeRead_(ss);
+    var rulesDue = Date.now() - Number(props.getProperty('RULES_AT') || 0) > 60 * 60 * 1000;
+    var sent = {};
+    var made = {};
     cfg.tabs.forEach(function (t) {
       var sh = ss.getSheetByName(t.name);
       if (!sh) {
         sh = ss.insertSheet(t.name);
         layout_(sh, t);
-      }
-      log.push(t.name + ': ' + push_(sh, t, props, notes));
+        made[t.name] = true;
+      } else if (rulesDue) rules_(sh, t);
+      sent[t.name] = { cells: {}, held: {}, tried: {} };
+      log.push(t.name + ': ' + push_(sh, t, props, store, sent[t.name]));
     });
     props.setProperty('LAST_PUSH', startIso);
     cfg.tabs.forEach(function (t) {
-      var sh = ss.getSheetByName(t.name);
-      log.push(t.name + ': ' + pull_(sh, t, startIso, notes));
-      rules_(sh, t);
+      log.push(t.name + ': ' + pull_(ss.getSheetByName(t.name), t, store, sent[t.name]));
     });
-    props.setProperty('NOTES', JSON.stringify(notes));
+    storeWrite_(ss, store);
+    store = null;
+    if (rulesDue) props.setProperty('RULES_AT', String(Date.now()));
     var shared = share_();
     if (shared) log.push(shared);
-    log.push(drive_(ss.getSheetByName('Accounts'), started));
+    // the Drive folders are slow to read: every 30 minutes is enough (Google limits a script's time per day)
+    if (Date.now() - Number(props.getProperty('DRIVE_AT') || 0) > 29 * 60 * 1000) {
+      log.push(drive_(ss.getSheetByName('Accounts'), started));
+      props.setProperty('DRIVE_AT', String(Date.now()));
+    }
     props.setProperty('LAST_RESULT', log.join('\n'));
   } catch (err) {
     props.setProperty('LAST_RESULT', 'Stopped: ' + err.message);
+    if (store) storeWrite_(ss, store); // what was done so far is remembered
   } finally {
     props.setProperty('LAST_RUN', new Date().toString());
     lock.releaseLock();
   }
 }
 
-/** rows edited in the tab since the last sync (and new rows) go to the CRM */
-function push_(sh, t, props, notes) {
-  var lastPush = new Date(props.getProperty('LAST_PUSH') || 0);
-  var data = sh.getDataRange().getValues();
-  if (data.length < 2) return 'nothing to send';
-  var ci = index_(data[0]);
-  if (ci['CRM ID'] === undefined || ci['Edited'] === undefined) return 'columns missing: use Geek CRM > Set up';
-  var bySr = {};
-  for (var i = 1; i < data.length; i++) if (data[i][ci['CRM ID']]) bySr[String(data[i][ci['Sr. No']]).trim()] = data[i][ci['CRM ID']];
-  var rows = [];
-  for (i = 1; i < data.length; i++) {
-    var row = data[i];
-    var id = row[ci['CRM ID']];
-    var ed = row[ci['Edited']];
-    var edited = ed instanceof Date ? ed : ed ? new Date(ed) : null;
-    var filled = t.headers.some(function (h) {
-      return AUTO.indexOf(h) < 0 && h !== 'Sr. No' && ci[h] !== undefined && String(row[ci[h]]).trim() !== '';
-    });
-    var isNew = !id && filled;
-    if (!(edited && edited > lastPush) && !isNew) continue;
-    var values = {};
-    t.headers.forEach(function (h) {
-      if (AUTO.indexOf(h) < 0 && (t.readOnly || []).indexOf(h) < 0 && ci[h] !== undefined) values[h] = cell_(row[ci[h]]);
-    });
-    var sr = String(row[ci['Sr. No']] || '').trim();
-    var parent = /^\d+\.\d+$/.test(sr) ? bySr[sr.split('.')[0]] || '' : '';
-    rows.push({ key: i + 1, id: id || '', parentId: parent, values: values, editedAt: (edited || new Date()).toISOString() });
+/** the store: { "<tab>|<CRM ID>": { b: {column: value}, n: note } } */
+function storeRead_(ss) {
+  var sh = ss.getSheetByName(STORE);
+  var out = { rows: {}, text: {}, was: 0 };
+  if (!sh || !sh.getLastRow()) return out;
+  sh.getRange(1, 1, sh.getLastRow(), 2).getValues().forEach(function (r) {
+    if (!r[0]) return;
+    try {
+      out.rows[r[0]] = JSON.parse(r[1]);
+      out.was++;
+    } catch (e) {}
+  });
+  out.before = JSON.stringify(out.rows);
+  return out;
+}
+function storeWrite_(ss, store) {
+  if (JSON.stringify(store.rows) === store.before) return;
+  var sh = ss.getSheetByName(STORE);
+  if (!sh) {
+    sh = ss.insertSheet(STORE, ss.getSheets().length);
+    sh.hideSheet();
   }
+  var rows = Object.keys(store.rows).map(function (k) { return [k, JSON.stringify(store.rows[k])]; });
+  var last = sh.getLastRow();
+  if (rows.length) {
+    if (sh.getMaxRows() < rows.length) sh.insertRowsAfter(sh.getMaxRows(), rows.length - sh.getMaxRows());
+    sh.getRange(1, 1, rows.length, 2).setNumberFormat('@').setValues(rows);
+  }
+  if (last > rows.length) sh.getRange(rows.length + 1, 1, last - rows.length, 2).clearContent();
+}
+
+/** the tab as it is now: every row with each cell as plain text (a date as 2026-12-17, a link as "text https://…") */
+function readTab_(sh, t) {
+  var data = sh.getDataRange().getValues();
+  var ci = index_(data[0] || []);
+  var links = {};
+  (t.links || []).forEach(function (h) {
+    if (ci[h] !== undefined && data.length > 1) links[h] = sh.getRange(2, ci[h] + 1, data.length - 1, 1).getRichTextValues();
+  });
+  var rows = [];
+  for (var i = 1; i < data.length; i++) {
+    var cells = {};
+    var filled = false;
+    t.headers.forEach(function (h) {
+      if (AUTO.indexOf(h) >= 0 || ci[h] === undefined) return;
+      cells[h] = withLinks_(canon_(cell_(data[i][ci[h]])), links[h] && links[h][i - 1][0]);
+      if (h !== 'Sr. No' && cells[h] !== '') filled = true;
+    });
+    rows.push({ row: i + 1, id: String(data[i][ci['CRM ID']] || ''), cells: cells, filled: filled, raw: data[i] });
+  }
+  return { ci: ci, rows: rows };
+}
+function canon_(v) {
+  return String(v === null || v === undefined ? '' : v).replace(/\r\n?/g, '\n').trim();
+}
+function withLinks_(text, rich) {
+  if (!rich) return text;
+  var urls = [];
+  rich.getRuns().forEach(function (run) {
+    var u = run.getLinkUrl();
+    if (u && text.indexOf(u) < 0 && text.indexOf(u.replace(/\/$/, '')) < 0 && urls.indexOf(u) < 0) urls.push(u);
+  });
+  return urls.length ? canon_(text + ' ' + urls.join(' ')) : text;
+}
+/** the columns a person may change (not the number, not the read-only ones) */
+function columns_(t) {
+  return t.headers.filter(function (h) {
+    return AUTO.indexOf(h) < 0 && h !== 'Sr. No' && (t.readOnly || []).indexOf(h) < 0;
+  });
+}
+
+/** cells changed in the tab since the last sync (and new rows) go to the CRM */
+function push_(sh, t, props, store, sent) {
+  var tab = readTab_(sh, t);
+  var ci = tab.ci;
+  if (ci['CRM ID'] === undefined) return 'columns missing: use Geek CRM > Set up';
+  var cols = columns_(t);
+  var bySr = {};
+  tab.rows.forEach(function (r) { if (r.id) bySr[r.cells['Sr. No']] = r.id; });
+  var rows = [];
+  tab.rows.forEach(function (r) {
+    var values = {};
+    if (r.id) {
+      sent.cells[r.id] = r.cells;
+      var known = store.rows[t.name + '|' + r.id];
+      // first time with this script: a row still marked as edited by the old one is sent whole
+      var ed = !known && ci['Edited'] !== undefined ? r.raw[ci['Edited']] : '';
+      cols.forEach(function (h) {
+        if (r.cells[h] === undefined) return;
+        if (known ? r.cells[h] !== (known.b[h] || '') : ed) values[h] = r.cells[h];
+      });
+      (t.groups || []).forEach(function (g) {
+        if (g.some(function (h) { return values[h] !== undefined; })) g.forEach(function (h) { if (r.cells[h] !== undefined) values[h] = r.cells[h]; });
+      });
+      if (!Object.keys(values).length) return;
+      sent.tried[r.id] = values;
+      rows.push({ key: r.row, id: r.id, cells: true, values: values, editedAt: new Date().toISOString() });
+    } else if (r.filled) {
+      var sr = r.cells['Sr. No'] || '';
+      rows.push({ key: r.row, id: '', parentId: /^\d+\.\d+$/.test(sr) ? bySr[sr.split('.')[0]] || '' : '', values: r.cells, editedAt: new Date().toISOString() });
+    }
+  });
   if (!rows.length) return 'nothing new';
   var changed = 0, noted = 0;
   for (var s = 0; s < rows.length; s += 100) {
-    var res = api_('post', '/rows', { tab: t.name, rows: rows.slice(s, s + 100) });
-    res.results.forEach(function (r) {
-      var msg = r.skip || r.note || (r.older ? 'The CRM changed this person after your edit, so the CRM value was kept. Edit again if needed.' : '');
-      if (r.id) {
-        sh.getRange(r.key, ci['CRM ID'] + 1).setValue(r.id);
-        if (msg) notes[t.name + '|' + r.id] = msg;
-        else delete notes[t.name + '|' + r.id];
-      } else if (msg) {
-        sh.getRange(r.key, ci['Email'] + 1).setNote(msg); // a new row the CRM could not take: it stays, with the reason
-      }
+    var part = rows.slice(s, s + 100);
+    var res = api_('post', '/rows', { tab: t.name, rows: part });
+    res.results.forEach(function (x, k) {
+      var r = part[k];
+      var msg = x.skip || x.note || '';
       if (msg) noted++;
-      if (r.changed) changed++;
+      if (x.changed) changed++;
+      if (r.id) {
+        if (msg) sent.held[r.id] = { cols: Object.keys(r.values), msg: msg }; // stays in the sheet as typed, and is tried again
+      } else if (x.id) {
+        sh.getRange(r.key, ci['CRM ID'] + 1).setValue(x.id);
+        sh.getRange(r.key, ci['Email'] + 1).clearNote();
+        sent.cells[x.id] = r.values;
+        if (msg) sent.held[x.id] = { cols: cols, msg: msg };
+      } else if (msg) sh.getRange(r.key, ci['Email'] + 1).setNote(msg); // a new row the CRM could not take: it stays, with the reason
     });
   }
-  return 'sent ' + rows.length + ' rows, ' + changed + ' changed' + (noted ? ', ' + noted + ' with a note (see the yellow-cornered cells)' : '');
+  return 'sent ' + rows.length + ' rows, ' + changed + ' changed' + (noted ? ', ' + noted + ' with a note (see the cells with a corner mark)' : '');
 }
 
-/** the tab is rewritten from the CRM, in order; rows edited during this sync and new rows the CRM did not take stay */
-function pull_(sh, t, startIso, notes) {
+/** what the CRM changed goes in the tab, cell by cell; a cell a person changed in the meantime is left alone */
+function pull_(sh, t, store, sent) {
   var res = api_('get', '/rows?tab=' + encodeURIComponent(t.name));
-  var H = t.headers.concat(['Edited']);
-  var data = sh.getDataRange().getValues();
-  var ci = index_(data[0]);
-  var start = new Date(startIso);
-  var keep = {}; // CRM ID -> the sheet's row (edited after this sync started: sent next time)
-  var loose = []; // rows with no CRM ID (the CRM could not take them yet)
-  var looseNotes = [];
-  for (var i = 1; i < data.length; i++) {
-    var row = data[i];
-    var id = row[ci['CRM ID']];
-    var ed = row[ci['Edited']];
-    var mapped = H.map(function (h) {
-      return ci[h] === undefined ? '' : row[ci[h]];
-    });
-    if (id && ed instanceof Date && ed > start) keep[id] = mapped;
-    else if (!id && H.some(function (h) { return AUTO.indexOf(h) < 0 && h !== 'Sr. No' && ci[h] !== undefined && String(row[ci[h]]).trim() !== ''; })) {
-      loose.push(mapped);
-      looseNotes.push(ci['Email'] !== undefined ? sh.getRange(i + 1, ci['Email'] + 1).getNote() : '');
-    }
-  }
-  var dateCols = {};
-  (t.dates || []).forEach(function (h) { dateCols[h] = true; });
-  var out = res.rows.map(function (r) {
-    if (keep[r.id]) return keep[r.id];
-    return H.map(function (h) {
-      if (h === 'CRM ID') return r.id;
-      if (h === 'Order') return r.order;
-      if (h === 'Edited') return '';
-      if (h === 'Last Updated') return r.updatedAt ? new Date(r.updatedAt) : '';
-      var v = r.values[h];
-      if (v === undefined || v === null) return '';
-      if (dateCols[h] && /^\d{4}-\d{2}-\d{2}$/.test(String(v))) {
-        var p = String(v).split('-');
-        return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  var tab = readTab_(sh, t);
+  var ci = tab.ci;
+  if (ci['CRM ID'] === undefined) return 'columns missing: use Geek CRM > Set up';
+  var cols = t.headers.filter(function (h) { return AUTO.indexOf(h) < 0 && h !== 'Sr. No' && ci[h] !== undefined; });
+  var here = {};
+  var extra = []; // the same CRM row twice (a copied row): the copy goes
+  tab.rows.forEach(function (r) {
+    if (!r.id) return;
+    if (here[r.id]) extra.push(r);
+    else here[r.id] = r;
+  });
+  var crm = {};
+  var wrote = {}; // cells written now, read once more at the end
+  var written = 0, waiting = 0, shown = 0;
+  var noteCol = ci['Status'] !== undefined ? ci['Status'] : ci['Email'];
+
+  res.rows.forEach(function (x) {
+    crm[x.id] = x;
+    var r = here[x.id];
+    if (!r) return;
+    var key = t.name + '|' + x.id;
+    var known = store.rows[key] || { b: {} };
+    var was = sent.cells[x.id] || {};
+    var held = sent.held[x.id];
+    var tried = sent.tried[x.id];
+    var first = !store.rows[key];
+    var kept = []; // what the CRM has instead of what was typed
+    var base = {};
+    var shape = {};
+    var still = null; // the row is the same one, with the same cells, as a moment ago (checked once, just before writing)
+    cols.forEach(function (h) {
+      var want = canon_(x.values[h]);
+      var now = r.cells[h];
+      var old = known.b[h] !== undefined ? known.b[h] : null;
+      if (was[h] !== undefined && now !== was[h]) base[h] = was[h]; // typed while this sync was running: sent next time
+      else if (held && held.cols.indexOf(h) >= 0 && now !== want) base[h] = old !== null ? old : want; // not taken by the CRM: stays
+      else if (now === want) base[h] = want;
+      else if (known.w && known.w[h] === want && now === old) (base[h] = now), (shape[h] = want); // Google shows it its own way
+      else if (first && now !== '' && want === '' && !(tried && tried[h] !== undefined) && (t.readOnly || []).indexOf(h) < 0) base[h] = ''; // typed before this script came: sent next time
+      else if (written >= MAX_CELLS) {
+        base[h] = now;
+        waiting++;
+      } else {
+        if (!still) still = sh.getRange(r.row, 1, 1, r.raw.length).getValues()[0];
+        if (String(still[ci['CRM ID']] || '') !== x.id || canon_(cell_(still[ci[h]])) !== canon_(cell_(r.raw[ci[h]]))) base[h] = old !== null ? old : now; // moved or typed this second
+        else {
+          put_(sh, t, r.row, ci[h] + 1, h, x.values[h]);
+          base[h] = want;
+          (wrote[x.id] = wrote[x.id] || []).push(h);
+          written++;
+          if (tried && tried[h] !== undefined && tried[h] === now && loose_(now) !== loose_(want)) kept.push(h + ': "' + now.slice(0, 200) + '" was typed, the CRM has "' + want.slice(0, 200) + '"');
+        }
       }
-      return v;
+      if (base[h] === '') delete base[h];
+    });
+    var entry = { b: base };
+    if (Object.keys(shape).length) entry.w = shape;
+    if (held) entry.n = held.msg;
+    else if (kept.length) entry.k = entry.n = kept.join('\n');
+    else if (known.k && !tried) entry.k = entry.n = known.k; // stays until the row is edited again
+    if ((known.n || '') !== (entry.n || '')) sh.getRange(r.row, noteCol + 1)[entry.n ? 'setNote' : 'clearNote'](entry.n);
+    if (entry.n) shown++;
+    store.rows[key] = entry;
+  });
+
+  // rows that left this tab (moved to the next one, or deleted in the CRM); one with an edit not sent yet waits for the next sync
+  var gone = extra.slice();
+  Object.keys(here).forEach(function (id) {
+    if (crm[id]) return;
+    var was = sent.cells[id];
+    if (was && cols.some(function (h) { return here[id].cells[h] !== was[h]; })) return;
+    gone.push(here[id]);
+    delete store.rows[t.name + '|' + id];
+    delete here[id];
+  });
+  Object.keys(store.rows).forEach(function (k) { if (k.indexOf(t.name + '|') === 0 && !crm[k.slice(t.name.length + 1)] && !here[k.slice(t.name.length + 1)]) delete store.rows[k]; });
+  gone.sort(function (a, b) { return b.row - a.row; });
+  gone.forEach(function (r) {
+    if (String(sh.getRange(r.row, ci['CRM ID'] + 1).getValue() || '') === r.id) sh.deleteRow(r.row); // (someone may have moved the rows this second)
+  });
+
+  // rows new in this tab: after the row that comes before them in the CRM's order
+  var ids = sh.getLastRow() > 1 ? sh.getRange(2, ci['CRM ID'] + 1, sh.getLastRow() - 1, 1).getValues().map(function (v) { return String(v[0] || ''); }) : [];
+  var added = 0;
+  var k = 0;
+  while (k < res.rows.length) {
+    if (here[res.rows[k].id]) {
+      k++;
+      continue;
+    }
+    var block = [];
+    var prev = k ? res.rows[k - 1].id : '';
+    while (k < res.rows.length && !here[res.rows[k].id]) block.push(res.rows[k++]);
+    var at = (prev ? ids.indexOf(prev) + 1 : 0) + 1; // the sheet row they go after
+    sh.insertRowsAfter(at, block.length);
+    addRows_(sh, t, ci, at + 1, block, store);
+    var add = block.map(function (x) { return x.id; });
+    ids = ids.slice(0, at - 1).concat(add, ids.slice(at - 1));
+    add.forEach(function (id) {
+      here[id] = true;
+      wrote[id] = cols;
+    });
+    added += block.length;
+  }
+
+  // Google may keep a value its own way ("10%" as 0.1): what the cell says now is what a later edit is compared with
+  if (written || added) {
+    SpreadsheetApp.flush();
+    readTab_(sh, t).rows.forEach(function (r) {
+      var entry = store.rows[t.name + '|' + r.id];
+      if (!wrote[r.id] || !entry) return;
+      wrote[r.id].forEach(function (h) {
+        var want = canon_(crm[r.id].values[h]);
+        if (r.cells[h] === want) return;
+        entry.b[h] = r.cells[h];
+        (entry.w = entry.w || {})[h] = want;
+      });
+    });
+  }
+
+  // the columns the sync fills itself: number, order, last updated
+  autoColumns_(sh, ci, crm);
+  return res.rows.length + ' rows from the CRM, ' + written + ' cells updated' + (waiting ? ', ' + waiting + ' more in the next sync' : '') + (added ? ', ' + added + ' rows added' : '') + (gone.length ? ', ' + gone.length + ' rows left the tab' : '') + (shown ? ', ' + shown + ' notes' : '');
+}
+
+/** the same thing written another way (capitals, spaces, ₹ and commas) */
+function loose_(s) {
+  return String(s).toLowerCase().replace(/[\s,₹]/g, '');
+}
+/** written as plain text, so that Google does not turn a phone number or "10%" into something else */
+function text_(t, h, v) {
+  return (t.dates || []).indexOf(h) < 0 && (t.numbers || []).indexOf(h) < 0 && AUTO.indexOf(h) < 0 && typeof v === 'string' && v !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(v);
+}
+function value_(t, h, v) {
+  if (v === undefined || v === null) return '';
+  if ((t.dates || []).indexOf(h) >= 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(v))) {
+    return Utilities.parseDate(String(v), zone_(), 'yyyy-MM-dd');
+  }
+  return v;
+}
+/** one cell; "Meeting Notes https://…" becomes the words with the link on them again */
+function put_(sh, t, row, col, h, v) {
+  var cell = sh.getRange(row, col);
+  var m = (t.links || []).indexOf(h) >= 0 && canon_(v).match(/^([^\n]*\S) (https?:\/\/\S+)$/);
+  if (m && !/https?:\/\//.test(m[1])) cell.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(m[1]).setLinkUrl(m[2]).build());
+  else {
+    if (text_(t, h, v)) cell.setNumberFormat('@');
+    cell.setValue(value_(t, h, v));
+  }
+}
+function addRows_(sh, t, ci, first, list, store) {
+  var width = Object.keys(ci).reduce(function (a, h) { return t.headers.indexOf(h) >= 0 ? Math.max(a, ci[h] + 1) : a; }, 1);
+  var out = list.map(function (x) {
+    var line = [];
+    for (var c = 0; c < width; c++) line.push('');
+    var base = {};
+    t.headers.forEach(function (h) {
+      if (ci[h] === undefined) return;
+      line[ci[h]] = h === 'CRM ID' ? x.id : h === 'Order' ? x.order : h === 'Last Updated' ? (x.updatedAt ? new Date(x.updatedAt) : '') : value_(t, h, x.values[h]);
+      if (AUTO.indexOf(h) < 0 && h !== 'Sr. No' && canon_(x.values[h]) !== '') base[h] = canon_(x.values[h]);
+    });
+    store.rows[t.name + '|' + x.id] = { b: base };
+    return line;
+  });
+  t.headers.forEach(function (h) {
+    if (ci[h] !== undefined && list.some(function (x) { return text_(t, h, x.values[h]); }) && !list.some(function (x) { return /^\d{4}-\d{2}-\d{2}$/.test(String(x.values[h])); })) sh.getRange(first, ci[h] + 1, out.length, 1).setNumberFormat('@');
+  });
+  sh.getRange(first, 1, out.length, width).clearNote().setValues(out);
+  (t.links || []).forEach(function (h) {
+    if (ci[h] === undefined) return;
+    list.forEach(function (x, i) {
+      if (/\S https?:\/\/\S+$/.test(canon_(x.values[h]))) put_(sh, t, first + i, ci[h] + 1, h, x.values[h]);
     });
   });
-  var all = out.concat(loose);
-  var last = sh.getLastRow();
-  if (last > 1) {
-    sh.getRange(2, 1, last - 1, Math.max(sh.getLastColumn(), H.length)).clearContent().clearNote();
-  }
-  if (all.length) {
-    var srCol = H.indexOf('Sr. No') + 1;
-    sh.getRange(2, srCol, all.length, 1).setNumberFormat('@'); // 5.1 stays 5.1 (text), never 5.10 -> 5.1
-    sh.getRange(2, 1, all.length, H.length).setValues(all);
-  }
-  // notes: why an edit was not taken
-  var idCol = H.indexOf('CRM ID');
-  var stCol = (H.indexOf('Status') >= 0 ? H.indexOf('Status') : H.indexOf('Email')) + 1;
-  var shown = 0;
-  out.forEach(function (row, k) {
-    var msg = notes[t.name + '|' + row[idCol]];
-    if (msg) {
-      sh.getRange(k + 2, stCol).setNote(msg);
-      shown++;
-    }
-  });
-  looseNotes.forEach(function (n, k) {
-    if (n) sh.getRange(out.length + k + 2, H.indexOf('Email') + 1).setNote(n);
-  });
-  return res.rows.length + ' rows from the CRM' + (loose.length ? ', ' + loose.length + ' new rows waiting (see the note on Email)' : '') + (shown ? ', ' + shown + ' notes' : '');
+}
+function autoColumns_(sh, ci, crm) {
+  var n = sh.getLastRow() - 1;
+  if (n < 1) return;
+  var ids = sh.getRange(2, ci['CRM ID'] + 1, n, 1).getValues();
+  var fill = function (h, of) {
+    if (ci[h] === undefined) return;
+    var range = sh.getRange(2, ci[h] + 1, n, 1);
+    var now = range.getValues();
+    var diff = false;
+    var next = now.map(function (v, i) {
+      var x = crm[String(ids[i][0] || '')];
+      if (!x) return v;
+      var want = of(x);
+      var same = want instanceof Date ? v[0] instanceof Date && Math.abs(v[0] - want) < 1000 : String(v[0]) === String(want);
+      if (same) return v;
+      diff = true;
+      return [want];
+    });
+    if (diff) range.setValues(next);
+  };
+  fill('Sr. No', function (x) { return String(x.values['Sr. No']); });
+  fill('Order', function (x) { return x.order; });
+  fill('Last Updated', function (x) { return x.updatedAt ? new Date(x.updatedAt) : ''; });
 }
 
 /* ---------------- who can open the sheet: only active CRM team logins ---------------- */
@@ -434,8 +667,12 @@ function index_(H) {
 function unique_(a) {
   return a.filter(function (x, i) { return a.indexOf(x) === i; });
 }
+var ZONE = '';
+function zone_() {
+  return ZONE || (ZONE = SpreadsheetApp.getActive().getSpreadsheetTimeZone());
+}
 function cell_(v) {
-  if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd'); // the same zone the dates were written in
+  if (v instanceof Date) return Utilities.formatDate(v, zone_(), 'yyyy-MM-dd'); // the day as the sheet shows it
   return String(v === null || v === undefined ? '' : v).trim();
 }
 function fetch_(method, path, body) {

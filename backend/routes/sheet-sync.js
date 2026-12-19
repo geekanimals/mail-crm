@@ -64,6 +64,12 @@ export const TABS = [
     dropdowns: {},
   },
 ];
+// what the script needs to know about the columns: links are kept with their text, numbers stay numbers, and a change in
+// one column of a group sends the whole group (a status is nothing without its FFU date, subject and message)
+const LINKS = ['Meeting Notes', 'Remarks'];
+const NUMBERS = ['Amount', 'Basic Amount', 'GST', 'Total'];
+const GROUPS = [['Status', ...FFU], ['Meeting Date', 'Meeting Notes']];
+for (const t of TABS) Object.assign(t, { links: t.headers.filter((h) => LINKS.includes(h)), numbers: ['Estimates', 'Invoice'].includes(t.name) ? t.headers.filter((h) => NUMBERS.includes(h)) : [], groups: GROUPS.map((g) => g.filter((h) => t.headers.includes(h))).filter((g) => g.length > 1 && t.headers.includes('Email') && !['Accounts', 'Estimates', 'Invoice'].includes(t.name)) });
 const tabOf = (name) => TABS.find((x) => x.name === name);
 
 const secretOk = (given) => {
@@ -89,6 +95,11 @@ const guard = (req, _res, next) => {
 };
 
 const field = (p, k) => (p?.fields || []).find((f) => String(f.k).toLowerCase() === k.toLowerCase())?.v || '';
+/** the Remarks column: what the sheet says (also when it was emptied there), else the CRM's own notes */
+const remarksOf = (p) => {
+  const f = (p?.fields || []).find((x) => String(x.k).toLowerCase() === 'remarks');
+  return f ? f.v || '' : p?.notes || '';
+};
 const setField = (p, k, v) => {
   const list = p.fields || [];
   const i = list.findIndex((f) => String(f.k).toLowerCase() === k.toLowerCase());
@@ -221,7 +232,7 @@ async function tabRows(name) {
               'Email/Linkedin Sent Date': field(p, 'Email/Linkedin Sent Date') || dayOf(p.lastContactedAt),
               Status: p._status,
               ...ffuCols(p),
-              Remarks: field(p, 'Remarks') || p.notes || '',
+              Remarks: remarksOf(p),
             },
             updatedAt: stamp(p.updatedAt, p.leadStatusAt, c?.stageAt),
           };
@@ -237,7 +248,7 @@ async function tabRows(name) {
         return {
           id: `p:${p._id}`,
           sortKey: (m?.at && dayOf(m.at)) || leadDay(p) || '9',
-          values: { Email: p.email || '', Name: p.name || '', Company: c?.name || p.company || '', Contact: p.phone || '', 'Meeting Date': m?.at ? dayOf(m.at) : '', 'Meeting Notes': m?.notes || '', Remarks: field(p, 'Remarks') || p.notes || '', Status: p._status, ...ffuCols(p) },
+          values: { Email: p.email || '', Name: p.name || '', Company: c?.name || p.company || '', Contact: p.phone || '', 'Meeting Date': m?.at ? dayOf(m.at) : '', 'Meeting Notes': m?.notes || field(p, 'Meeting Notes'), Remarks: remarksOf(p), Status: p._status, ...ffuCols(p) },
           updatedAt: stamp(p.updatedAt, p.leadStatusAt, m?.updatedAt, c?.stageAt),
         };
       });
@@ -252,7 +263,7 @@ async function tabRows(name) {
         return {
           id: `c:${c._id}`,
           sortKey: dayOf(c.stageAt || c.createdAt),
-          values: { Email: p?.email || '', 'Brand name + campaign': field(c, 'Campaign'), Name: p?.name || '', 'Mobile No': p?.phone || '', 'Brand name': c.name, 'GST Company Name': c.billing?.legalName || '', GST: c.billing?.gst || '', Status: ACCOUNT_STATUS[c.stage], Remarks: field(c, 'Remarks') || c.notes || '', Owner: c.owner || '', 'Drive Folder': c.driveFolder || '' },
+          values: { Email: p?.email || '', 'Brand name + campaign': field(c, 'Campaign'), Name: p?.name || '', 'Mobile No': p?.phone || '', 'Brand name': c.name, 'GST Company Name': c.billing?.legalName || '', GST: c.billing?.gst || '', Status: ACCOUNT_STATUS[c.stage], Remarks: remarksOf(c), Owner: c.owner || '', 'Drive Folder': c.driveFolder || '' },
           updatedAt: stamp(c.updatedAt, p?.updatedAt),
           company: String(c._id),
         };
@@ -377,7 +388,8 @@ async function applyPersonRow(tab, r) {
   const found = await personFor(r, v);
   if (found.skip) return { skip: found.skip };
   const p = found.p;
-  if (r.id && p.updatedAt && edited < new Date(p.updatedAt) && !found.made) {
+  // (r.cells: the script sends only the cells a person changed, so nothing newer in the CRM is overwritten by them)
+  if (r.id && !r.cells && p.updatedAt && edited < new Date(p.updatedAt) && !found.made) {
     // the CRM changed after this edit: only cells that still differ from the CRM's old value are not known here, so the CRM wins
     return { id: `p:${p._id}`, older: true };
   }
@@ -397,7 +409,7 @@ async function applyPersonRow(tab, r) {
   for (const k of ['Remarks', 'Email/Linkedin Sent Date']) {
     if (!(k in v)) continue;
     const nv = val(k, 4000);
-    const cur = k === 'Remarks' ? field(p, 'Remarks') || p.notes || '' : field(p, k);
+    const cur = k === 'Remarks' ? remarksOf(p) : field(p, k);
     if (nv !== cur) setField(p, k, nv), changes++;
   }
   const cname = val('Company', 200);
@@ -411,7 +423,8 @@ async function applyPersonRow(tab, r) {
   // Opportunity tab: the meeting's date and notes
   if (tab === 'Opportunity' && ('Meeting Date' in v || 'Meeting Notes' in v)) {
     const { Meeting } = await import('../actions.js');
-    const m = await Meeting.findOne({ $or: [{ contact: p._id }, ...(p.companyId ? [{ company: p.companyId }] : [])] }).sort({ at: -1 });
+    // their own meeting, else one of the company with no person on it (the same one the tab shows)
+    const m = (await Meeting.findOne({ contact: p._id }).sort({ at: -1 })) || (p.companyId ? await Meeting.findOne({ company: p.companyId, contact: null }).sort({ at: -1 }) : null);
     const day = parseDay(v['Meeting Date']);
     const notes = val('Meeting Notes', 4000);
     if (m) {
@@ -423,8 +436,15 @@ async function applyPersonRow(tab, r) {
       }
       if ('Meeting Notes' in v && notes !== (m.notes || '')) (m.notes = notes), mc++;
       if (mc) await m.save(), (changes += mc);
+      // the notes are on the meeting now: the copy kept on the person goes (emptied notes must not come back)
+      if ('Meeting Notes' in v && field(p, 'Meeting Notes')) setField(p, 'Meeting Notes', ''), await p.save();
     } else if (day) {
-      await Meeting.create({ company: p.companyId, contact: p._id, at: new Date(`${day}T11:00:00+05:30`), status: day <= dayOf(new Date()) ? 'done' : 'set', sources: ['sheet'], notes, by: 'Team sheet' });
+      await Meeting.create({ company: p.companyId, contact: p._id, at: new Date(`${day}T11:00:00+05:30`), status: day <= dayOf(new Date()) ? 'done' : 'set', sources: ['sheet'], notes: notes || field(p, 'Meeting Notes'), by: 'Team sheet' });
+      changes++;
+    } else if ('Meeting Notes' in v && notes !== field(p, 'Meeting Notes')) {
+      // no meeting in the CRM and no date typed yet: the notes stay on the person (and go on the meeting once it has a date)
+      setField(p, 'Meeting Notes', notes);
+      await p.save();
       changes++;
     }
   }
@@ -466,7 +486,7 @@ async function applyAccountRow(r) {
     if (!gst || /^\d{2}[A-Z0-9]{13}$/.test(gst)) (c.billing = { ...(c.billing?.toObject?.() || c.billing || {}), gst }), changes++;
     else note = `"${gst}" is not a GST number (15 characters)`;
   }
-  if ('Remarks' in v && val('Remarks', 4000) !== (field(c, 'Remarks') || c.notes || '')) setField(c, 'Remarks', val('Remarks', 4000)), changes++;
+  if ('Remarks' in v && val('Remarks', 4000) !== remarksOf(c)) setField(c, 'Remarks', val('Remarks', 4000)), changes++;
   if ('Owner' in v && val('Owner', 60) !== (c.owner || '')) (c.owner = val('Owner', 60)), changes++;
   if (val('Brand name', 200) && val('Brand name', 200) !== c.name && !(await Company.exists({ key: companyKey(val('Brand name', 200)), _id: { $ne: c._id } }))) (c.name = val('Brand name', 200)), (c.key = companyKey(c.name)), changes++;
   const want = { live: 'account', wrapped: 'old_client' }[val('Status').toLowerCase()] || (!r.id ? 'account' : null);
