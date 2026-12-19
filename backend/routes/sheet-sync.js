@@ -486,13 +486,15 @@ async function applyPersonRow(tab, r) {
 
   const fresh = await Contact.findById(p._id);
   const st = await applyStatus(fresh, v, await statusContext([fresh]), 'Team sheet');
-  if (tab === 'Opportunity' && !r.id) {
+  // typed here, or its company changed here: it stays in Opportunity (a status of All Leads moves it)
+  const moved = r.id && r.cells && 'Company' in v && !field(p, TYPED) && !(val('Status') && !STAY.includes(val('Status')));
+  if (tab === 'Opportunity' && (!r.id || moved)) {
     const last = await Contact.findById(p._id);
     setField(last, TYPED, new Date(Date.now() + 1000).toISOString());
     await last.save();
   }
   const note = [emailNote, st.note].filter(Boolean).join('\n');
-  return { id: `p:${p._id}`, changed: changes + st.changed, ...(note ? { note } : {}) };
+  return { id: `p:${p._id}`, changed: changes + st.changed, made: !!found.made, ...(note ? { note } : {}) };
 }
 
 async function applyAccountRow(r) {

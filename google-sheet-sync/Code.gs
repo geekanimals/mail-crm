@@ -13,6 +13,10 @@
  * - Edit any cell and the CRM is updated within 5 minutes; CRM changes come back every 5 minutes.
  *   Only the cells that really changed are written, on both sides: a cell someone typed in is never replaced before the CRM
  *   has taken it. If the CRM cannot take it, it stays as typed, with a note that says why.
+ * - A new row is sent once nobody has typed in it since the last sync (5 to 10 minutes), so a half typed row is never taken.
+ *   A row someone typed is never deleted by the sync: if the person is in the CRM already, a note says where.
+ * - A whole row copied to make a new one is a new person (the hidden CRM ID is not shared).
+ * - Keep the column names as they are: a tab with a renamed column waits (Sync status says which one).
  * - Links in Meeting Notes / Remarks are kept. Extra columns the team adds at the right are never touched.
  * - Rows are not moved around by the sync. "Geek CRM > Put rows in order" sorts them by Sr. No.
  * - Only people with an active login in the Geek CRM (Employees page) can open or edit this sheet and the account
@@ -167,7 +171,7 @@ function sync() {
         layout_(sh, t);
         made[t.name] = true;
       } else if (rulesDue) rules_(sh, t);
-      sent[t.name] = { cells: {}, held: {}, tried: {} };
+      sent[t.name] = { cells: {}, held: {}, tried: {}, made: {} };
       log.push(t.name + ': ' + push_(sh, t, props, store, sent[t.name]));
     });
     props.setProperty('LAST_PUSH', startIso);
@@ -233,16 +237,21 @@ function readTab_(sh, t) {
   (t.links || []).forEach(function (h) {
     if (ci[h] !== undefined && data.length > 1) links[h] = sh.getRange(2, ci[h] + 1, data.length - 1, 1).getRichTextValues();
   });
+  var formulas = data.length > 1 ? sh.getRange(2, 1, data.length - 1, data[0].length).getFormulas() : [];
   var rows = [];
   for (var i = 1; i < data.length; i++) {
     var cells = {};
+    var made = {}; // cells filled by a formula
+    var lost = {}; // a formula that shows nothing or an error now: not something a person typed
     var filled = false;
     t.headers.forEach(function (h) {
       if (AUTO.indexOf(h) >= 0 || ci[h] === undefined) return;
       cells[h] = withLinks_(canon_(cell_(data[i][ci[h]])), links[h] && links[h][i - 1][0]);
+      if (formulas[i - 1][ci[h]]) made[h] = true;
+      if (made[h] && (cells[h] === '' || /^#[A-Z\/0]+[!?A]$|^Loading\.\.\.$/.test(cells[h]))) lost[h] = true;
       if (h !== 'Sr. No' && cells[h] !== '') filled = true;
     });
-    rows.push({ row: i + 1, id: String(data[i][ci['CRM ID']] || ''), cells: cells, filled: filled, raw: data[i] });
+    rows.push({ row: i + 1, id: String(data[i][ci['CRM ID']] || ''), cells: cells, made: made, lost: lost, filled: filled, raw: data[i] });
   }
   return { ci: ci, rows: rows };
 }
@@ -265,12 +274,41 @@ function columns_(t) {
   });
 }
 
+/** a column the sync needs was renamed or deleted */
+function missing_(t, ci) {
+  var gone = t.headers.filter(function (h) { return ci[h] === undefined; });
+  return gone.length ? 'STOPPED, column name missing in row 1: ' + gone.join(', ') + ' (type the name back)' : '';
+}
+function look_(cells) {
+  return JSON.stringify(Object.keys(cells).sort().map(function (h) { return h === 'Sr. No' ? '' : cells[h]; }));
+}
+/** the same CRM ID in two rows: a copied row. The one that still looks like the CRM keeps it, the other one is a new row */
+function ownIds_(sh, t, tab, store) {
+  var by = {};
+  tab.rows.forEach(function (r) { if (r.id) (by[r.id] = by[r.id] || []).push(r); });
+  Object.keys(by).forEach(function (id) {
+    if (by[id].length < 2) return;
+    var b = (store.rows[t.name + '|' + id] || { b: {} }).b;
+    var same = function (r) { return Object.keys(r.cells).filter(function (h) { return h !== 'Sr. No' && r.cells[h] === (b[h] || ''); }).length; };
+    var best = by[id].reduce(function (x, y) { return same(y) > same(x) ? y : x; });
+    by[id].forEach(function (r) {
+      if (r === best) return;
+      sh.getRange(r.row, tab.ci['CRM ID'] + 1).setValue('');
+      r.id = '';
+    });
+  });
+}
+
 /** cells changed in the tab since the last sync (and new rows) go to the CRM */
 function push_(sh, t, props, store, sent) {
   var tab = readTab_(sh, t);
   var ci = tab.ci;
-  if (ci['CRM ID'] === undefined) return 'columns missing: use Geek CRM > Set up';
+  var gap = missing_(t, ci);
+  if (gap) return gap;
   var cols = columns_(t);
+  ownIds_(sh, t, tab, store);
+  var last = store.rows['new|' + t.name] || { wait: {}, done: {} }; // new rows of the last sync: seen once, or answered
+  var next = { wait: {}, done: {} };
   var bySr = {};
   tab.rows.forEach(function (r) { if (r.id) bySr[r.cells['Sr. No']] = r.id; });
   var rows = [];
@@ -283,6 +321,8 @@ function push_(sh, t, props, store, sent) {
       var ed = !known && ci['Edited'] !== undefined ? r.raw[ci['Edited']] : '';
       cols.forEach(function (h) {
         if (r.cells[h] === undefined) return;
+        if (r.lost[h]) return;
+        if (r.made[h] && known && (known.b[h] || '').indexOf(r.cells[h] + ' http') === 0) return; // the same words, only the link was not given this time
         if (known ? r.cells[h] !== (known.b[h] || '') : ed) values[h] = r.cells[h];
       });
       (t.groups || []).forEach(function (g) {
@@ -293,10 +333,33 @@ function push_(sh, t, props, store, sent) {
       rows.push({ key: r.row, id: r.id, cells: true, values: values, editedAt: new Date().toISOString() });
     } else if (r.filled) {
       var sr = r.cells['Sr. No'] || '';
-      rows.push({ key: r.row, id: '', parentId: /^\d+\.\d+$/.test(sr) ? bySr[sr.split('.')[0]] || '' : '', values: r.cells, editedAt: new Date().toISOString() });
+      r.look = look_(r.cells);
+      if (last.done[r.look]) {
+        next.done[r.look] = last.done[r.look]; // answered already (the note is on it): again only when the row is changed
+        return;
+      }
+      var mail = t.name === 'Estimates' || t.name === 'Invoice' ? '' : (r.cells.Email || '').toLowerCase();
+      var twin = mail && tab.rows.filter(function (o) { return o.id && (o.cells.Email || '').toLowerCase() === mail; })[0];
+      if (twin) {
+        sh.getRange(r.row, ci['Email'] + 1).setNote('Not saved: this email is already in row ' + twin.row + '. Edit that row, or change the email here.');
+        return;
+      }
+      if (!last.wait[r.look]) {
+        next.wait[r.look] = 1; // maybe still being typed: sent in the next sync if it looks the same
+        return;
+      }
+      rows.push({ key: r.row, id: '', look: r.look, parentId: /^\d+\.\d+$/.test(sr) ? bySr[sr.split('.')[0]] || '' : '', values: r.cells, editedAt: new Date().toISOString() });
     }
   });
-  if (!rows.length) return 'nothing new';
+  var waits = Object.keys(next.wait).length;
+  var keep = function () {
+    if (Object.keys(next.wait).length || Object.keys(next.done).length) store.rows['new|' + t.name] = next;
+    else delete store.rows['new|' + t.name];
+  };
+  if (!rows.length) {
+    keep();
+    return waits ? waits + ' new rows wait for the next sync' : 'nothing new';
+  }
   var changed = 0, noted = 0;
   for (var s = 0; s < rows.length; s += 100) {
     var part = rows.slice(s, s + 100);
@@ -308,14 +371,23 @@ function push_(sh, t, props, store, sent) {
       if (x.changed) changed++;
       if (r.id) {
         if (msg) sent.held[r.id] = { cols: Object.keys(r.values), msg: msg }; // stays in the sheet as typed, and is tried again
+      } else if (x.id && tab.rows.some(function (o) { return o.id === x.id; })) {
+        next.done[r.look] = 1;
+        sh.getRange(r.key, ci['Email'] + 1).setNote('This person is already in this tab; what you typed was saved there. You can delete this row.');
       } else if (x.id) {
+        tab.rows.push({ id: x.id, row: r.key, cells: r.values });
+        sent.made[x.id] = { made: x.made !== false, look: r.look };
         sh.getRange(r.key, ci['CRM ID'] + 1).setValue(x.id);
         sh.getRange(r.key, ci['Email'] + 1).clearNote();
         sent.cells[x.id] = r.values;
         if (msg) sent.held[x.id] = { cols: cols, msg: msg };
-      } else if (msg) sh.getRange(r.key, ci['Email'] + 1).setNote(msg); // a new row the CRM could not take: it stays, with the reason
+      } else if (msg) {
+        next.done[r.look] = 1;
+        sh.getRange(r.key, ci['Email'] + 1).setNote(msg);
+      } // a new row the CRM could not take: it stays, with the reason
     });
   }
+  keep();
   return 'sent ' + rows.length + ' rows, ' + changed + ' changed' + (noted ? ', ' + noted + ' with a note (see the cells with a corner mark)' : '');
 }
 
@@ -324,14 +396,12 @@ function pull_(sh, t, store, sent) {
   var res = api_('get', '/rows?tab=' + encodeURIComponent(t.name));
   var tab = readTab_(sh, t);
   var ci = tab.ci;
-  if (ci['CRM ID'] === undefined) return 'columns missing: use Geek CRM > Set up';
+  var gap = missing_(t, ci);
+  if (gap) return gap;
   var cols = t.headers.filter(function (h) { return AUTO.indexOf(h) < 0 && h !== 'Sr. No' && ci[h] !== undefined; });
   var here = {};
-  var extra = []; // the same CRM row twice (a copied row): the copy goes
   tab.rows.forEach(function (r) {
-    if (!r.id) return;
-    if (here[r.id]) extra.push(r);
-    else here[r.id] = r;
+    if (r.id && !here[r.id]) here[r.id] = r; // (a copy made this minute is looked at in the next sync)
   });
   var crm = {};
   var wrote = {}; // cells written now, read once more at the end
@@ -388,11 +458,25 @@ function pull_(sh, t, store, sent) {
   });
 
   // rows that left this tab (moved to the next one, or deleted in the CRM); one with an edit not sent yet waits for the next sync
-  var gone = extra.slice();
+  var gone = [];
+  var elsewhere = 0;
   Object.keys(here).forEach(function (id) {
     if (crm[id]) return;
     var was = sent.cells[id];
     if (was && cols.some(function (h) { return here[id].cells[h] !== was[h]; })) return;
+    if (sent.made[id] && !sent.made[id].made) {
+      // typed here, but the person was in the CRM already and belongs to another tab: the row stays, with the reason
+      var row = here[id].row;
+      sh.getRange(row, ci['CRM ID'] + 1).setValue('');
+      sh.getRange(row, ci['Email'] + 1).setNote('This person is already in the CRM and shows in another tab (Opportunity or Accounts); what you typed was saved there. You can delete this row.');
+      var news = store.rows['new|' + t.name] || { wait: {}, done: {} };
+      news.done[sent.made[id].look] = 1;
+      store.rows['new|' + t.name] = news;
+      delete store.rows[t.name + '|' + id];
+      delete here[id];
+      elsewhere++;
+      return;
+    }
     gone.push(here[id]);
     delete store.rows[t.name + '|' + id];
     delete here[id];
@@ -444,7 +528,7 @@ function pull_(sh, t, store, sent) {
 
   // the columns the sync fills itself: number, order, last updated
   autoColumns_(sh, ci, crm);
-  return res.rows.length + ' rows from the CRM, ' + written + ' cells updated' + (waiting ? ', ' + waiting + ' more in the next sync' : '') + (added ? ', ' + added + ' rows added' : '') + (gone.length ? ', ' + gone.length + ' rows left the tab' : '') + (shown ? ', ' + shown + ' notes' : '');
+  return res.rows.length + ' rows from the CRM, ' + written + ' cells updated' + (waiting ? ', ' + waiting + ' more in the next sync' : '') + (added ? ', ' + added + ' rows added' : '') + (gone.length ? ', ' + gone.length + ' rows left the tab' : '') + (elsewhere ? ', ' + elsewhere + ' rows are in another tab' : '') + (shown ? ', ' + shown + ' notes' : '');
 }
 
 /** the same thing written another way (capitals, spaces, ₹ and commas) */
