@@ -3,7 +3,8 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { User, getSetting, setSetting } from '../models.js';
-import { Attendance, HrDocument, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
+import { Attendance, Checklist, HrDocument, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
+import { summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today } from '../hr-util.js';
 import { fileRefs } from './files.js';
@@ -24,12 +25,13 @@ router.get(
   '/overview',
   ah(async (_req, res) => {
     const day = today();
-    const [list, todayRows, pendingLeaves, pendingFixes, openTasks] = await Promise.all([
+    const [list, todayRows, pendingLeaves, pendingFixes, openTasks, checks] = await Promise.all([
       employees(),
       Attendance.find({ day }).lean(),
       Leave.countDocuments({ status: 'pending' }),
       Attendance.countDocuments({ 'request.status': 'pending' }),
       HrTask.aggregate([{ $match: { status: { $ne: 'done' } } }, { $group: { _id: '$user', n: { $sum: 1 } } }]),
+      Checklist.find({ status: 'open' }).select('kind items.done items.due items.who').lean(),
     ]);
     const att = new Map(todayRows.map((a) => [String(a.user), a]));
     const tasks = new Map(openTasks.map((t) => [String(t._id), t.n]));
@@ -39,6 +41,8 @@ router.get(
       today: day,
       pendingLeaves,
       pendingFixes,
+      // joining & exit checklists that are open, and their late items
+      checklists: { joining: checks.filter((c) => c.kind === 'join').length, exits: checks.filter((c) => c.kind === 'exit').length, late: checks.reduce((n, c) => n + checkSummary(c).late, 0) },
       people: list.map((u) => {
         const a = att.get(String(u._id));
         return { _id: u._id, name: u.name, title: u.title, active: u.active, photo: u.photo || '', code: u.employee?.code || '', checkIn: a?.checkIn || null, checkOut: a?.checkOut || null, onLeave: leaveSet.has(String(u._id)), openTasks: tasks.get(String(u._id)) || 0 };

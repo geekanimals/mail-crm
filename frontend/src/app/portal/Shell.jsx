@@ -41,6 +41,7 @@ const BOTTOM = ['home', 'tasks', 'attendance', 'leaves'];
 // HR only: everyone's attendance, requests and records (the CRM's Employees page). [tab, label, icon, what waits]
 const HR_LINKS = [
   ['people', 'All employees', LuUsers],
+  ['onboarding', 'Joining & Exit', LuListChecks, 'checklistsLate'],
   ['attendance', 'Team attendance', LuClock, 'pendingFixes'],
   ['leaves', 'Leave requests', LuCalendarDays, 'pendingLeaves'],
   ['reports', 'Weekly reports', LuFileText],
@@ -51,7 +52,7 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
   const [open, setOpen] = useState(false); // phone menu
   const [waiting, setWaiting] = useState({}); // HR: leave and time fix requests not answered yet
   useEffect(() => {
-    if (me.hr) api('/api/hr/overview').then(setWaiting).catch(() => {});
+    if (me.hr) api('/api/hr/overview').then((d) => setWaiting({ ...d, checklistsLate: d.checklists?.late || 0 })).catch(() => {});
   }, [me.hr]);
   const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0));
   const current = ALL.find(([k]) => k === tab) || ALL[0];

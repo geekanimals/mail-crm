@@ -53,6 +53,7 @@ export function Home({ go }) {
           <button className="pt-btn" onClick={() => go('attendance')}>Forgot / wrong time? Ask to fix</button>
         </div>
       </section>
+      {d.checklists?.map((c) => <MyChecklist key={c._id} c={c} onChanged={load} />)}
       <div className="em-tiles">
         <button onClick={() => go('tasks')}><b>{d.openTasks}</b><span>Open tasks</span></button>
         <button onClick={() => go('leaves')}><b>{d.balance.available}</b><span>Paid leave left{d.pendingLeaves ? ` · ${d.pendingLeaves} pending` : ''}</span></button>
@@ -62,6 +63,99 @@ export function Home({ go }) {
     </>
   );
 }
+
+/* ---------------- joining / exit checklist (Home) ---------------- */
+function MyChecklist({ c: first, onChanged }) {
+  const [saved, setC] = useState(null); // the answer of the last tick (until Home loads again)
+  const c = saved && saved._id === first._id ? saved : first;
+  const [hideDone, setHideDone] = useState(false);
+  const item = async (it, body, msg) => {
+    try {
+      const d = await api(`/api/me/checklists/${c._id}/items/${it._id}`, { method: 'PUT', body });
+      setC(d);
+      if (msg) notify(msg);
+      if (d.status !== 'open') onChanged();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  const s = c.summary;
+  const day = todayStr();
+  const mine = c.items.filter((i) => i.who === 'employee');
+  const hr = c.items.filter((i) => i.who === 'hr');
+  const shownMine = mine.filter((i) => !hideDone || !i.done);
+  return (
+    <section className="pt-card ck-card">
+      <style>{ckCss}</style>
+      <div className="em-row em-between">
+        <div>
+          <h2>{c.kind === 'join' ? 'Welcome! Your joining checklist' : 'Your exit checklist'}</h2>
+          <p className="pt-muted ck-sub">{c.kind === 'join' ? `Joining date ${fullDay(c.start)}` : `Last working day ${fullDay(c.end)}`} · {s.done}/{s.total} done{s.late ? ` · ${s.late} late` : ''}</p>
+        </div>
+        {mine.some((i) => i.done) && <label className="pt-check"><input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Hide done</label>}
+      </div>
+      <div className="ck-bar"><span style={{ width: `${s.total ? Math.round((s.done / s.total) * 100) : 0}%` }} /></div>
+
+      <h3 className="ck-h">Your part</h3>
+      {mine.length === 0 && <p className="pt-muted">Nothing for you to do: HR takes care of everything.</p>}
+      {mine.length > 0 && shownMine.length === 0 && <p className="pt-muted">All your items are done ✓</p>}
+      {shownMine.map((it) => (
+        <div key={it._id} className={`ck-it ${it.done ? 'done' : ''} ${!it.done && it.due && it.due < day ? 'late' : ''}`}>
+          <label className="ck-main">
+            <input type="checkbox" checked={it.done} onChange={(e) => item(it, { done: e.target.checked }, e.target.checked ? 'Done ✓' : null)} />
+            <span>
+              <b>{it.title}</b>
+              <small>{it.done ? 'Done' : it.due ? `By ${dayLabel(it.due)}${it.due < day ? ' · late' : ''}` : ''}{it.file && !it.done ? ' · attach the document first' : ''}</small>
+            </span>
+          </label>
+          {(it.file || it.files?.length > 0) && (
+            <div className="ck-files">
+              <FileList files={it.files} onRemove={it.done ? null : (i) => item(it, { files: it.files.filter((_, k) => k !== i) })} />
+              {!it.done && <AttachButton className="pt-btn" label="Attach" onAdd={(files) => item(it, { files: [...it.files, ...files] }, 'Attached ✓')} />}
+            </div>
+          )}
+        </div>
+      ))}
+
+      {hr.length > 0 && (
+        <>
+          <h3 className="ck-h">HR is doing</h3>
+          <div className="ck-hr">
+            {hr.map((it) => (
+              <span key={it._id} className={it.done ? 'done' : ''}>{it.done ? '✓' : '○'} {it.title}{it.done && it.files?.length ? ' ·' : ''}{it.done && it.files?.length ? <FileList files={it.files} /> : null}</span>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+const ckCss = `
+.ck-card { display: flex; flex-direction: column; gap: 10px; }
+.ck-sub { margin: 4px 0 0; }
+.ck-bar { height: 8px; border-radius: 99px; background: rgba(148,163,184,.2); overflow: hidden; }
+.ck-bar span { display: block; height: 100%; background: linear-gradient(90deg, #5fd3eb, #1aa9c8); }
+body.emp-theme .ck-bar span { background: linear-gradient(90deg, var(--copper2), var(--copper)); }
+body.emp-theme .ck-bar { background: var(--line); }
+body.emp-theme .ck-it { border-color: var(--line); background: rgba(255,255,255,.7); }
+body.emp-theme .ck-it.done { background: rgba(255,255,255,.4); }
+body.emp-theme .ck-main input { accent-color: var(--copper); }
+body.emp-theme .ck-hr span { background: rgba(255,255,255,.6); border-color: var(--line); color: var(--ink); }
+body.emp-theme .ck-h { color: var(--muted); }
+.ck-h { font-size: 12.5px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; margin: 8px 0 0; }
+.ck-it { border: 1px solid rgba(148,163,184,.22); border-radius: 14px; padding: 12px 14px; background: #fff; display: flex; flex-direction: column; gap: 8px; }
+.ck-it.late { border-color: rgba(220,38,38,.35); background: #fff7f7; }
+.ck-it.done b { text-decoration: line-through; color: #64748b; }
+.ck-main { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+.ck-main input { width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0; }
+.ck-main b { display: block; font-size: 14px; }
+.ck-main small { color: #64748b; font-size: 12px; }
+.ck-it.late .ck-main small { color: #dc2626; }
+.ck-files { padding-left: 30px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ck-hr { display: flex; flex-wrap: wrap; gap: 8px; }
+.ck-hr span { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 6px 12px; border-radius: 99px; background: #f8fafc; border: 1px solid rgba(148,163,184,.25); color: #475569; }
+.ck-hr span.done { background: #f0fdf4; border-color: rgba(22,163,74,.25); color: #15803d; }
+`;
 
 /* ---------------- tasks ---------------- */
 export function Tasks({ me }) {
@@ -87,7 +181,7 @@ export function Tasks({ me }) {
     <section className="pt-card">
       <div className="em-row em-between">
         <h2>My tasks</h2>
-        <label className="pt-check"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Show done</label>
+        <label className="pt-check"><input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Hide done</label>
       </div>
       {shown.length === 0 && <p className="pt-muted">{list.length ? 'All your tasks are done.' : 'No tasks given to you yet.'}</p>}
       {shown.map((t) => (

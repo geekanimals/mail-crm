@@ -861,6 +861,13 @@ export function startWorker() {
     const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date()));
     if (h >= 9 && h < 20) await (await import('./linkedin.js')).linkedinDigest().catch((e) => console.error('[linkedin]', e.message));
   });
+  // joining / exit checklists: one morning email with the late items (HR: everyone's, employees: their own)
+  cron.schedule('*/30 * * * *', async () => {
+    const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date()));
+    if (h < 9 || h >= 20 || !smtpReady()) return;
+    const [{ morningReminder }, { sendPlain }] = await Promise.all([import('./checklists.js'), import('./mail.js')]);
+    await morningReminder({ send: sendPlain }).catch((e) => console.error('[checklists]', e.message));
+  });
   cron.schedule('7,37 * * * *', () => syncCalendars().catch((e) => console.error('[calendar]', e.message))); // meetings from the calendars (CALENDAR_ICS_URLS)
   setTimeout(() => syncCalendars().catch((e) => console.error('[calendar]', e.message)), 30000);
   setTimeout(async () => {

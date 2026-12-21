@@ -20,6 +20,7 @@ import actionRoutes from './routes/actions.js';
 import publicRoutes from './routes/public.js';
 import companyRoutes from './routes/companies.js';
 import hrRoutes from './routes/hr.js';
+import checklistRoutes from './routes/checklists.js';
 import meRoutes from './routes/me.js';
 import fileRoutes from './routes/files.js';
 import dealRoutes from './routes/deals.js';
@@ -89,6 +90,7 @@ app.use('/api/contacts', ...adminOrIntern, contactRoutes);
 app.use('/api/campaigns', ...adminOrIntern, campaignRoutes);
 app.use('/api/companies', ...admin, companyRoutes);
 app.use('/api/team', ...admin, teamRoutes);
+app.use('/api/hr/checklists', ...admin, checklistRoutes); // joining & exit checklists (HR side)
 app.use('/api/hr', ...admin, hrRoutes);
 app.use('/api/newsletter', ...admin, newsletterRoutes);
 app.use('/api/linkedin', ...admin, linkedinRoutes); // LinkedIn follow-ups board

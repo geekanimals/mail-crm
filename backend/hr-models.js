@@ -171,3 +171,38 @@ const payslipSchema = new Schema(
 );
 payslipSchema.index({ user: 1, month: 1 }, { unique: true });
 export const Payslip = model('Payslip', payslipSchema);
+
+// Joining / exit checklist of one person (checklists.js). Items are copied from the list in the settings when it starts.
+const checkItem = new Schema({
+  title: { type: String, required: true },
+  who: { type: String, enum: ['hr', 'employee'], default: 'hr' }, // the employee ticks their own items in the portal
+  from: { type: String, enum: ['start', 'end'], default: 'start' }, // due date counts from the start (joining / resignation) or the last day
+  days: { type: Number, default: 0 },
+  auto: { type: Boolean, default: true }, // the due date follows the dates; false once HR typed a date by hand
+  due: { type: String, default: '' }, // YYYY-MM-DD
+  file: { type: Boolean, default: false }, // asks for a document
+  done: { type: Boolean, default: false },
+  doneBy: String,
+  doneAt: Date,
+  note: { type: String, default: '' },
+  link: { type: String, default: '' },
+  files: [file],
+  docs: [String], // files already copied to the person's Documents
+});
+export const Checklist = model(
+  'Checklist',
+  new Schema(
+    {
+      user: { type: id, ref: 'User', required: true, index: true },
+      kind: { type: String, enum: ['join', 'exit'], required: true },
+      type: { type: String, enum: ['employee', 'intern'], default: 'employee' },
+      start: { type: String, required: true }, // joining date, or the resignation date
+      end: { type: String, default: '' }, // exit: last working day
+      status: { type: String, enum: ['open', 'done', 'cancelled'], default: 'open', index: true },
+      items: [checkItem],
+      startedBy: String,
+      closedAt: Date,
+    },
+    { timestamps: true }
+  )
+);

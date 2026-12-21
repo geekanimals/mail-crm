@@ -1,5 +1,5 @@
 'use client';
-// Employees (HR) - admin side. Tabs: employees, attendance, leaves, tasks, weekly reports, targets, holidays, payroll.
+// Employees (HR) - admin side. Tabs: employees, joining & exit checklists, attendance, leaves, tasks, weekly reports, targets, holidays, payroll.
 // Employees log in at /login with the email + password made here and use their own portal (/portal).
 import { useCallback, useEffect, useState } from 'react';
 import { api, notify } from '@/lib/api';
@@ -8,8 +8,9 @@ import Attendance from './Attendance';
 import Leaves from './Leaves';
 import { Reports, Targets, Tasks } from './Work';
 import { Holidays, Payroll } from './Payroll';
+import Checklists from './Checklists';
 
-const TABS = [['people', 'Employees'], ['attendance', 'Attendance'], ['leaves', 'Leaves'], ['tasks', 'Tasks'], ['reports', 'Weekly reports'], ['targets', 'Targets'], ['holidays', 'Holidays'], ['payroll', 'Payroll']];
+const TABS = [['people', 'Employees'], ['onboarding', 'Joining & Exit'], ['attendance', 'Attendance'], ['leaves', 'Leaves'], ['tasks', 'Tasks'], ['reports', 'Weekly reports'], ['targets', 'Targets'], ['holidays', 'Holidays'], ['payroll', 'Payroll']];
 
 export default function EmployeesPage() {
   // ?tab=leaves opens that tab straight away
@@ -50,15 +51,17 @@ export default function EmployeesPage() {
         <div><b>{inToday}</b><span>Checked in today</span></div>
         <button onClick={() => pick('leaves')}><b>{overview?.pendingLeaves ?? '—'}</b><span>Leave requests</span></button>
         <button onClick={() => pick('attendance')}><b>{overview?.pendingFixes ?? '—'}</b><span>Time fix requests</span></button>
+        <button onClick={() => pick('onboarding')}><b>{overview?.checklists ? overview.checklists.joining + overview.checklists.exits : '—'}</b><span>Joining / exit in progress{overview?.checklists?.late ? ` · ${overview.checklists.late} late` : ''}</span></button>
       </div>
       <div className="tabs">
         {TABS.map(([k, l]) => (
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => pick(k)}>
-            {l}{k === 'leaves' && overview?.pendingLeaves ? ` (${overview.pendingLeaves})` : ''}{k === 'attendance' && overview?.pendingFixes ? ` (${overview.pendingFixes})` : ''}
+            {l}{k === 'leaves' && overview?.pendingLeaves ? ` (${overview.pendingLeaves})` : ''}{k === 'attendance' && overview?.pendingFixes ? ` (${overview.pendingFixes})` : ''}{k === 'onboarding' && overview?.checklists?.late ? ` (${overview.checklists.late} late)` : ''}
           </button>
         ))}
       </div>
       {tab === 'people' && <People team={team} overview={overview} reload={reload} />}
+      {tab === 'onboarding' && <Checklists team={team} reloadOverview={loadOverview} />}
       {tab === 'attendance' && <Attendance reloadOverview={loadOverview} />}
       {tab === 'leaves' && <Leaves team={active} reloadOverview={loadOverview} />}
       {tab === 'tasks' && <Tasks team={active} reloadOverview={loadOverview} />}
@@ -71,7 +74,7 @@ export default function EmployeesPage() {
 }
 
 const css = `
-.hr-top { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+.hr-top { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 16px; }
 .hr-top > * { background: rgba(255,255,255,.75); border: 1px solid rgba(255,255,255,.9); box-shadow: 0 10px 30px rgba(30,41,99,.06); border-radius: 18px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; text-align: left; font: inherit; color: inherit; }
 .hr-top button { cursor: pointer; }
 .hr-top button:hover { border-color: var(--c-200); }

@@ -1,7 +1,8 @@
 // Employee portal - what a team member does for themselves after logging in.
 // Only their own data. Everything about others, salaries and approvals stays with the admin.
 import { Router } from 'express';
-import { Attendance, HrDocument, HrTask, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
+import { Attendance, Checklist, HrDocument, HrTask, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
+import { fileToDocuments, settle, summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, weekOf } from '../hr-calc.js';
 import { balanceFor, holidayMap, leaveDays, publicEmployee, registerFor, timeField, today } from '../hr-util.js';
 import { fileRefs, photoFor, removeFile } from './files.js';
@@ -23,13 +24,14 @@ router.get(
   ah(async (req, res) => {
     const u = me(req);
     const day = today();
-    const [att, openTasks, balance, target, report, pendingLeaves] = await Promise.all([
+    const [att, openTasks, balance, target, report, pendingLeaves, checks] = await Promise.all([
       Attendance.findOne({ user: u._id, day }).lean(),
       HrTask.countDocuments({ user: u._id, status: { $ne: 'done' } }),
       balanceFor(u),
       Target.findOne({ user: u._id, month: day.slice(0, 7) }).lean(),
       WeeklyReport.findOne({ user: u._id, week: weekOf(day) }).select('updatedAt').lean(),
       Leave.countDocuments({ user: u._id, status: 'pending' }),
+      Checklist.find({ user: u._id, status: 'open' }).sort({ kind: 1 }).lean(),
     ]);
     res.json({
       me: publicEmployee(u),
@@ -41,6 +43,7 @@ router.get(
       target: target ? { title: target.title, done: target.items.filter((i) => i.done).length, total: target.items.length } : null,
       reportThisWeek: report ? report.updatedAt : null,
       week: weekOf(day),
+      checklists: checks.map(mine),
     });
   })
 );
@@ -252,6 +255,49 @@ router.post(
     const t = await Target.findOneAndUpdate({ _id: checkId(req.params.id), user: me(req)._id }, { $push: { files: { $each: files } } }, { new: true });
     if (!t) throw fail(404, 'Target not found');
     res.json(t);
+  })
+);
+
+/* ---------------- joining / exit checklist (their own) ---------------- */
+// the employee sees every item (what HR does too, so they know what is done) and ticks only their own
+const mine = (c) => ({
+  _id: c._id,
+  kind: c.kind,
+  type: c.type,
+  start: c.start,
+  end: c.end,
+  status: c.status,
+  summary: checkSummary(c),
+  items: c.items.map((i) => ({ _id: i._id, title: i.title, who: i.who, due: i.due, file: i.file, done: i.done, doneAt: i.doneAt, note: i.note, link: i.link, files: i.files })),
+});
+router.get('/checklists', ah(async (req, res) => res.json((await Checklist.find({ user: me(req)._id, status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).limit(10).lean()).map(mine))));
+
+router.put(
+  '/checklists/:id/items/:itemId',
+  ah(async (req, res) => {
+    const c = await Checklist.findOne({ _id: checkId(req.params.id), user: me(req)._id, status: { $ne: 'cancelled' } });
+    if (!c) throw fail(404, 'Checklist not found');
+    const it = c.items.id(checkId(req.params.itemId));
+    if (!it) throw fail(404, 'Item not found');
+    if (it.who !== 'employee') throw fail(403, 'HR ticks this one');
+    const b = req.body || {};
+    if (b.note !== undefined) it.note = str(b.note, 2000);
+    if (b.link !== undefined) {
+      const l = str(b.link, 1000);
+      if (l && !/^https?:\/\//i.test(l)) throw fail(400, 'A link starts with http:// or https://');
+      it.link = l;
+    }
+    if (b.files !== undefined) it.files = await fileRefs(b.files, me(req)._id);
+    if (b.done !== undefined) {
+      if (b.done === true && it.file && !it.files.length && !it.link) throw fail(400, 'Attach the document (or paste its link) first');
+      it.done = b.done === true;
+      it.doneBy = it.done ? req.user : undefined;
+      it.doneAt = it.done ? new Date() : undefined;
+    }
+    await fileToDocuments(c, it, req.user);
+    settle(c);
+    await c.save();
+    res.json(mine(c));
   })
 );
 
