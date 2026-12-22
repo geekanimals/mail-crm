@@ -356,6 +356,179 @@ const STEPS = {
   },
 };
 
+/* ---------------- an account row (old "Accounts" tab: one row per campaign / bill / invoice) ---------------- */
+const keyNo = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+/** GOV2627-0017, GOV2627-017 and GOV26-27-017 are the same invoice */
+const invKey = (v) => {
+  const m = String(v || '').toUpperCase().replace(/\s/g, '').match(/^([A-Z]+)(\d{2})-?(\d{2})-0*(\d+)$/);
+  return m ? `${m[1]}${m[2]}${m[3]}-${Number(m[4])}` : keyNo(v);
+};
+const NOT_A_PO = /^(not provided|no po( raised)?|none|na|n\/a|-)$/i;
+const rupee = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
+
+async function accountRow(t, s, run) {
+  const c = await findCompany(s.company);
+  if (!c) return run.report.push(`Row ${s.row}: company not found (${s.company?.name})`);
+  const tag = `Row ${s.row} (${c.name}${s.campaign ? ` · ${s.campaign}` : ''})`;
+  const over = new Set(s.override || []); // what the sheet changes even when the CRM already has a value
+  const counts = run.counts;
+  const bump = (k) => (counts[k] = (counts[k] || 0) + 1);
+
+  // the company: brand, Bill To (legal name, GST), campaign
+  {
+    let changed = false;
+    await t.before(c);
+    if (s.brand && (blank(c.brand) || over.has('brand')) && c.brand !== s.brand) (c.brand = s.brand), (changed = true);
+    c.billing = c.billing || {};
+    if (s.legalName && (blank(c.billing.legalName) || over.has('legalName')) && c.billing.legalName !== s.legalName) (c.billing.legalName = s.legalName), (changed = true);
+    if (s.gst && (blank(c.billing.gst) || over.has('gst')) && c.billing.gst !== s.gst) (c.billing.gst = s.gst), (changed = true);
+    else if (s.gst && c.billing.gst && c.billing.gst !== s.gst) run.report.push(`${tag}: GST in the CRM (${c.billing.gst}) differs from the sheet (${s.gst}) — kept the CRM's`);
+    if (s.companyCampaign && blank(c.campaign)) (c.campaign = s.companyCampaign), (changed = true);
+    if (changed) {
+      await c.save();
+      bump('companiesUpdated');
+    }
+  }
+
+  // the SPOC: found by email (else created) and linked to this company; only empty details are filled
+  if (s.spoc?.email || s.spoc?.name) {
+    await STEPS.contact(t, { match: { email: s.spoc.email, name: s.spoc.name, company: c.name }, set: { name: s.spoc.name, phone: s.spoc.phone, company: c.name }, company: { name: c.name }, source: 'Accounts sheet', batch: 'Accounts sheet', status: 'replied' }, run);
+    const p = s.spoc.email ? await Contact.findOne({ email: validEmail(s.spoc.email) }) : null;
+    if (p && String(p.companyId || '') !== String(c._id)) {
+      await t.before(p);
+      p.companyId = c._id;
+      p.company = c.name;
+      await p.save();
+    }
+  }
+
+  // the estimate (bill): its campaign details; added if the CRM does not have it
+  if (s.estimate?.number) {
+    const number = str(s.estimate.number, 40).toUpperCase();
+    let d = await ClientDoc.findOne({ kind: 'estimate', number: new RegExp(`^${esc(number)}$`, 'i') });
+    if (d && String(d.company) !== String(c._id)) {
+      run.report.push(`${tag}: estimate ${number} belongs to another company in the CRM — left as it is`);
+      d = null;
+    } else if (!d) {
+      await STEPS.bill(t, { company: { id: String(c._id) }, number, title: s.estimate.title, date: s.estimate.date, subtotal: s.estimate.subtotal, total: s.estimate.total, items: s.estimate.subtotal ? [{ kind: 'campaign', desc: s.estimate.title || s.campaign || 'Campaign', qty: 1, rate: s.estimate.subtotal }] : [], gstRate: s.estimate.gstRate ?? 18, billTo: { name: c.billing?.legalName || c.name, gst: c.billing?.gst || '' }, note: 'From the Accounts sheet' }, run);
+      d = await ClientDoc.findOne({ kind: 'estimate', number: new RegExp(`^${esc(number)}$`, 'i') });
+    }
+    if (d) {
+      const f = { ...(d.fields || {}) };
+      let changed = false;
+      for (const [k, v] of [['campaign', s.campaign], ['campaignType', s.campaignType], ['po', s.po && !NOT_A_PO.test(s.po) ? s.po : ''], ['poLink', s.poLink], ['sheetStatus', s.status]]) {
+        if (v && (blank(f[k]) || over.has(k)) && f[k] !== v) (f[k] = v), (changed = true);
+      }
+      // the amount on the bill, when the sheet is to win (bills made in the CRM keep their lines)
+      if (over.has('estimateAmount') && s.estimate.subtotal && d.estimate?.subtotal !== s.estimate.subtotal) {
+        await t.before(d);
+        const before = d.estimate.subtotal;
+        const rate = d.estimate.noGst ? 0 : d.estimate.gstRate ?? 18;
+        const items = d.estimate.items?.length === 1 ? [{ ...(d.estimate.items[0].toObject?.() || d.estimate.items[0]), qty: 1, rate: s.estimate.subtotal, amount: s.estimate.subtotal }] : [{ kind: 'campaign', desc: d.estimate.title || s.campaign || 'Campaign', qty: 1, rate: s.estimate.subtotal, amount: s.estimate.subtotal }];
+        Object.assign(d.estimate, estimateTotals({ items, gstRate: rate }));
+        d.markModified('estimate');
+        run.report.push(`${tag}: estimate ${number} amount changed from ${rupee(before)} to ${rupee(s.estimate.subtotal)} (as in the sheet)`);
+        changed = true;
+      }
+      if (changed) {
+        await t.before(d);
+        d.fields = f;
+        d.markModified('fields');
+        await d.save();
+        bump('estimatesUpdated');
+      }
+    }
+  }
+
+  // the deal of the account: its PO, invoice and payment
+  if (!s.po && !s.invoice?.number && !s.received) return;
+  if (!['account', 'old_client'].includes(c.stage)) return run.report.push(`${tag}: ${c.name} is not an account, so its PO / invoice / payment were not added`);
+  const deal = await ensureDeal(t, c, c.name);
+  await t.before(deal);
+  let dealChanged = false;
+
+  if (s.po && !NOT_A_PO.test(s.po)) {
+    const have = deal.documents.find((x) => x.kind === 'po' && keyNo(x.number) && keyNo(x.number).endsWith(keyNo(s.po).replace(/^PO/, '')));
+    if (!have) {
+      deal.documents.push({ kind: 'po', name: `PO ${s.po}`, number: str(s.po, 60), link: s.poLink || '', campaign: s.campaign || '', note: 'From the Accounts sheet', by: 'Import' });
+      dealChanged = true;
+      bump('posAdded');
+    } else {
+      if (s.poLink && blank(have.link)) (have.link = s.poLink), (dealChanged = true);
+      if (s.campaign && blank(have.campaign)) (have.campaign = s.campaign), (dealChanged = true);
+    }
+  }
+
+  let inv = null;
+  if (s.invoice?.number) {
+    inv = deal.documents.find((x) => /^invoice/.test(x.kind) && invKey(x.number) === invKey(s.invoice.number));
+    const v = s.invoice;
+    const total = Math.round((Number(v.basic) || 0) + (Number(v.gst) || 0));
+    if (!inv) {
+      deal.documents.push({ kind: /advance/i.test(s.status || '') ? 'invoice_advance' : 'invoice_final', name: `Invoice ${v.number}`, number: str(v.number, 60), amount: total, date: v.date || '', client: c.billing?.legalName || c.name, basic: v.basic || 0, gst: v.gst || 0, tdsRate: v.tdsRate || '', status: s.status || '', remarks: s.remarks || '', link: v.link || '', campaign: s.campaign || '', note: 'From the Accounts sheet', by: 'Import' });
+      inv = deal.documents[deal.documents.length - 1];
+      dealChanged = true;
+      bump('invoicesAdded');
+    } else {
+      let filled = false;
+      for (const [k, val] of [['date', v.date], ['basic', v.basic], ['gst', v.gst], ['tdsRate', v.tdsRate], ['status', s.status], ['remarks', s.remarks], ['link', v.link], ['campaign', s.campaign], ['amount', total]]) {
+        if (val && (blank(inv[k]) || inv[k] === 0 || over.has(`invoice.${k}`)) && inv[k] !== val) (inv[k] = val), (filled = true);
+      }
+      if (filled) (dealChanged = true), bump('invoicesFilled');
+    }
+  }
+
+  if (s.received) {
+    const r = s.received;
+    // a payment already on the deal counts for one row only (two invoices can have the same amount)
+    run._claimed = run._claimed || new Set();
+    const free = (p) => !run._claimed.has(String(p._id));
+    const same = deal.payments.find((p) => free(p) && s.invoice?.number && invKey(String(p.reference || '').replace(/^Invoice\s+/i, '').split(' ')[0]) === invKey(s.invoice.number)) || deal.payments.find((p) => free(p) && Math.abs((Number(p.amount) || 0) - r.amount) < 1);
+    if (same) run._claimed.add(String(same._id));
+    if (same || s.paymentAlreadyIn) bump('paymentsAlreadyThere');
+    else {
+      const tds = r.tdsRate && r.tdsBase ? Math.round((r.tdsBase * r.tdsRate) / 100) : 0;
+      deal.payments.push({ kind: r.kind, amount: Math.round(r.amount), ...(tds ? { tds, tdsRate: r.tdsRate, tdsBase: r.tdsBase } : {}), date: r.date, reference: str(`${s.invoice?.number ? `Invoice ${s.invoice.number} · ` : ''}${r.note || 'from the Accounts sheet'}`, 120), by: 'Import' });
+      run._claimed.add(String(deal.payments[deal.payments.length - 1]._id)); // this one is used up too
+      deal.timeline.push({ by: 'Import', text: `Payment of ${rupee(r.amount)} received${tds ? ` + TDS ${rupee(tds)} (${r.tdsRate}%)` : ''} — from the Accounts sheet` });
+      dealChanged = true;
+      bump('paymentsAdded');
+    }
+  }
+  if (dealChanged) await deal.save();
+}
+
+/** everything on one company's deal (invoices, POs, payments, files) moved to another company's deal (the same client twice) */
+async function moveDeal(t, s, run) {
+  const from = await findCompany(s.from);
+  const to = await findCompany(s.to);
+  if (!from || !to) return run.report.push(`Move: company not found (${!from ? s.from?.name : s.to?.name})`);
+  const src = await latestDeal(from._id);
+  if (!src || (!src.documents.length && !src.payments.length)) return run.report.push(`Move: nothing on ${from.name}'s deal to move`);
+  const dst = await ensureDeal(t, to, to.name);
+  await t.before(src);
+  await t.before(dst);
+  let moved = 0;
+  for (const x of src.documents) {
+    if (dst.documents.some((y) => y.kind === x.kind && keyNo(y.number) && keyNo(y.number) === keyNo(x.number))) continue;
+    dst.documents.push({ ...(x.toObject ? x.toObject() : x), _id: undefined });
+    moved++;
+  }
+  for (const p of src.payments) dst.payments.push({ ...(p.toObject ? p.toObject() : p), _id: undefined });
+  dst.timeline.push({ by: 'Import', text: `${moved} document(s) and ${src.payments.length} payment(s) moved here from ${from.name} (the same client)` });
+  src.documents = [];
+  src.payments = [];
+  src.timeline.push({ by: 'Import', text: `Everything moved to ${to.name} (the same client)` });
+  await dst.save();
+  await src.save();
+  await t.before(from);
+  from.notes = appendNote(from.notes, `[Merged into ${to.name}: its invoices and payments are on ${to.name}'s account now]`);
+  await from.save();
+  run.counts.documentsMoved = (run.counts.documentsMoved || 0) + moved;
+}
+STEPS.accountRow = accountRow;
+STEPS.moveDeal = moveDeal;
+
 async function runSteps(run, steps) {
   const t = new Tracker(run);
   run.total = steps.length;

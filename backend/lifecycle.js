@@ -74,6 +74,7 @@ export const Deal = model(
           tdsRate: { type: String, default: '' },
           status: { type: String, default: '' },
           remarks: { type: String, default: '' },
+          campaign: { type: String, default: '' }, // the campaign this invoice / PO is for
           by: String,
           at: { type: Date, default: () => new Date() },
         },

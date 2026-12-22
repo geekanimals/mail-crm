@@ -31,7 +31,7 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const details = (b = {}) => {
   const out = {};
-  for (const k of ['website', 'industry', 'location', 'linkedin', 'owner', 'source', 'campaign']) if (b[k] !== undefined) out[k] = str(b[k], 300);
+  for (const k of ['website', 'industry', 'location', 'linkedin', 'owner', 'source', 'campaign', 'brand']) if (b[k] !== undefined) out[k] = str(b[k], 300);
   if (b.notes !== undefined) out.notes = str(b.notes, 20000);
   // Bill To on the agreement and the estimate (name on the bill, address, GST number)
   if (b.billing && typeof b.billing === 'object') {
@@ -93,6 +93,17 @@ router.get(
     // the brand's campaigns on Bounty (cached, read only): by the client login's Bounty brand, or by name
     const logins = await User.find({ role: 'client', companyId: { $in: items.map((c) => c._id) }, bountyBrandId: { $ne: '' } }).select('companyId bountyBrandId').lean();
     const camps = await campaignsByCompany(items, companyKey, Object.fromEntries(logins.map((u) => [String(u.companyId), u.bountyBrandId])));
+    // money received: an account's payments are kept on its deal (company payments copied there carry their ref)
+    const { Deal } = await import('../lifecycle.js');
+    const deals = await Deal.find({ company: { $in: items.map((c) => c._id) } }).select('company payments').lean();
+    const dealPaid = new Map();
+    for (const d of deals) for (const p of d.payments || []) dealPaid.set(String(d.company), [...(dealPaid.get(String(d.company)) || []), p]);
+    const paidOf = (c) => {
+      const onDeal = dealPaid.get(String(c._id)) || [];
+      const copied = new Set(onDeal.map((p) => String(p.ref || '')).filter(Boolean));
+      const own = (c.payments || []).filter((p) => !copied.has(String(p._id)));
+      return [...onDeal, ...own].reduce((n, p) => n + (Number(p.amount) || 0), 0);
+    };
     res.json({
       items: items.map((c) => ({
         ...c,
@@ -100,7 +111,7 @@ router.get(
         tasks: undefined,
         messages: undefined,
         bountyCampaigns: camps[String(c._id)] || [],
-        paid: (c.payments || []).reduce((n, p) => n + (Number(p.amount) || 0), 0),
+        paid: paidOf(c),
         payments: undefined,
         contacts: byId.get(String(c._id))?.n || 0,
         contactNames: (byId.get(String(c._id))?.names || []).filter(Boolean).slice(0, 3),

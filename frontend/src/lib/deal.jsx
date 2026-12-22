@@ -168,6 +168,24 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
       setBusy(false);
     }
   };
+  // the details of one invoice / PO on the deal (number, date, amounts, TDS %, status, remarks, link, campaign)
+  const [docEdit, setDocEdit] = useState(null);
+  const saveDoc = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { _id, ...body } = docEdit;
+      setD(await api(`/api/deals/${id}/documents/${_id}`, { method: 'PUT', body }));
+      setDocEdit(null);
+      notify('Saved');
+      onChanged?.();
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
   const saveEmail = async (e) => {
     e.preventDefault();
     try {
@@ -274,18 +292,31 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
           <section className="dv-card">
             <h3>Documents</h3>
             {d.documents.length === 0 && <p className="dv-muted">Nothing yet.</p>}
-            {[...d.documents].reverse().map((x) => (
-              <div key={x._id} className="dv-doc">
-                <div>
-                  <b>{KIND[x.kind]}{x.number ? ` · ${x.number}` : ''}{x.amount ? ` · ${rupees(x.amount)}` : ''}</b>
-                  <small>{x.emailedTo ? `Emailed to ${x.emailedTo} · ${when(x.emailedAt)}` : `Saved · ${when(x.at)}`}{x.by ? ` · by ${x.by}` : ''}</small>
+            {[...d.documents].reverse().map((x) => {
+              const facts = [x.campaign && `Campaign: ${x.campaign}`, x.date && fullDay(x.date), x.basic ? `Basic ${rupees(x.basic)}` : '', x.gst ? `GST ${rupees(x.gst)}` : '', x.tdsRate && `TDS ${x.tdsRate}`, x.status, x.remarks].filter(Boolean);
+              return (
+                <div key={x._id} className="dv-doc">
+                  <div>
+                    <b>{KIND[x.kind]}{x.number ? ` · ${x.number}` : ''}{x.amount ? ` · ${rupees(x.amount)}` : ''}</b>
+                    {facts.length > 0 && <small className="dv-facts">{facts.join(' · ')}</small>}
+                    <small>{x.emailedTo ? `Emailed to ${x.emailedTo} · ${when(x.emailedAt)}` : `Saved · ${when(x.at)}`}{x.by ? ` · by ${x.by}` : ''}</small>
+                  </div>
+                  <div className="dv-row">
+                    {x.file?.id && <button className="dv-btn ghost" onClick={() => openFile(x.file)}><LuPaperclip /> {x.file.name}</button>}
+                    {x.link && <a className="dv-btn ghost" href={x.link} target="_blank" rel="noopener noreferrer"><LuExternalLink /> Link</a>}
+                    {isAdmin && <button className="dv-btn ghost" onClick={() => setDocEdit(docEdit?._id === x._id ? null : { _id: x._id, number: x.number || '', date: x.date || '', amount: x.amount || '', basic: x.basic || '', gst: x.gst || '', tdsRate: x.tdsRate || '', status: x.status || '', remarks: x.remarks || '', link: x.link || '', campaign: x.campaign || '' })}>Details</button>}
+                  </div>
+                  {docEdit?._id === x._id && (
+                    <form className="dv-docform" onSubmit={saveDoc}>
+                      {[['number', 'Number'], ['date', 'Date', 'date'], ['campaign', 'Campaign'], ['amount', 'Total (₹)'], ['basic', 'Basic amount (₹)'], ['gst', 'GST (₹)'], ['tdsRate', 'TDS deducted (e.g. 2%)'], ['status', 'Status'], ['link', 'Link (Drive)'], ['remarks', 'Remarks']].map(([k, l, type]) => (
+                        <label key={k} className={k === 'remarks' || k === 'link' ? 'dv-wide' : ''}>{l}<input type={type || 'text'} value={docEdit[k]} onChange={(e) => setDocEdit({ ...docEdit, [k]: e.target.value })} /></label>
+                      ))}
+                      <div className="dv-row dv-wide"><button className="dv-btn" disabled={busy}>Save</button><button type="button" className="dv-btn ghost" onClick={() => setDocEdit(null)}>Cancel</button></div>
+                    </form>
+                  )}
                 </div>
-                <div className="dv-row">
-                  {x.file?.id && <button className="dv-btn ghost" onClick={() => openFile(x.file)}><LuPaperclip /> {x.file.name}</button>}
-                  {x.link && <a className="dv-btn ghost" href={x.link} target="_blank" rel="noopener noreferrer"><LuExternalLink /> Link</a>}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </section>
 
           {(d.payments.length > 0 || d.caseStudyLink || d.content.some((c) => c.link)) && (
@@ -359,6 +390,11 @@ const css = `
 .dv-item.done span { text-decoration: line-through; color: #64748b; }
 .dv-doc { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px dashed rgba(148,163,184,.25); }
 .dv-doc small { display: block; color: #64748b; font-size: 12px; }
+.dv-doc .dv-facts { color: #334155; margin: 3px 0 2px; }
+.dv-docform { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px 16px; padding: 12px; margin-top: 6px; background: #f8fbfd; border-radius: 12px; }
+.dv-docform label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: #475569; }
+.dv-docform input { font: inherit; font-weight: 400; font-size: 13.5px; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; }
+.dv-docform .dv-wide { grid-column: 1 / -1; }
 .dv-line { display: flex; gap: 10px; font-size: 13px; padding: 4px 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .dv-when { color: #64748b; min-width: 120px; }
 .dv-tick { width: 20px; height: 20px; border-radius: 6px; border: 1px solid rgba(148,163,184,.5); display: grid; place-items: center; color: #fff; flex: none; }

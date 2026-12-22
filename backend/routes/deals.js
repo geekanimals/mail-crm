@@ -126,6 +126,42 @@ router.post(
   })
 );
 
+// the details of one document on the deal (invoice, PO …): number, date, amounts, TDS %, status, remarks, link, campaign
+router.put(
+  '/:id/documents/:docId',
+  ah(async (req, res) => {
+    adminOnly(req);
+    const d = await load(req);
+    const x = d.documents.id(checkId(req.params.docId));
+    if (!x) throw fail(404, 'Document not found');
+    const b = req.body || {};
+    const num = (v) => {
+      const n = Number(String(v ?? '').replace(/[,₹\s]/g, ''));
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+    };
+    if (b.number !== undefined) x.number = str(b.number, 60);
+    if (b.date !== undefined) {
+      if (b.date && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.date))) throw fail(400, 'Date must be YYYY-MM-DD');
+      x.date = str(b.date, 10);
+    }
+    if (b.amount !== undefined) x.amount = Math.round(num(b.amount));
+    if (b.basic !== undefined) x.basic = num(b.basic);
+    if (b.gst !== undefined) x.gst = num(b.gst);
+    if (b.tdsRate !== undefined) x.tdsRate = str(b.tdsRate, 20);
+    if (b.status !== undefined) x.status = str(b.status, 60);
+    if (b.remarks !== undefined) x.remarks = str(b.remarks, 1000);
+    if (b.campaign !== undefined) x.campaign = str(b.campaign, 120);
+    if (b.link !== undefined) {
+      const l = str(b.link, 500);
+      if (l && !/^https?:\/\/\S+$/i.test(l)) throw fail(400, 'The link must start with https://');
+      x.link = l;
+    }
+    d.timeline.push({ by: req.user || 'admin', text: `Details of ${x.number || x.name || 'a document'} changed` });
+    await d.save();
+    res.json(await full(d));
+  })
+);
+
 // delete a deal (admin) - its tasks and files go too
 router.delete(
   '/:id',

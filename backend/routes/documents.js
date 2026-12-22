@@ -574,6 +574,30 @@ router.put(
   })
 );
 
+/* ---------------- campaign details of a bill (any bill, made in the CRM or outside it) ---------------- */
+// { campaign, campaignType, po, poLink, status } - kept with the bill, shown in the bills table and the team sheet
+export const CAMPAIGN_TYPES = ['One Time', 'Monthly', 'Yearly', 'Barter', 'Paid', 'Other'];
+router.put(
+  '/:id/campaign',
+  ah(async (req, res) => {
+    const d = await ClientDoc.findById(checkId(req.params.id));
+    if (!d || d.kind !== 'estimate') throw fail(404, 'Bill not found');
+    const b = req.body || {};
+    const f = { ...(d.fields || {}) };
+    const link = str(b.poLink, 500);
+    if (link && !/^https?:\/\/\S+$/i.test(link)) throw fail(400, 'The PO link must start with https://');
+    if (b.campaign !== undefined) f.campaign = str(b.campaign, 120);
+    if (b.campaignType !== undefined) f.campaignType = str(b.campaignType, 60);
+    if (b.po !== undefined) f.po = str(b.po, 80);
+    if (b.poLink !== undefined) f.poLink = link;
+    if (b.status !== undefined) f.sheetStatus = str(b.status, 60);
+    d.fields = f;
+    d.markModified('fields');
+    await d.save();
+    res.json(d);
+  })
+);
+
 /* ---------------- the payment ---------------- */
 /**
  * TDS the client deducted, read from their payment / invoice: a % for each bill line (on the amount without GST).

@@ -19,8 +19,14 @@ const BILL_COLS = [
   { k: 'billTo', label: "Bill to", on: false },
   { k: 'gstNo', label: "GST number", on: false },
   { k: 'rate', label: "GST %", on: false },
+  { k: 'campaign', label: "Campaign" },
+  { k: 'campaignType', label: "Campaign type", on: false },
+  { k: 'po', label: "PO", on: false },
+  { k: 'status', label: "Status" },
   { k: 'actions', label: "Actions", must: true },
 ];
+const CAMPAIGN_TYPES = ['One Time', 'Monthly', 'Yearly', 'Barter', 'Paid', 'Other'];
+const BILL_STATUSES = ['Invoice to be raised', '50% Advance rcvd', 'Monthly Invoice', 'Closed'];
 
 const inr = (n) => Math.round(Number(n) || 0).toLocaleString('en-IN');
 const when = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
@@ -52,6 +58,7 @@ export async function downloadPdf(id) {
 export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly = false }) {
   const [f, setF] = useState(null);
   const [open, setOpen] = useState(null); // doc id in the editor
+  const [camp, setCamp] = useState(null); // { id, campaign, campaignType, po, poLink, status }: campaign details of a bill
   const [pay, setPay] = useState(null); // { amount, date, reference }
   const [outside, setOutside] = useState(null); // { kind, note, number, title, date, items, gstRate, gst, noGst }
   const [tdsEdit, setTdsEdit] = useState(null); // { index, share }: the TDS of a payment already saved
@@ -59,7 +66,8 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
   const [busy, setBusy] = useState(false);
   const billCols = useColumns('bills', BILL_COLS);
   const onBill = billCols.show;
-  const billExtra = ['date', 'billTo', 'gstNo', 'rate'].filter((k) => onBill(k)).length;
+  const billExtra = ['date', 'billTo', 'gstNo', 'rate', 'campaign', 'campaignType', 'po', 'status'].filter((k) => onBill(k)).length;
+  const billColCount = BILL_COLS.filter((d) => onBill(d.k)).length;
   const load = useCallback(
     () =>
       api(`/api/documents/company/${companyId}`)
@@ -123,9 +131,27 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
                       {onBill('billTo') && <td>{b.estimate?.billTo?.name || '—'}</td>}
                       {onBill('gstNo') && <td>{b.estimate?.billTo?.gst || (b.estimate?.noGst ? 'No GST' : '—')}</td>}
                       {onBill('rate') && <td className="cd-num">{b.estimate?.noGst ? '—' : `${b.estimate?.gstRate ?? 18}%`}</td>}
-                      <td className="cd-billact"><button className="btn ghost sm" onClick={() => setPreview({ id: b._id, title: `Estimate ${b.number || ''}` })}><LuEye /> Preview</button><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button>{b.status !== 'outside' ? <button className="btn ghost sm" onClick={() => setOpen(b._id)}>Details</button> : <button className="btn ghost sm" onClick={() => editOutside(b)}><LuPencil /> Edit</button>}</td>
+                      {onBill('campaign') && <td>{b.fields?.campaign || '—'}</td>}
+                      {onBill('campaignType') && <td>{b.fields?.campaignType || '—'}</td>}
+                      {onBill('po') && <td>{b.fields?.po ? (b.fields?.poLink ? <a href={b.fields.poLink} target="_blank" rel="noopener noreferrer">{b.fields.po}</a> : b.fields.po) : '—'}</td>}
+                      {onBill('status') && <td>{b.fields?.sheetStatus ? <small className="cd-chip">{b.fields.sheetStatus}</small> : '—'}</td>}
+                      <td className="cd-billact"><button className="btn ghost sm" onClick={() => setPreview({ id: b._id, title: `Estimate ${b.number || ''}` })}><LuEye /> Preview</button><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button><button className="btn ghost sm" onClick={() => setCamp(camp?.id === b._id ? null : { id: b._id, campaign: b.fields?.campaign || '', campaignType: b.fields?.campaignType || '', po: b.fields?.po || '', poLink: b.fields?.poLink || '', status: b.fields?.sheetStatus || '' })}>Campaign · PO</button>{b.status !== 'outside' ? <button className="btn ghost sm" onClick={() => setOpen(b._id)}>Details</button> : <button className="btn ghost sm" onClick={() => editOutside(b)}><LuPencil /> Edit</button>}</td>
                     </tr>
-                  ))}
+                  )).flatMap((row, i) => (camp?.id === f.bills[i]._id ? [row, (
+                    <tr key={`${f.bills[i]._id}-camp`} className="cd-camprow">
+                      <td colSpan={billColCount}>
+                        <form className="cd-campform" onSubmit={async (e) => { e.preventDefault(); if (await run(() => api(`/api/documents/${camp.id}/campaign`, { method: 'PUT', body: camp }), 'Campaign details saved')) setCamp(null); }}>
+                          <label>Campaign name<input value={camp.campaign} onChange={(e) => setCamp({ ...camp, campaign: e.target.value })} placeholder="e.g. Olio Pizza" /></label>
+                          <label>Campaign type<select value={camp.campaignType} onChange={(e) => setCamp({ ...camp, campaignType: e.target.value })}><option value="">—</option>{[...new Set([...CAMPAIGN_TYPES, camp.campaignType].filter(Boolean))].map((x) => <option key={x}>{x}</option>)}</select></label>
+                          <label>PO number<input value={camp.po} onChange={(e) => setCamp({ ...camp, po: e.target.value })} placeholder="e.g. MR/PO/26-27/935" /></label>
+                          <label>PO link<input value={camp.poLink} onChange={(e) => setCamp({ ...camp, poLink: e.target.value })} placeholder="https://drive.google.com/…" /></label>
+                          <label>Status<input list="cd-bill-status" value={camp.status} onChange={(e) => setCamp({ ...camp, status: e.target.value })} placeholder="e.g. Closed" /></label>
+                          <datalist id="cd-bill-status">{BILL_STATUSES.map((x) => <option key={x} value={x} />)}</datalist>
+                          <div className="cd-campbtns"><button className="btn sm" disabled={busy}>Save</button><button type="button" className="btn ghost sm" onClick={() => setCamp(null)}>Cancel</button></div>
+                        </form>
+                      </td>
+                    </tr>
+                  )] : [row]))}
                 </tbody>
                 {f.bills.length > 1 && <tfoot><tr><td colSpan={onBill('for') ? 2 : 1}><b>All bills</b></td>{onBill('subtotal') && <td className="cd-num">₹{inr(f.subtotal)}</td>}{onBill('gst') && <td className="cd-num">₹{inr(f.total - f.subtotal)}</td>}{onBill('total') && <td className="cd-num"><b>₹{inr(f.total)}</b></td>}{billExtra > 0 && <td colSpan={billExtra} />}<td /></tr></tfoot>}
               </table>
@@ -1065,6 +1091,12 @@ const css = `
 .cd-bills td { padding: 7px 8px; border-top: 1px solid #e2e8f0; vertical-align: top; }
 .cd-bills td small { display: block; color: #64748b; font-size: 11.5px; margin-top: 2px; }
 .cd-bills td .cd-chip { display: inline-block; margin-top: 3px; }
+.cd-bills td small.cd-chip { white-space: nowrap; }
+.cd-camprow td { background: #f8fbfd; }
+.cd-campform { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px 16px; padding: 10px 4px; align-items: end; }
+.cd-campform label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: #475569; }
+.cd-campform input, .cd-campform select { font: inherit; font-weight: 400; font-size: 13.5px; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; }
+.cd-campbtns { display: flex; gap: 8px; }
 .cd-bills tfoot td { background: #f8fafc; }
 .cd-billact { white-space: nowrap; text-align: right; }
 .cd-billact .btn { margin-left: 4px; }

@@ -17,6 +17,7 @@ const COLS = [
   { k: 'people', label: 'People' },
   { k: 'tasks', label: 'Open tasks' },
   { k: 'updated', label: 'Updated' },
+  { k: 'brand', label: 'Brand', on: false },
   { k: 'industry', label: 'Industry', on: false },
   { k: 'location', label: 'City', on: false },
   { k: 'website', label: 'Website', on: false },
@@ -173,6 +174,7 @@ export default function PipelinePage() {
                         {on('people') && <td data-label="People"><b>{c.contacts}</b> <small className="muted">{c.contactNames.join(', ')}</small></td>}
                         {on('tasks') && <td data-label="Open tasks">{c.openTasks || '—'}</td>}
                         {on('updated') && <td data-label="Updated" className="pl-nowrap">{date(c.updatedAt)}</td>}
+                        {on('brand') && <td data-label="Brand">{c.brand || '—'}</td>}
                         {on('industry') && <td data-label="Industry">{c.industry || '—'}</td>}
                         {on('location') && <td data-label="City">{c.location || '—'}</td>}
                         {on('website') && <td data-label="Website">{c.website ? <a href={link(c.website)} target="_blank" rel="noreferrer">{c.website.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')}</a> : '—'}</td>}

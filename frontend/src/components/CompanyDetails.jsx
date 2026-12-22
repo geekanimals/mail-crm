@@ -14,8 +14,8 @@ const PERSON_COL = /^(dm[\s_]|email[\s_]|e-?mail$|name$|first[\s_]?name|last[\s_
 
 export const STAGES = [['cold', 'Cold lead'], ['hot', 'Hot lead'], ['opportunity', 'Opportunity'], ['account', 'Account'], ['old_client', 'Old client'], ['later', 'Future follow-up'], ['not_interested', 'Not interested']];
 export const STAGE = Object.fromEntries(STAGES);
-const INFO = [['website', 'Website'], ['industry', 'Industry'], ['location', 'Location'], ['linkedin', 'Company LinkedIn'], ['campaign', 'Campaign']];
-const HINT = { website: 'https://brand.com', linkedin: 'linkedin.com/company/…', campaign: 'Type it if it is not on Bounty' };
+const INFO = [['website', 'Website'], ['industry', 'Industry'], ['location', 'Location'], ['linkedin', 'Company LinkedIn'], ['brand', 'Brand name'], ['campaign', 'Campaign']];
+const HINT = { website: 'https://brand.com', linkedin: 'linkedin.com/company/…', campaign: 'Type it if it is not on Bounty', brand: 'e.g. Beardo (if different from the company name)' };
 const EMPTY_MEMBER = { name: '', email: '', phone: '', title: '', linkedin: '' };
 const MEMBER_COLS = [['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['title', 'Designation'], ['linkedin', 'LinkedIn']];
 /** "Name, email, phone, designation" one person a line (Excel columns pasted work too) */
