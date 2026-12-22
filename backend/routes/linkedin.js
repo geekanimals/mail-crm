@@ -126,7 +126,7 @@ router.get(
     }
     const [total, people, contacts, withProfile, notAdded] = await Promise.all([
       Contact.countDocuments(filter),
-      Contact.find(filter).select('name email title company companyId linkedin status').populate('companyId', 'name stage').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      Contact.find(filter).select('name email title company companyId linkedin status phone').populate('companyId', 'name stage').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       Contact.countDocuments({}),
       Contact.countDocuments({ linkedin: { $regex: /linkedin\.com\/in\//i } }),
       Contact.countDocuments({ _id: { $nin: onBoard }, linkedin: { $regex: /linkedin\.com\/in\//i } }),
@@ -146,7 +146,7 @@ router.get(
       summary: { contacts, withProfile, noProfile: contacts - withProfile, onBoard: onBoard.length, notAdded },
       page,
       pages: Math.ceil(total / limit) || 1,
-      people: people.map((c) => ({ _id: c._id, name: c.name || c.email || '', title: c.title || '', email: c.email || '', status: c.status, linkedin: profileUrl(c.linkedin), company: c.companyId ? { _id: c.companyId._id, name: c.companyId.name, stage: c.companyId.stage } : c.company ? { name: c.company } : null, lead: leadInfo(c._id) })),
+      people: people.map((c) => ({ _id: c._id, name: c.name || c.email || '', title: c.title || '', email: c.email || '', phone: c.phone || '', status: c.status, linkedin: profileUrl(c.linkedin), company: c.companyId ? { _id: c.companyId._id, name: c.companyId.name, stage: c.companyId.stage } : c.company ? { name: c.company } : null, lead: leadInfo(c._id) })),
     });
   })
 );

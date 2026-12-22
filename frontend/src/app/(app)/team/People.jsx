@@ -4,6 +4,30 @@ import { useEffect, useState } from 'react';
 import { LuCopy, LuKeyRound, LuRefreshCw, LuPencil, LuPlus, LuTrash2, LuUserCheck, LuUserPlus, LuUserX } from 'react-icons/lu';
 import { api, date, notify } from '@/lib/api';
 import { AttachButton, Avatar, ConfirmDialog, FileList, PhotoPicker, fullDay, rupees, time } from '@/lib/hr';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the employees table (Name and Actions always show; bank and PAN details stay only on the employee page)
+const TM_COLS = [
+  { k: 'name', label: "Name", must: true },
+  { k: 'email', label: "Email (login)" },
+  { k: 'today', label: "Today" },
+  { k: 'tasks', label: "Open tasks" },
+  { k: 'login', label: "Last login" },
+  { k: 'status', label: "Status" },
+  { k: 'actions', label: "Actions", must: true },
+  { k: 'code', label: "Employee ID", on: false },
+  { k: 'title', label: "Designation", on: false },
+  { k: 'position', label: "Position", on: false },
+  { k: 'department', label: "Department", on: false },
+  { k: 'phone', label: "Phone", on: false },
+  { k: 'personalEmail', label: "Personal email", on: false },
+  { k: 'joining', label: "Joining date", on: false },
+  { k: 'dob', label: "Date of birth", on: false },
+  { k: 'gender', label: "Gender", on: false },
+  { k: 'salary', label: "Monthly gross", on: false },
+  { k: 'address', label: "Address", on: false },
+  { k: 'emergency', label: "Emergency contact", on: false },
+];
 
 // same list as the backend (models.js POSITIONS): Super Admin, Software Developer and HR open the whole CRM
 const POSITIONS = [
@@ -89,6 +113,8 @@ export default function People({ overview, team, reload }) {
   const [open, setOpen] = useState(null); // employee details panel
   const [ask, setAsk] = useState(null); // "are you sure?" pop-up
   const [show, setShow] = useState('active'); // active | inactive | all
+  const colPick = useColumns('employees', TM_COLS);
+  const onCol = colPick.show;
 
   const startAdd = () => setForm({ name: '', title: '', position: 'employee', email: '', password: makePassword(), employee: blankEmp(), salary: blankSal() });
   const startEdit = (m) => setForm({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', position: m.position || 'employee', email: m.email, employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
@@ -263,20 +289,32 @@ export default function People({ overview, team, reload }) {
         ) : team.length === 0 ? (
           <p className="empty">No employees yet. Add your team to give them a login.</p>
         ) : (
-          <div className="table-wrap">
+          <>{colPick.picker}<div className="table-wrap">
             <table className="cards">
-              <thead><tr><th>Name</th><th>Email (login)</th><th>Today</th><th>Open tasks</th><th>Last login</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr>{TM_COLS.filter((d) => onCol(d.k) && d.k !== 'actions').map((d) => <th key={d.k}>{d.label}</th>)}<th>Actions</th></tr></thead>
               <tbody>
                 {team.filter((m) => (show === 'all' ? true : show === 'active' ? m.active : !m.active)).map((m) => {
                   const t = today.get(String(m._id));
                   return (
                     <tr key={m._id} className={m.active ? '' : 'tm-off'}>
                       <td><div className="tm-who"><Avatar name={m.name} photo={m.photo} size={36} /><div><button className="hr-link" onClick={() => showDetails(m._id)}><b>{m.name}</b></button><small className="tm-sub">{[m.employee?.code, m.title, positionName(m.position)].filter(Boolean).join(' · ')}</small></div></div></td>
-                      <td data-label="Email">{m.email}{m.mustChangePassword && <small className="tm-sub">Has not set own password yet</small>}</td>
-                      <td data-label="Today">{t?.onLeave ? <span className="badge paused">On leave</span> : t?.checkIn ? <span className="badge active">In {time(t.checkIn)}{t.checkOut ? ` · out ${time(t.checkOut)}` : ''}</span> : <span className="muted small">Not checked in</span>}</td>
-                      <td data-label="Open tasks">{t?.openTasks || '—'}</td>
-                      <td data-label="Last login">{m.lastLoginAt ? date(m.lastLoginAt) : 'Never'}</td>
-                      <td data-label="Status">{m.active ? <span className="badge replied">Active</span> : <span className="badge unsubscribed">Deactivated</span>}</td>
+                      {onCol('email') && <td data-label="Email">{m.email}{m.mustChangePassword && <small className="tm-sub">Has not set own password yet</small>}</td>}
+                      {onCol('today') && <td data-label="Today">{t?.onLeave ? <span className="badge paused">On leave</span> : t?.checkIn ? <span className="badge active">In {time(t.checkIn)}{t.checkOut ? ` · out ${time(t.checkOut)}` : ''}</span> : <span className="muted small">Not checked in</span>}</td>}
+                      {onCol('tasks') && <td data-label="Open tasks">{t?.openTasks || '—'}</td>}
+                      {onCol('login') && <td data-label="Last login">{m.lastLoginAt ? date(m.lastLoginAt) : 'Never'}</td>}
+                      {onCol('status') && <td data-label="Status">{m.active ? <span className="badge replied">Active</span> : <span className="badge unsubscribed">Deactivated</span>}</td>}
+                      {onCol('code') && <td data-label="Employee ID">{m.employee?.code || '—'}</td>}
+                      {onCol('title') && <td data-label="Designation">{m.title || '—'}</td>}
+                      {onCol('position') && <td data-label="Position">{positionName(m.position) || '—'}</td>}
+                      {onCol('department') && <td data-label="Department">{m.employee?.department || '—'}</td>}
+                      {onCol('phone') && <td data-label="Phone">{m.employee?.phone || '—'}</td>}
+                      {onCol('personalEmail') && <td data-label="Personal email">{m.employee?.personalEmail || '—'}</td>}
+                      {onCol('joining') && <td data-label="Joining date">{m.employee?.joiningDate ? fullDay(m.employee.joiningDate) : '—'}</td>}
+                      {onCol('dob') && <td data-label="Date of birth">{m.employee?.dob ? fullDay(m.employee.dob) : '—'}</td>}
+                      {onCol('gender') && <td data-label="Gender">{m.employee?.gender || '—'}</td>}
+                      {onCol('salary') && <td data-label="Monthly gross">{(m.salary?.basic || 0) + (m.salary?.hra || 0) + (m.salary?.allowances || 0) ? rupees((m.salary?.basic || 0) + (m.salary?.hra || 0) + (m.salary?.allowances || 0)) : '—'}</td>}
+                      {onCol('address') && <td data-label="Address">{m.employee?.address || '—'}</td>}
+                      {onCol('emergency') && <td data-label="Emergency contact">{[m.employee?.emergencyName, m.employee?.emergencyPhone].filter(Boolean).join(' · ') || '—'}</td>}
                       <td data-label="Actions">
                         {reset?.id === m._id ? (
                           <form className="row tm-reset" onSubmit={async (e) => { e.preventDefault(); if (await update(m, { password: reset.password })) { setMade({ name: m.name, email: m.email, password: reset.password }); setReset(null); } }}>
@@ -301,7 +339,7 @@ export default function People({ overview, team, reload }) {
               </tbody>
             </table>
             {team.filter((m) => (show === 'all' ? true : show === 'active' ? m.active : !m.active)).length === 0 && <p className="empty">{show === 'inactive' ? 'No deactivated employees.' : 'No active employees.'}</p>}
-          </div>
+          </div></>
         )}
       </div>
 

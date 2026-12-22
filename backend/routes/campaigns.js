@@ -128,7 +128,7 @@ router.get(
     const oid = new mongoose.Types.ObjectId(id);
     const [stats, people] = await Promise.all([
       campaignStats([oid]),
-      Enrollment.find({ campaign: id }).sort({ updatedAt: -1 }).limit(200).populate('contact', 'name email messages.day').lean(),
+      Enrollment.find({ campaign: id }).sort({ updatedAt: -1 }).limit(200).populate('contact', 'name email company messages.day').lean(),
     ]);
     res.json({ ...c, stats: stats[id], people, fixedFollowUps: FOLLOW_UPS.length, gap: c.gapDays || config.intervalDays, ccUsed: c.cc ?? (await globalCc()), file: (await fileReport([c]))[c.name] || null });
   })

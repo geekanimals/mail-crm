@@ -9,6 +9,29 @@ import { LuCalendarClock, LuChevronLeft, LuChevronRight, LuFileSpreadsheet, LuLi
 import { LI_NAME, LiAdd } from '@/components/LinkedIn';
 import { api, date, leadHref, num, notify } from '@/lib/api';
 import { useIntern } from '@/lib/access';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the table (Name always shows); every column of the uploaded sheets gets its own chip too
+const BASE_COLS = [
+  { k: 'name', label: 'Name', must: true },
+  { k: 'company', label: 'Company' },
+  { k: 'followups', label: 'Follow-ups' },
+  { k: 'phone', label: 'Phone' },
+  { k: 'linkedin', label: 'LinkedIn' },
+  { k: 'status', label: 'Email status' },
+  { k: 'emailed', label: 'Last emailed' },
+  { k: 'leadStatus', label: 'Lead status', on: false },
+  { k: 'website', label: 'Website', on: false },
+  { k: 'industry', label: 'Industry', on: false },
+  { k: 'location', label: 'City', on: false },
+  { k: 'referredBy', label: 'Referred by', on: false },
+  { k: 'source', label: 'Source', on: false },
+  { k: 'replied', label: 'Replied on', on: false },
+  { k: 'leadDate', label: 'Lead date', on: false },
+  { k: 'added', label: 'Added on', on: false },
+  { k: 'notes', label: 'Notes', on: false },
+];
+const sheetKey = (k) => `s_${String(k).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 50)}`;
 
 const TABS = ['', 'new', 'contacted', 'replied', 'unsubscribed', 'bounced'];
 const SEQS = [['', 'Everyone'], ['running', 'Follow-ups running'], ['paused', 'Paused'], ['none', 'Not in follow-ups']];
@@ -133,6 +156,9 @@ export default function ContactsPage() {
   const extra = [];
   for (const c of data?.items || []) for (const f of c.fields || []) if (!CORE.test(f.k.trim()) && !extra.includes(f.k)) extra.push(f.k);
   const cellOf = (c, k) => (c.fields || []).find((f) => f.k === k)?.v;
+  const colDefs = [...BASE_COLS.filter((d) => !intern || !['followups'].includes(d.k)), ...extra.map((k) => ({ k: sheetKey(k), label: label(k) }))];
+  const colPick = useColumns('contacts', colDefs);
+  const on = colPick.show;
 
   // a heading: click the name to sort (A-Z, Z-A, off); the small arrow opens its filter
   const valueOf = (key) => (key === 'seq' ? seq : key === 'status' ? status : cols[key] || '');
@@ -264,6 +290,7 @@ export default function ContactsPage() {
           </div>
         )}
         {menu && <div className="ct-menu-shade" onClick={() => setMenu(null)} />}
+        {colPick.picker}
         {!data ? (
           <p className="muted">Loading…</p>
         ) : data.items.length === 0 ? (
@@ -274,13 +301,14 @@ export default function ContactsPage() {
               <thead>
                 <tr>
                   <th className="ct-sticky"><span className="ct-namehead">{!intern && <input type="checkbox" className="ct-check" checked={pageAll} onChange={togglePage} title="Select everyone on this page" />} {head({ title: 'Name', sortKey: 'name' })}</span></th>
-                  <th>{head({ title: 'Company', sortKey: 'company', filterKey: 'stage' })}</th>
-                  <th>{head({ title: 'Follow-ups', filterKey: 'seq' })}</th>
-                  <th>{head({ title: 'Phone', sortKey: 'phone', filterKey: 'phone' })}</th>
-                  <th>{head({ title: 'LinkedIn', sortKey: 'linkedin', filterKey: 'linkedin' })}</th>
-                  <th>{head({ title: 'Email status', sortKey: 'status', filterKey: 'status' })}</th>
-                  <th>{head({ title: 'Last emailed', sortKey: 'emailed', filterKey: 'emailed' })}</th>
-                  {extra.map((k) => <th key={k}>{head({ title: label(k), sortKey: `col:${k}`, sheetCol: k })}</th>)}
+                  {on('company') && <th>{head({ title: 'Company', sortKey: 'company', filterKey: 'stage' })}</th>}
+                  {on('followups') && <th>{head({ title: 'Follow-ups', filterKey: 'seq' })}</th>}
+                  {on('phone') && <th>{head({ title: 'Phone', sortKey: 'phone', filterKey: 'phone' })}</th>}
+                  {on('linkedin') && <th>{head({ title: 'LinkedIn', sortKey: 'linkedin', filterKey: 'linkedin' })}</th>}
+                  {on('status') && <th>{head({ title: 'Email status', sortKey: 'status', filterKey: 'status' })}</th>}
+                  {on('emailed') && <th>{head({ title: 'Last emailed', sortKey: 'emailed', filterKey: 'emailed' })}</th>}
+                  {BASE_COLS.slice(7).filter((d) => on(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}
+                  {extra.filter((k) => on(sheetKey(k))).map((k) => <th key={k}>{head({ title: label(k), sortKey: `col:${k}`, sheetCol: k })}</th>)}
                   {!intern && <th>Actions</th>}
                 </tr>
               </thead>
@@ -297,7 +325,7 @@ export default function ContactsPage() {
                       </button>
                       </div>
                     </td>
-                    <td data-label="Company">
+                    {on('company') && <td data-label="Company">
                       {c.companyId && intern ? (
                         <span className="ct-company">
                           <b>{c.companyId.name}</b>
@@ -309,8 +337,8 @@ export default function ContactsPage() {
                           <span className={`stage ${c.companyId.stage}`}>{STAGE[c.companyId.stage]}</span>
                         </Link>
                       ) : (c.company || '—')}
-                    </td>
-                    <td data-label="Follow-ups" className="fu-cell">
+                    </td>}
+                    {on('followups') && <td data-label="Follow-ups" className="fu-cell">
                       <FollowUp f={c.followUp} />
                       {!intern && <div className="row fu-row">
                         {c.li ? (
@@ -336,10 +364,10 @@ export default function ContactsPage() {
                           )
                         )}
                       </div>}
-                    </td>
-                    <td data-label="Phone">{String(c.phone || '').match(/\+?\d[\d\s-]{7,}\d/)?.[0] || '—'}</td>
-                    <td data-label="LinkedIn">{empty(c.linkedin) ? '—' : <Value v={/^https?:/i.test(c.linkedin) ? c.linkedin : `https://${c.linkedin}`} />}</td>
-                    <td data-label="Email status">
+                    </td>}
+                    {on('phone') && <td data-label="Phone">{String(c.phone || '').match(/\+?\d[\d\s-]{7,}\d/)?.[0] || '—'}</td>}
+                    {on('linkedin') && <td data-label="LinkedIn">{empty(c.linkedin) ? '—' : <Value v={/^https?:/i.test(c.linkedin) ? c.linkedin : `https://${c.linkedin}`} />}</td>}
+                    {on('status') && <td data-label="Email status">
                       <span className={`badge ${c.status}`}>{c.status}</span>
                       {c.status === 'bounced' && (
                         <span className="ct-bounce" title={c.bounce?.detail || ''}>
@@ -347,9 +375,19 @@ export default function ContactsPage() {
                           {c.bounce?.detail && <i>{c.bounce.detail}</i>}
                         </span>
                       )}
-                    </td>
-                    <td data-label="Last emailed">{date(c.lastContactedAt || c.followUp?.lastSentAt)}</td>
-                    {extra.map((k) => {
+                    </td>}
+                    {on('emailed') && <td data-label="Last emailed">{date(c.lastContactedAt || c.followUp?.lastSentAt)}</td>}
+                    {on('leadStatus') && <td data-label="Lead status">{c.leadStatus || '—'}</td>}
+                    {on('website') && <td data-label="Website">{empty(c.website) ? '—' : <Value v={/^https?:/i.test(c.website) ? c.website : `https://${c.website}`} />}</td>}
+                    {on('industry') && <td data-label="Industry">{c.industry || '—'}</td>}
+                    {on('location') && <td data-label="City">{c.location || '—'}</td>}
+                    {on('referredBy') && <td data-label="Referred by">{c.referredBy || '—'}</td>}
+                    {on('source') && <td data-label="Source">{c.source || c.batch || '—'}</td>}
+                    {on('replied') && <td data-label="Replied on">{c.repliedAt ? date(c.repliedAt) : '—'}</td>}
+                    {on('leadDate') && <td data-label="Lead date">{c.leadDate ? date(c.leadDate) : '—'}</td>}
+                    {on('added') && <td data-label="Added on">{date(c.createdAt)}</td>}
+                    {on('notes') && <td data-label="Notes" className="ct-cell" title={c.notes || ''}>{c.notes ? (c.notes.length > 120 ? `${c.notes.slice(0, 120)}…` : c.notes) : '—'}</td>}
+                    {extra.filter((k) => on(sheetKey(k))).map((k) => {
                       const v = cellOf(c, k);
                       return <td key={k} data-label={label(k)} className="ct-cell" title={empty(v) ? '' : v}>{empty(v) ? '—' : <Value v={v} />}</td>;
                     })}

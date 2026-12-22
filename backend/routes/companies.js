@@ -5,7 +5,7 @@ import { SIGNATURE } from '../templates.js';
 import { Router } from 'express';
 import { Company, Contact, EmailLog, STAGES, Suppression, User, companyKey, hashPassword, upsertCompany } from '../models.js';
 import { strongEnough } from './team.js';
-import { bountyBrand, bountyBrandLogin, bountyReady, bountyResetLogin } from '../bounty.js';
+import { bountyBrand, bountyBrandLogin, bountyReady, bountyResetLogin, campaignsByCompany } from '../bounty.js';
 import { Deal, startDeal } from '../lifecycle.js';
 import { stageChanged } from '../models.js';
 import { mapColumns, parseAccounts, parseCSV, parseOpportunity, rowToLead, saveLead, statusFromSheet } from '../sheets.js';
@@ -31,7 +31,7 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const details = (b = {}) => {
   const out = {};
-  for (const k of ['website', 'industry', 'location', 'linkedin', 'owner', 'source']) if (b[k] !== undefined) out[k] = str(b[k], 300);
+  for (const k of ['website', 'industry', 'location', 'linkedin', 'owner', 'source', 'campaign']) if (b[k] !== undefined) out[k] = str(b[k], 300);
   if (b.notes !== undefined) out.notes = str(b.notes, 20000);
   // Bill To on the agreement and the estimate (name on the bill, address, GST number)
   if (b.billing && typeof b.billing === 'object') {
@@ -90,10 +90,18 @@ router.get(
       { $group: { _id: '$companyId', n: { $sum: 1 }, names: { $push: '$name' } } },
     ]);
     const byId = new Map(people.map((p) => [String(p._id), p]));
+    // the brand's campaigns on Bounty (cached, read only): by the client login's Bounty brand, or by name
+    const logins = await User.find({ role: 'client', companyId: { $in: items.map((c) => c._id) }, bountyBrandId: { $ne: '' } }).select('companyId bountyBrandId').lean();
+    const camps = await campaignsByCompany(items, companyKey, Object.fromEntries(logins.map((u) => [String(u.companyId), u.bountyBrandId])));
     res.json({
       items: items.map((c) => ({
         ...c,
         fields: undefined,
+        tasks: undefined,
+        messages: undefined,
+        bountyCampaigns: camps[String(c._id)] || [],
+        paid: (c.payments || []).reduce((n, p) => n + (Number(p.amount) || 0), 0),
+        payments: undefined,
         contacts: byId.get(String(c._id))?.n || 0,
         contactNames: (byId.get(String(c._id))?.names || []).filter(Boolean).slice(0, 3),
         openTasks: (c.tasks || []).filter((t) => !t.done).length,
@@ -123,6 +131,7 @@ router.get(
     const login = await User.findOne({ role: 'client', companyId: id }).lean();
     res.json({
       company,
+      bountyCampaigns: (await campaignsByCompany([company], companyKey, { [String(company._id)]: (await User.findOne({ role: 'client', companyId: company._id }).select('bountyBrandId').lean())?.bountyBrandId || '' }))[String(company._id)] || [],
       clientLogin: login ? { _id: login._id, name: login.name, email: login.email, active: login.active, lastLoginAt: login.lastLoginAt, bounty: Boolean(login.bountyMemberId) } : null,
       bounty: bountyReady(), // client logins are made on Bounty too (same email + password)
       deal: (await Deal.findOne({ company: id }).sort({ createdAt: -1 }).select('_id step').lean()) || null,

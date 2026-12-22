@@ -25,6 +25,7 @@ import meRoutes from './routes/me.js';
 import fileRoutes from './routes/files.js';
 import dealRoutes from './routes/deals.js';
 import ideaRoutes from './routes/ideas.js';
+import columnRoutes from './routes/columns.js';
 import newsletterRoutes from './routes/newsletter.js';
 import newsletterPublic from './routes/newsletter-public.js';
 import documentRoutes from './routes/documents.js';
@@ -79,6 +80,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/portal', requireAuth, portalRoutes); // team members + clients
 app.use('/api/me', requireAuth, meRoutes); // employee portal (team members)
 app.use('/api/files', requireAuth, fileRoutes); // HR files: the admin, or the employee they belong to
+app.use('/api/columns', requireAuth, columnRoutes); // the tick chips above every table: each login's own choice
 app.use('/api/ideas', requireAuth, ideaRoutes); // Idea Bucket: every login (who sees what is checked inside)
 app.use('/api/deals', requireAuth, dealRoutes);
 app.use('/api/actions', requireAuth, actionRoutes); // Needs you: admin all, employees their meeting questions (checked inside) // client work after an account: admin + the employees on it

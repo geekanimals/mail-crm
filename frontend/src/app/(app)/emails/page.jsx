@@ -5,6 +5,19 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight, LuSearch, LuX } from 'react-icons/lu';
 import { api, campaignName, leadHref, num, notify, stepName } from '@/lib/api';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the table (Person always shows)
+const EM_COLS = [
+  { k: 'person', label: "Person", must: true },
+  { k: 'email', label: "Email" },
+  { k: 'campaign', label: "Campaign" },
+  { k: 'sent', label: "Sent" },
+  { k: 'opened', label: "Opened" },
+  { k: 'clicked', label: "Clicked" },
+  { k: 'company', label: "Company", on: false },
+  { k: 'status', label: "Delivery", on: false },
+];
 
 const SHOWS = [['sent', 'Sent'], ['opened', 'Opened'], ['clicked', 'Clicked']];
 const when = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
@@ -15,6 +28,8 @@ export default function EmailsPage() {
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [d, setD] = useState(null);
+  const colPick = useColumns('emails', EM_COLS);
+  const onCol = colPick.show;
 
   useEffect(() => {
     const qs = new URLSearchParams(window.location.search);
@@ -79,18 +94,21 @@ export default function EmailsPage() {
           <p className="empty">No emails here.</p>
         ) : (
           <>
+            {colPick.picker}
             <div className="table-wrap">
               <table className="cards">
-                <thead><tr><th>Person</th><th>Email</th><th>Campaign</th><th>Sent</th><th>Opened</th><th>Clicked</th></tr></thead>
+                <thead><tr>{EM_COLS.filter((d) => onCol(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}</tr></thead>
                 <tbody>
                   {d.list.map((e) => (
                     <tr key={e._id}>
                       <td>{e.contact ? <Link href={leadHref(e.contact, 'emails')}><b>{e.contact.name || e.contact.email}</b></Link> : <b>Deleted contact</b>}<small>{[e.contact?.email, e.contact?.company].filter(Boolean).join(' · ')}</small></td>
-                      <td data-label="Email"><span className="em-step">{stepName(e.step, e.kind)}</span><small className="em-subject">{e.subject}</small></td>
-                      <td data-label="Campaign">{e.campaign ? <Link href={`/campaigns?open=${e.campaign._id}`}>{campaignName(e.campaign.name)}</Link> : '—'}</td>
-                      <td data-label="Sent">{when(e.sentAt)}</td>
-                      <td data-label="Opened">{e.openedAt ? <span className="em-yes">{when(e.openedAt)}</span> : <span className="muted">—</span>}</td>
-                      <td data-label="Clicked">{e.clickedAt ? <span className="em-yes">{when(e.clickedAt)}</span> : <span className="muted">—</span>}</td>
+                      {onCol('email') && <td data-label="Email"><span className="em-step">{stepName(e.step, e.kind)}</span><small className="em-subject">{e.subject}</small></td>}
+                      {onCol('campaign') && <td data-label="Campaign">{e.campaign ? <Link href={`/campaigns?open=${e.campaign._id}`}>{campaignName(e.campaign.name)}</Link> : '—'}</td>}
+                      {onCol('sent') && <td data-label="Sent">{when(e.sentAt)}</td>}
+                      {onCol('opened') && <td data-label="Opened">{e.openedAt ? <span className="em-yes">{when(e.openedAt)}</span> : <span className="muted">—</span>}</td>}
+                      {onCol('clicked') && <td data-label="Clicked">{e.clickedAt ? <span className="em-yes">{when(e.clickedAt)}</span> : <span className="muted">—</span>}</td>}
+                      {onCol('company') && <td data-label="Company">{e.contact?.company || '—'}</td>}
+                      {onCol('status') && <td data-label="Delivery">{e.status || '—'}{e.error ? <small className="muted">{e.error}</small> : null}</td>}
                     </tr>
                   ))}
                 </tbody>

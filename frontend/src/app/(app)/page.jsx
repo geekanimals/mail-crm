@@ -5,6 +5,21 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LuChevronLeft, LuChevronRight, LuFileSpreadsheet, LuMailOpen, LuPlus, LuReply, LuSearch, LuSend, LuUsers } from 'react-icons/lu';
 import { api, campaignName, date, fileLine, num, notify } from '@/lib/api';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the campaign history table (Campaign always shows)
+const CH_COLS = [
+  { k: 'campaign', label: "Campaign", must: true },
+  { k: 'status', label: "Status" },
+  { k: 'emails', label: "Emails" },
+  { k: 'contacts', label: "Contacts" },
+  { k: 'sent', label: "Sent" },
+  { k: 'opened', label: "Opened" },
+  { k: 'replied', label: "Replied" },
+  { k: 'bounced', label: "Bounced", on: false },
+  { k: 'waiting', label: "Waiting", on: false },
+  { k: 'created', label: "Created", on: false },
+];
 
 const dayName = (iso, long = false) => new Date(`${iso}T12:00:00`).toLocaleDateString('en-IN', long ? { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' } : { day: 'numeric', month: 'short' });
 
@@ -141,6 +156,8 @@ function CampaignHistory() {
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
   const [h, setH] = useState(null);
+  const colPick = useColumns('campaign-history', CH_COLS);
+  const onCol = colPick.show;
   useEffect(() => {
     const t = setTimeout(
       () =>
@@ -182,19 +199,20 @@ function CampaignHistory() {
         <p className="empty">{q || status ? 'No campaigns match.' : 'No campaigns yet.'}</p>
       ) : (
         <>
+          {colPick.picker}
           <div className="table-wrap">
             <table className="cards">
               <thead>
-                <tr><th>Campaign</th><th>Status</th><th>Emails</th><th>Contacts</th><th>Sent</th><th>Opened</th><th>Replied</th></tr>
+                <tr>{CH_COLS.filter((d) => onCol(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}</tr>
               </thead>
               <tbody>
                 {h.list.map((c) => (
                   <tr key={c._id} className="dash-row" onClick={() => router.push(`/campaigns?open=${c._id}`)}>
                     <td><Link href={`/campaigns?open=${c._id}`} onClick={(e) => e.stopPropagation()}><b>{campaignName(c.name)}</b></Link><small>{c.fromFile ? 'Uploaded' : 'Created'} {date(c.createdAt)}</small></td>
-                    <td data-label="Status"><span className={`badge ${c.status}`}>{c.status}</span></td>
-                    <td data-label="Emails">{c.fromFile ? 'From file' : c.emails}</td>
-                    <td data-label="Contacts">{num(c.file ? c.file.inFile : c.stats.contacts)}{c.file && c.file.inFile !== c.stats.contacts && <small className="dash-file">{fileLine(c.file, num(c.stats.contacts))}</small>}</td>
-                    <td data-label="Sent">
+                    {onCol('status') && <td data-label="Status"><span className={`badge ${c.status}`}>{c.status}</span></td>}
+                    {onCol('emails') && <td data-label="Emails">{c.fromFile ? 'From file' : c.emails}</td>}
+                    {onCol('contacts') && <td data-label="Contacts">{num(c.file ? c.file.inFile : c.stats.contacts)}{c.file && c.file.inFile !== c.stats.contacts && <small className="dash-file">{fileLine(c.file, num(c.stats.contacts))}</small>}</td>}
+                    {onCol('sent') && <td data-label="Sent">
                       {num(c.stats.sent)}
                       <small className="dash-prog">
                         {num(c.stats.reached)} of {num(c.stats.contacts)} got the first email
@@ -202,9 +220,12 @@ function CampaignHistory() {
                         {c.stats.replied > 0 && <em className="ok">{num(c.stats.replied)} replied</em>}
                         {c.stats.bounced > 0 && <em className="bad">{num(c.stats.bounced)} bounced</em>}
                       </small>
-                    </td>
-                    <td data-label="Opened">{num(c.stats.opened)}<small>{c.stats.openRate}%</small></td>
-                    <td data-label="Replied">{num(c.stats.replied)}<small>{c.stats.replyRate}%</small></td>
+                    </td>}
+                    {onCol('opened') && <td data-label="Opened">{num(c.stats.opened)}<small>{c.stats.openRate}%</small></td>}
+                    {onCol('replied') && <td data-label="Replied">{num(c.stats.replied)}<small>{c.stats.replyRate}%</small></td>}
+                    {onCol('bounced') && <td data-label="Bounced">{num(c.stats.bounced || 0)}</td>}
+                    {onCol('waiting') && <td data-label="Waiting">{num(c.stats.waiting || 0)}</td>}
+                    {onCol('created') && <td data-label="Created">{date(c.createdAt)}</td>}
                   </tr>
                 ))}
               </tbody>

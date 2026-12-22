@@ -7,6 +7,57 @@ import { STAGES, plCss } from '@/components/CompanyDetails';
 import AddCompany from '@/components/AddCompany';
 import { LuChevronLeft, LuChevronRight, LuHandshake, LuPencil, LuPlus, LuSheet } from 'react-icons/lu';
 import { api, campaignName, date, num, notify } from '@/lib/api';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the table: Company and Stage always show, the rest can be ticked on or off
+const COLS = [
+  { k: 'name', label: 'Company', must: true },
+  { k: 'stage', label: 'Stage', must: true },
+  { k: 'campaign', label: 'Campaign' },
+  { k: 'people', label: 'People' },
+  { k: 'tasks', label: 'Open tasks' },
+  { k: 'updated', label: 'Updated' },
+  { k: 'industry', label: 'Industry', on: false },
+  { k: 'location', label: 'City', on: false },
+  { k: 'website', label: 'Website', on: false },
+  { k: 'linkedin', label: 'LinkedIn', on: false },
+  { k: 'owner', label: 'Owner', on: false },
+  { k: 'team', label: 'Team', on: false },
+  { k: 'gst', label: 'GST', on: false },
+  { k: 'legalName', label: 'Name on bill', on: false },
+  { k: 'address', label: 'Billing address', on: false },
+  { k: 'paid', label: 'Received', on: false },
+  { k: 'drive', label: 'Drive folder', on: false },
+  { k: 'source', label: 'Source', on: false },
+  { k: 'stageAt', label: 'In stage since', on: false },
+  { k: 'created', label: 'Added on', on: false },
+  { k: 'notes', label: 'Notes', on: false },
+];
+const STATUS_CLASS = { Live: 'live', 'In Production': 'live', Sourcing: 'soon', Approval: 'soon', Draft: 'draft', Completed: 'done' };
+const link = (u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`);
+const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+
+/** the brand's campaigns from Bounty (running first) + the one typed by hand */
+function Campaigns({ c }) {
+  const list = c.bountyCampaigns || [];
+  const shown = list.filter((x) => x.running).slice(0, 2);
+  const pick = shown.length ? shown : list.slice(0, 1); // nothing running: the latest one
+  const more = list.length - pick.length;
+  if (!pick.length && !c.campaign) return <span className="muted">—</span>;
+  return (
+    <div className="pl-camps">
+      {pick.map((x) => (
+        <span key={x.name + x.status} className="pl-camp" title={`On Bounty · ${x.status}${x.type ? ` · ${x.type}` : ''}`}>
+          <b>{x.name}</b> <em className={`pl-cs ${STATUS_CLASS[x.status] || ''}`}>{x.status}</em>
+        </span>
+      ))}
+      {more > 0 && <small className="muted" title={list.slice(pick.length).map((x) => `${x.name} (${x.status})`).join('\n')}>+{more} more on Bounty</small>}
+      {c.campaign && !list.some((x) => x.name.toLowerCase() === c.campaign.toLowerCase()) && (
+        <span className="pl-camp" title="Typed in the CRM"><b>{c.campaign}</b> <em className="pl-cs typed">Typed</em></span>
+      )}
+    </div>
+  );
+}
 
 export default function PipelinePage() {
   const [stage, setStage] = useState('');
@@ -16,6 +67,8 @@ export default function PipelinePage() {
   const [adding, setAdding] = useState(false); // the "Add company" form
   const [sheetUrl, setSheetUrl] = useState(''); // the team's Google Sheet (synced with the CRM)
   const router = useRouter();
+  const cols = useColumns('pipeline', COLS);
+  const on = cols.show;
   useEffect(() => {
     api('/api/sheet-sync').then((r) => setSheetUrl(r.url || '')).catch(() => {});
   }, []);
@@ -90,6 +143,7 @@ export default function PipelinePage() {
             <div className="row pl-filters">
               <input placeholder="Search company, industry or city…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
             </div>
+            {cols.picker}
             {!data ? (
               <p className="muted">Loading…</p>
             ) : data.items.length === 0 ? (
@@ -97,7 +151,7 @@ export default function PipelinePage() {
             ) : (
               <div className="table-wrap">
                 <table className="cards">
-                  <thead><tr><th>Company</th><th>Stage</th><th>People</th><th>Open tasks</th><th>Updated</th></tr></thead>
+                  <thead><tr>{COLS.filter((d) => on(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}</tr></thead>
                   <tbody>
                     {data.items.map((c) => (
                       <tr key={c._id}>
@@ -115,9 +169,25 @@ export default function PipelinePage() {
                             <button className="pl-convert" title="Convert to account" onClick={() => open(c._id, true)}><LuHandshake /> Convert</button>
                           )}
                         </td>
-                        <td data-label="People"><b>{c.contacts}</b> <small className="muted">{c.contactNames.join(', ')}</small></td>
-                        <td data-label="Open tasks">{c.openTasks || '—'}</td>
-                        <td data-label="Updated">{date(c.updatedAt)}</td>
+                        {on('campaign') && <td data-label="Campaign"><Campaigns c={c} /></td>}
+                        {on('people') && <td data-label="People"><b>{c.contacts}</b> <small className="muted">{c.contactNames.join(', ')}</small></td>}
+                        {on('tasks') && <td data-label="Open tasks">{c.openTasks || '—'}</td>}
+                        {on('updated') && <td data-label="Updated" className="pl-nowrap">{date(c.updatedAt)}</td>}
+                        {on('industry') && <td data-label="Industry">{c.industry || '—'}</td>}
+                        {on('location') && <td data-label="City">{c.location || '—'}</td>}
+                        {on('website') && <td data-label="Website">{c.website ? <a href={link(c.website)} target="_blank" rel="noreferrer">{c.website.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')}</a> : '—'}</td>}
+                        {on('linkedin') && <td data-label="LinkedIn">{c.linkedin ? <a href={link(c.linkedin)} target="_blank" rel="noreferrer">Open</a> : '—'}</td>}
+                        {on('owner') && <td data-label="Owner">{c.owner || '—'}</td>}
+                        {on('team') && <td data-label="Team">{c.team?.length ? c.team.join(', ') : '—'}</td>}
+                        {on('gst') && <td data-label="GST">{c.billing?.gst || '—'}</td>}
+                        {on('legalName') && <td data-label="Name on bill">{c.billing?.legalName || '—'}</td>}
+                        {on('address') && <td data-label="Billing address" className="pl-long">{c.billing?.address || '—'}</td>}
+                        {on('paid') && <td data-label="Received">{c.paid ? money(c.paid) : '—'}</td>}
+                        {on('drive') && <td data-label="Drive folder">{c.driveFolder ? <a href={link(c.driveFolder)} target="_blank" rel="noreferrer">Open folder</a> : '—'}</td>}
+                        {on('source') && <td data-label="Source">{campaignName(c.source) || c.source || '—'}</td>}
+                        {on('stageAt') && <td data-label="In stage since" className="pl-nowrap">{c.stageAt ? date(c.stageAt) : '—'}</td>}
+                        {on('created') && <td data-label="Added on" className="pl-nowrap">{date(c.createdAt)}</td>}
+                        {on('notes') && <td data-label="Notes" className="pl-long">{c.notes ? (c.notes.length > 140 ? `${c.notes.slice(0, 140)}…` : c.notes) : '—'}</td>}
                       </tr>
                     ))}
                   </tbody>
@@ -146,4 +216,13 @@ const sheetCss = `
 .pl-sheet .btn svg { color: #16a34a; }
 .pl-sheet-edit { border: 0; background: transparent; color: #64748b; padding: 8px; border-radius: 10px; cursor: pointer; display: grid; place-items: center; }
 .pl-sheet-edit:hover { background: rgba(50,193,223,.1); color: var(--c-700); }
+.pl-camps { display: flex; flex-direction: column; gap: 6px; min-width: 160px; }
+.pl-camp { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; line-height: 1.35; }
+.pl-camp b { font-weight: 600; color: #0f172a; }
+.pl-cs { font-style: normal; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #64748b; white-space: nowrap; }
+.pl-cs.live { background: #dcfce7; color: #15803d; }
+.pl-cs.soon { background: #fef3c7; color: #b45309; }
+.pl-cs.typed { background: var(--c-100); color: var(--c-700); }
+.pl-nowrap { white-space: nowrap; }
+.pl-long { max-width: 280px; white-space: normal; line-height: 1.45; }
 `;

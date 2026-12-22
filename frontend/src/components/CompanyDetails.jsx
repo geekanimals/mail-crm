@@ -14,8 +14,8 @@ const PERSON_COL = /^(dm[\s_]|email[\s_]|e-?mail$|name$|first[\s_]?name|last[\s_
 
 export const STAGES = [['cold', 'Cold lead'], ['hot', 'Hot lead'], ['opportunity', 'Opportunity'], ['account', 'Account'], ['old_client', 'Old client'], ['later', 'Future follow-up'], ['not_interested', 'Not interested']];
 export const STAGE = Object.fromEntries(STAGES);
-const INFO = [['website', 'Website'], ['industry', 'Industry'], ['location', 'Location'], ['linkedin', 'Company LinkedIn']];
-const HINT = { website: 'https://brand.com', linkedin: 'linkedin.com/company/…' };
+const INFO = [['website', 'Website'], ['industry', 'Industry'], ['location', 'Location'], ['linkedin', 'Company LinkedIn'], ['campaign', 'Campaign']];
+const HINT = { website: 'https://brand.com', linkedin: 'linkedin.com/company/…', campaign: 'Type it if it is not on Bounty' };
 const EMPTY_MEMBER = { name: '', email: '', phone: '', title: '', linkedin: '' };
 const MEMBER_COLS = [['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['title', 'Designation'], ['linkedin', 'LinkedIn']];
 /** "Name, email, phone, designation" one person a line (Excel columns pasted work too) */
@@ -324,6 +324,13 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
                 {isUrl(info[k]) && <a href={info[k]} target="_blank" rel="noopener noreferrer" title="Open"><LuExternalLink /></a>}
                 {k === 'linkedin' && !info[k] && <a className="pl-findli" href={`https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(info.name || c.name)}`} target="_blank" rel="noopener noreferrer" title="Search this company on LinkedIn, then paste its link here">Find on LinkedIn</a>}
               </span>
+              {k === 'campaign' && (
+                <small className="pl-bcamps">
+                  {d.bountyCampaigns?.length
+                    ? <>On Bounty: {d.bountyCampaigns.slice(0, 4).map((x, i) => <span key={x.name + i}>{i > 0 && ' · '}<b>{x.name}</b> ({x.status})</span>)}{d.bountyCampaigns.length > 4 && ` · +${d.bountyCampaigns.length - 4} more`}</>
+                    : d.bounty ? 'No campaign for this brand on Bounty yet (matched by the company name).' : 'Bounty is not connected, so only a typed name shows.'}
+                </small>
+              )}
             </label>
           ))}
           <div className="pl-wide pl-billhead"><b>Billing (Bill To)</b><span className="muted small">Written on the agreement and the bills. A bill can still change it.</span></div>
@@ -611,6 +618,8 @@ export const plCss = `
 .pl-paste { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .pl-paste textarea { width: 100%; font: inherit; font-size: 13px; }
 .pl-mfoot { gap: 8px; }
+.pl-bcamps { display: block; margin-top: 6px; font-size: 12.5px; color: #64748b; line-height: 1.5; font-weight: 400; }
+.pl-bcamps b { color: #334155; font-weight: 600; }
 .pl-same { display: flex; flex-direction: column; gap: 8px; background: #fffbeb; border: 1px solid rgba(245,158,11,.3); border-radius: 14px; padding: 12px 14px; }
 .pl-same p { margin: 0; line-height: 1.5; }
 .pl-sameco { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #fff; border-radius: 12px; padding: 10px 12px; border: 1px solid rgba(148,163,184,.2); }

@@ -4,6 +4,24 @@ import { useCallback, useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight, LuPlus, LuTrash2 } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
 import { PayslipView, dayLabel, monthLabel, rupees, shiftMonth, thisMonth, todayStr } from '@/lib/hr';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the payroll table (Employee, Net and Slip always show)
+const PY_COLS = [
+  { k: 'employee', label: "Employee", must: true },
+  { k: 'days', label: "Paid / unpaid days" },
+  { k: 'gross', label: "Gross" },
+  { k: 'lop', label: "Loss of pay" },
+  { k: 'pt', label: "PT" },
+  { k: 'tds', label: "TDS" },
+  { k: 'net', label: "Net", must: true },
+  { k: 'slip', label: "Slip", must: true },
+  { k: 'basic', label: "Basic", on: false },
+  { k: 'hra', label: "HRA", on: false },
+  { k: 'allowances', label: "Allowances", on: false },
+  { k: 'other', label: "Other deductions", on: false },
+  { k: 'totalDed', label: "Total deductions", on: false },
+];
 
 /* ---------------- holidays ---------------- */
 export function Holidays() {
@@ -55,6 +73,8 @@ export function Payroll() {
   const [company, setCompany] = useState(null);
   const [view, setView] = useState(null);
   const [edits, setEdits] = useState({}); // this month's tds / pt per person
+  const colPick = useColumns('payroll', PY_COLS);
+  const onCol = colPick.show;
   const load = useCallback(() => api('/api/hr/payroll', { query: { month } }).then((d) => { setData(d); setEdits({}); }).catch((e) => notify(e.message, 'error')), [month]);
   useEffect(() => {
     load();
@@ -112,9 +132,9 @@ export function Payroll() {
           {' '}Change PT / TDS for this month only in the boxes, then save. “Finalise” shows the slip to the employee.
         </p>
         {!data ? <p className="muted">Loading…</p> : (
-          <div className="table-wrap">
+          <>{colPick.picker}<div className="table-wrap">
             <table className="cards">
-              <thead><tr><th>Employee</th><th>Paid / unpaid days</th><th>Gross</th><th>Loss of pay</th><th>PT</th><th>TDS</th><th>Net</th><th>Slip</th></tr></thead>
+              <thead><tr>{PY_COLS.filter((d) => onCol(d.k) && d.k !== 'slip').map((d) => <th key={d.k}>{d.label}</th>)}<th>Slip</th></tr></thead>
               <tbody>
                 {data.people.map((p) => {
                   const s = p.slip;
@@ -123,12 +143,17 @@ export function Payroll() {
                   return (
                     <tr key={`${p._id}-${month}-${s?.updatedAt || ''}`}>
                       <td><b>{p.name}</b><small className="tm-sub">{[p.code, p.title].filter(Boolean).join(' · ')}</small></td>
-                      <td data-label="Days">{c.paidDays} / {c.unpaidDays}<small className="tm-sub">Present {c.present} · Leave {c.paidLeave}</small></td>
-                      <td data-label="Gross">{rupees(c.gross)}</td>
-                      <td data-label="Loss of pay">{rupees(c.lossOfPay)}</td>
-                      <td data-label="PT">{locked ? rupees(c.pt) : <input className="hr-num" type="number" min="0" defaultValue={c.pt} onChange={(e) => setEdit(p._id, 'pt', e.target.value)} />}</td>
-                      <td data-label="TDS">{locked ? rupees(c.tds) : <input className="hr-num" type="number" min="0" defaultValue={c.tds} onChange={(e) => setEdit(p._id, 'tds', e.target.value)} />}</td>
+                      {onCol('days') && <td data-label="Days">{c.paidDays} / {c.unpaidDays}<small className="tm-sub">Present {c.present} · Leave {c.paidLeave}</small></td>}
+                      {onCol('gross') && <td data-label="Gross">{rupees(c.gross)}</td>}
+                      {onCol('lop') && <td data-label="Loss of pay">{rupees(c.lossOfPay)}</td>}
+                      {onCol('pt') && <td data-label="PT">{locked ? rupees(c.pt) : <input className="hr-num" type="number" min="0" defaultValue={c.pt} onChange={(e) => setEdit(p._id, 'pt', e.target.value)} />}</td>}
+                      {onCol('tds') && <td data-label="TDS">{locked ? rupees(c.tds) : <input className="hr-num" type="number" min="0" defaultValue={c.tds} onChange={(e) => setEdit(p._id, 'tds', e.target.value)} />}</td>}
                       <td data-label="Net"><b>{rupees(c.net)}</b>{s && edits[p._id] ? <small className="tm-sub">Save to update</small> : null}</td>
+                      {onCol('basic') && <td data-label="Basic">{rupees(c.basic)}</td>}
+                      {onCol('hra') && <td data-label="HRA">{rupees(c.hra)}</td>}
+                      {onCol('allowances') && <td data-label="Allowances">{rupees(c.allowances)}</td>}
+                      {onCol('other') && <td data-label="Other deductions">{rupees(c.otherDeductions)}</td>}
+                      {onCol('totalDed') && <td data-label="Total deductions">{rupees(c.totalDeductions)}</td>}
                       <td data-label="Slip">
                         <div className="row tm-actions">
                           {s && <span className={`badge ${s.status === 'paid' ? 'replied' : s.status === 'final' ? 'active' : ''}`}>{s.status}</span>}
@@ -144,7 +169,7 @@ export function Payroll() {
                 })}
               </tbody>
             </table>
-          </div>
+          </div></>
         )}
       </div>
       {company && (

@@ -7,6 +7,18 @@ import { useState } from "react";
 import { PLATFORM_COLORS, metricFor, theme } from "@/lib/insights/constants";
 import { change, periodTotals } from "@/lib/insights/calc";
 import { fmtMetric, fmtPct, fmtValue } from "@/lib/insights/format";
+import { useColumns } from "@/lib/columns";
+
+// tick chips above the table (Account always shows)
+const RM_COLS = [
+  { k: "account", label: "Account · Platform", must: true },
+  { k: "trend", label: "Trend" },
+  { k: "first", label: "First" },
+  { k: "last", label: "Last" },
+  { k: "change", label: "Change" },
+  { k: "total", label: "Total / at the end" },
+  { k: "growth", label: "Avg growth" },
+];
 
 const FILTERS = [
   { value: "all", label: "All" },
@@ -28,6 +40,8 @@ const avgGrowth = (vals, skipLast) => {
 // data: filtered rows; periods: keys in the range (in order); labelOf: short label; word: "week" | "month"
 export default function RangeMovers({ data, mode, periods, labelOf, word, metric, platform, unfinished }) {
   const [show, setShow] = useState("all");
+  const cols = useColumns("insights-movers", RM_COLS);
+  const on = cols.show;
   const m = metricFor(metric, platform);
   const n = periods.length;
   if (!n) return <div style={s.empty}>No data for this selection</div>;
@@ -110,17 +124,19 @@ export default function RangeMovers({ data, mode, periods, labelOf, word, metric
       {!shown.length ? (
         <div style={s.empty}>Nothing {show === "down" ? "dropped" : "grew"} in this range</div>
       ) : (
+        <>
+        {cols.picker}
         <div style={s.wrap}>
           <table style={s.table}>
             <thead>
               <tr>
                 <th style={{ ...s.th, textAlign: "left" }}>Account · Platform</th>
-                <th style={{ ...s.th, textAlign: "left" }}>Every {word}</th>
-                <th style={s.th}>{firstL}</th>
-                <th style={s.th}>{lastL}</th>
-                <th style={s.th}>Change</th>
-                <th style={s.th}>{m.snapshot ? "At the end" : "Total"}</th>
-                <th style={s.th}>Avg growth / {word}</th>
+                {on("trend") && <th style={{ ...s.th, textAlign: "left" }}>Every {word}</th>}
+                {on("first") && <th style={s.th}>{firstL}</th>}
+                {on("last") && <th style={s.th}>{lastL}</th>}
+                {on("change") && <th style={s.th}>Change</th>}
+                {on("total") && <th style={s.th}>{m.snapshot ? "At the end" : "Total"}</th>}
+                {on("growth") && <th style={s.th}>Avg growth / {word}</th>}
               </tr>
             </thead>
             <tbody>
@@ -136,28 +152,29 @@ export default function RangeMovers({ data, mode, periods, labelOf, word, metric
                         {metricFor(metric, x.platform).label !== m.label && <span style={s.word}>· {metricFor(metric, x.platform).label}</span>}
                       </span>
                     </td>
-                    <td style={{ ...s.td, textAlign: "left" }}>
+                    {on("trend") && <td style={{ ...s.td, textAlign: "left" }}>
                       <div style={s.spark} title={periods.map((p, i) => `${labelOf(p)}: ${fmtMetric(metric, x.vals[i])}`).join("\n")}>
                         {x.vals.map((v, i) => (
                           <span key={i} style={{ ...s.sparkBar, height: Math.max(v ? 3 : 1, (v / max) * 34), background: i === x.vals.length - 1 ? (down ? theme.red : theme.green) : "#9cc7bb" }} />
                         ))}
                       </div>
-                    </td>
-                    <td style={s.td}>{show2(x.first)}</td>
-                    <td style={{ ...s.td, fontWeight: 700, color: theme.text }}>{show2(x.last)}</td>
-                    <td style={s.td}>
+                    </td>}
+                    {on("first") && <td style={s.td}>{show2(x.first)}</td>}
+                    {on("last") && <td style={{ ...s.td, fontWeight: 700, color: theme.text }}>{show2(x.last)}</td>}
+                    {on("change") && <td style={s.td}>
                       <span style={{ ...s.pct, color: down ? theme.red : x.diff ? theme.green : theme.muted, background: down ? theme.redSoft : x.diff ? theme.greenSoft : "#e9f2ee" }}>
                         {signed(x.diff)} ({fmtPct(x.pct)})
                       </span>
-                    </td>
-                    <td style={s.td}>{show2(x.total)}</td>
-                    <td style={{ ...s.td, color: x.growth === null ? theme.muted : tone(x.growth.per), fontWeight: 600 }}>{grow(x.growth)}</td>
+                    </td>}
+                    {on("total") && <td style={s.td}>{show2(x.total)}</td>}
+                    {on("growth") && <td style={{ ...s.td, color: x.growth === null ? theme.muted : tone(x.growth.per), fontWeight: 600 }}>{grow(x.growth)}</td>}
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );

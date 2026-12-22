@@ -6,6 +6,21 @@ import { createPortal } from 'react-dom';
 import { LuBold, LuCheck, LuDownload, LuEye, LuFileText, LuFolderOpen, LuHeading2, LuItalic, LuList, LuListOrdered, LuLock, LuPencil, LuReceiptIndianRupee, LuSend, LuUnderline, LuWallet } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { ConfirmDialog, openFile } from '@/lib/hr';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the bills table (Number and the buttons always show)
+const BILL_COLS = [
+  { k: 'number', label: "Number", must: true },
+  { k: 'for', label: "For" },
+  { k: 'subtotal', label: "Without GST" },
+  { k: 'gst', label: "GST" },
+  { k: 'total', label: "Total" },
+  { k: 'date', label: "Bill date", on: false },
+  { k: 'billTo', label: "Bill to", on: false },
+  { k: 'gstNo', label: "GST number", on: false },
+  { k: 'rate', label: "GST %", on: false },
+  { k: 'actions', label: "Actions", must: true },
+];
 
 const inr = (n) => Math.round(Number(n) || 0).toLocaleString('en-IN');
 const when = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
@@ -42,6 +57,9 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
   const [tdsEdit, setTdsEdit] = useState(null); // { index, share }: the TDS of a payment already saved
   const [preview, setPreview] = useState(null); // { id, title }: a PDF shown in a box (with Download)
   const [busy, setBusy] = useState(false);
+  const billCols = useColumns('bills', BILL_COLS);
+  const onBill = billCols.show;
+  const billExtra = ['date', 'billTo', 'gstNo', 'rate'].filter((k) => onBill(k)).length;
   const load = useCallback(
     () =>
       api(`/api/documents/company/${companyId}`)
@@ -90,24 +108,28 @@ export default function ClientDocs({ companyId, onFlow, onChanged, historyOnly =
     );
   const saveOutside = () => run(() => (outside.editId ? api(`/api/documents/${outside.editId}/outside`, { method: 'PUT', body: outside }) : api(`/api/documents/company/${companyId}/outside`, { method: 'POST', body: outside })), outside.editId ? 'Changes saved' : 'Saved');
   const billsTable = (
-<div className="cd-items-wrap">
+<>{billCols.picker}<div className="cd-items-wrap">
               <table className="cd-bills">
-                <thead><tr><th>Number</th><th>For</th><th>Without GST</th><th>GST</th><th>Total</th><th /></tr></thead>
+                <thead><tr>{BILL_COLS.filter((d) => onBill(d.k)).map((d) => <th key={d.k}>{d.k === 'actions' ? '' : d.label}</th>)}</tr></thead>
                 <tbody>
                   {f.bills.map((b) => (
                     <tr key={b._id}>
                       <td><b>{b.number || '—'}</b><small className={`cd-chip ${b.status}`}>{b.status === 'outside' ? 'Outside the CRM' : 'Sent'}</small></td>
-                      <td>{b.estimate?.title || '—'}<small>{(b.estimate?.items || []).map((it) => `${lineName(it)} ₹${inr(it.amount)}`).join(' · ')}</small></td>
-                      <td className="cd-num">₹{inr(b.estimate?.subtotal)}</td>
-                      <td className="cd-num">₹{inr(b.estimate?.gst)}</td>
-                      <td className="cd-num"><b>₹{inr(b.estimate?.total)}</b></td>
+                      {onBill('for') && <td>{b.estimate?.title || '—'}<small>{(b.estimate?.items || []).map((it) => `${lineName(it)} ₹${inr(it.amount)}`).join(' · ')}</small></td>}
+                      {onBill('subtotal') && <td className="cd-num">₹{inr(b.estimate?.subtotal)}</td>}
+                      {onBill('gst') && <td className="cd-num">₹{inr(b.estimate?.gst)}</td>}
+                      {onBill('total') && <td className="cd-num"><b>₹{inr(b.estimate?.total)}</b></td>}
+                      {onBill('date') && <td>{b.estimate?.date || '—'}</td>}
+                      {onBill('billTo') && <td>{b.estimate?.billTo?.name || '—'}</td>}
+                      {onBill('gstNo') && <td>{b.estimate?.billTo?.gst || (b.estimate?.noGst ? 'No GST' : '—')}</td>}
+                      {onBill('rate') && <td className="cd-num">{b.estimate?.noGst ? '—' : `${b.estimate?.gstRate ?? 18}%`}</td>}
                       <td className="cd-billact"><button className="btn ghost sm" onClick={() => setPreview({ id: b._id, title: `Estimate ${b.number || ''}` })}><LuEye /> Preview</button><button className="btn ghost sm" onClick={() => downloadPdf(b._id)}><LuDownload /> PDF</button>{b.status !== 'outside' ? <button className="btn ghost sm" onClick={() => setOpen(b._id)}>Details</button> : <button className="btn ghost sm" onClick={() => editOutside(b)}><LuPencil /> Edit</button>}</td>
                     </tr>
                   ))}
                 </tbody>
-                {f.bills.length > 1 && <tfoot><tr><td colSpan={2}><b>All bills</b></td><td className="cd-num">₹{inr(f.subtotal)}</td><td className="cd-num">₹{inr(f.total - f.subtotal)}</td><td className="cd-num"><b>₹{inr(f.total)}</b></td><td /></tr></tfoot>}
+                {f.bills.length > 1 && <tfoot><tr><td colSpan={onBill('for') ? 2 : 1}><b>All bills</b></td>{onBill('subtotal') && <td className="cd-num">₹{inr(f.subtotal)}</td>}{onBill('gst') && <td className="cd-num">₹{inr(f.total - f.subtotal)}</td>}{onBill('total') && <td className="cd-num"><b>₹{inr(f.total)}</b></td>}{billExtra > 0 && <td colSpan={billExtra} />}<td /></tr></tfoot>}
               </table>
-            </div>
+            </div></>
   );
   const payList = (
     <>

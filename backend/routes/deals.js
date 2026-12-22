@@ -25,8 +25,14 @@ router.get(
     const open = await HrTask.find({ deal: { $in: deals.map((d) => d._id) }, status: { $ne: 'done' } }).select('deal user due step').lean();
     const who = await names(open.map((t) => t.user));
     const byDeal = Object.fromEntries(open.map((t) => [String(t.deal), { taskId: t._id, name: who.get(String(t.user))?.name || '—', userId: t.user, due: t.due }]));
-    const companies = new Map((await Company.find({ _id: { $in: deals.map((d) => d.company) } }).select('name').lean()).map((c) => [String(c._id), c.name]));
-    res.json({ steps: DEAL_STEPS.map((k) => ({ key: k, label: STEPS.find((s) => s.key === k).label })), list: deals.map((d) => ({ ...dealSummary(d, byDeal), companyName: companies.get(String(d.company)) || d.title })) });
+    const companies = new Map((await Company.find({ _id: { $in: deals.map((d) => d.company) } }).select('name billing.gst billing.legalName').lean()).map((c) => [String(c._id), c]));
+    res.json({
+      steps: DEAL_STEPS.map((k) => ({ key: k, label: STEPS.find((s) => s.key === k).label })),
+      list: deals.map((d) => {
+        const co = companies.get(String(d.company));
+        return { ...dealSummary(d, byDeal), companyName: co?.name || d.title, gst: co?.billing?.gst || '', legalName: co?.billing?.legalName || '', bills: (d.documents || []).filter((x) => x.kind === 'estimate').length, createdAt: d.createdAt };
+      }),
+    });
   })
 );
 

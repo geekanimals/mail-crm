@@ -11,6 +11,17 @@ import { api } from "@/lib/insights/api";
 import { theme } from "@/lib/insights/constants";
 import { fmtRange } from "@/lib/insights/format";
 import { useScreen } from "@/lib/insights/useScreen";
+import { useColumns } from "@/lib/columns";
+
+// tick chips above the fetch history (When always shows)
+const LOG_COLS = [
+  { k: "when", label: "When", must: true },
+  { k: "company", label: "Company" },
+  { k: "platform", label: "Platform" },
+  { k: "week", label: "Week" },
+  { k: "result", label: "Result" },
+  { k: "how", label: "How" },
+];
 
 const PLATFORMS = [
   { name: "Facebook", Icon: LuFacebook, color: "#1877f2", what: "Facebook Page" },
@@ -30,6 +41,8 @@ export default function ConnectionsPage() {
   // coming back from Meta: ?connected=… / ?error=… / ?pick=… (read once; this page only renders in the browser)
   const [back] = useState(() => (typeof window === "undefined" ? {} : Object.fromEntries(new URLSearchParams(window.location.search))));
   const [status, setStatus] = useState(null);
+  const logCols = useColumns("insights-fetch-log", LOG_COLS);
+  const onL = logCols.show;
   const [error, setError] = useState(back.error || "");
   const [note, setNote] = useState(
     back.connected
@@ -226,25 +239,28 @@ export default function ConnectionsPage() {
         {!status?.logs?.length ? (
           <p style={s.muted}>Nothing fetched yet.</p>
         ) : (
+          <>
+          {logCols.picker}
           <div style={{ overflowX: "auto" }}>
             <table style={s.table}>
               <thead>
-                <tr>{["When", "Company", "Platform", "Week", "Result", ""].map((h) => <th key={h} style={s.th}>{h}</th>)}</tr>
+                <tr>{LOG_COLS.filter((c) => onL(c.k)).map((c) => <th key={c.k} style={s.th}>{c.k === "how" ? "" : c.label}</th>)}</tr>
               </thead>
               <tbody>
                 {status.logs.map((l) => (
                   <tr key={l.id}>
                     <td style={s.td}>{when(l.createdAt)}</td>
-                    <td style={s.td}>{l.account}</td>
-                    <td style={s.td}>{l.platform}</td>
-                    <td style={s.td}>{l.week ? fmtRange(l.week, l.end) : "—"}</td>
-                    <td style={{ ...s.td, color: l.ok ? theme.green : theme.red, whiteSpace: "normal", minWidth: 260 }}>{l.ok ? "✓ " : "⚠ "}{l.message}</td>
-                    <td style={{ ...s.td, color: theme.faint }}>{l.trigger === "connect" ? "connect" : l.trigger}</td>
+                    {onL("company") && <td style={s.td}>{l.account}</td>}
+                    {onL("platform") && <td style={s.td}>{l.platform}</td>}
+                    {onL("week") && <td style={s.td}>{l.week ? fmtRange(l.week, l.end) : "—"}</td>}
+                    {onL("result") && <td style={{ ...s.td, color: l.ok ? theme.green : theme.red, whiteSpace: "normal", minWidth: 260 }}>{l.ok ? "✓ " : "⚠ "}{l.message}</td>}
+                    {onL("how") && <td style={{ ...s.td, color: theme.faint }}>{l.trigger === "connect" ? "connect" : l.trigger}</td>}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          </>
         )}
       </Card>
     </>

@@ -85,6 +85,7 @@ const companySchema = new Schema(
       owner: { type: String, default: '' }, // team member responsible
       driveFolder: { type: String, default: '' }, // Google Drive folder with all its files (made by the sheet sync)
       source: { type: String, default: '' },
+      campaign: { type: String, default: '' }, // campaign name typed by hand (Bounty's own campaigns are read in automatically)
       notes: { type: String, default: '' },
       // accounts: who works on it, what each one has to do, and the conversation about it
       team: [String], // team member names

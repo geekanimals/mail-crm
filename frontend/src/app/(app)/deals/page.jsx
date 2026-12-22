@@ -5,6 +5,32 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, notify } from '@/lib/api';
 import { fullDay, rupees, todayStr } from '@/lib/hr';
 import DealView from '@/lib/deal';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the client tasks table
+const CT_COLS = [
+  { k: 'task', label: "Task", must: true },
+  { k: 'due', label: "Due" },
+  { k: 'assigned', label: "Assigned to", must: true },
+  { k: 'open', label: "Deal" },
+];
+
+// tick chips above the deals table (Company always shows)
+const DL_COLS = [
+  { k: 'company', label: "Company", must: true },
+  { k: 'step', label: "Step" },
+  { k: 'with', label: "With" },
+  { k: 'due', label: "Due" },
+  { k: 'value', label: "Value" },
+  { k: 'received', label: "Received" },
+  { k: 'balance', label: "Balance" },
+  { k: 'gst', label: "GST", on: false },
+  { k: 'legalName', label: "Name on bill", on: false },
+  { k: 'bills', label: "Bills", on: false },
+  { k: 'started', label: "Started", on: false },
+  { k: 'updated', label: "Updated", on: false },
+  { k: 'completed', label: "Completed on", on: false },
+];
 
 const TABS = [['deals', 'Deals'], ['tasks', 'Client tasks'], ['owners', 'Step owners']];
 
@@ -12,6 +38,8 @@ export default function DealsPage() {
   const [tab, setTab] = useState('deals');
   const [show, setShow] = useState('open');
   const [data, setData] = useState(null);
+  const colPick = useColumns('deals', DL_COLS);
+  const onCol = colPick.show;
   const [open, setOpen] = useState(() => (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('open')));
   const load = useCallback(() => api('/api/deals', { query: { show } }).then(setData).catch((e) => notify(e.message, 'error')), [show]);
   useEffect(() => {
@@ -52,24 +80,31 @@ export default function DealsPage() {
           {!data ? <p className="muted">Loading…</p> : list.length === 0 ? (
             <p className="empty">No deals yet. A deal starts when you convert an Opportunity to an account (Pipeline → Convert).</p>
           ) : (
+            <>{colPick.picker}
             <div className="table-wrap">
               <table className="cards">
-                <thead><tr><th>Company</th><th>Step</th><th>With</th><th>Due</th><th>Value</th><th>Received</th><th>Balance</th></tr></thead>
+                <thead><tr>{DL_COLS.filter((d) => onCol(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}</tr></thead>
                 <tbody>
                   {list.map((d) => (
                     <tr key={d._id}>
                       <td><button className="hr-link" onClick={() => setOpen(d._id)}><b>{d.companyName}</b></button></td>
-                      <td data-label="Step"><span className={`badge ${d.step === 'complete' ? 'replied' : 'active'}`}>{d.stepLabel}</span></td>
-                      <td data-label="With">{d.owner?.name || (d.step === 'complete' ? '—' : <span className="dl-warn">No owner</span>)}</td>
-                      <td data-label="Due" className={d.owner?.due && d.owner.due < todayStr() ? 'dl-late' : ''}>{d.owner?.due ? fullDay(d.owner.due) : '—'}</td>
-                      <td data-label="Value">{rupees(d.value)}</td>
-                      <td data-label="Received">{rupees(d.received)}</td>
-                      <td data-label="Balance">{rupees(d.due)}</td>
+                      {onCol('step') && <td data-label="Step"><span className={`badge ${d.step === 'complete' ? 'replied' : 'active'}`}>{d.stepLabel}</span></td>}
+                      {onCol('with') && <td data-label="With">{d.owner?.name || (d.step === 'complete' ? '—' : <span className="dl-warn">No owner</span>)}</td>}
+                      {onCol('due') && <td data-label="Due" className={d.owner?.due && d.owner.due < todayStr() ? 'dl-late' : ''}>{d.owner?.due ? fullDay(d.owner.due) : '—'}</td>}
+                      {onCol('value') && <td data-label="Value">{rupees(d.value)}</td>}
+                      {onCol('received') && <td data-label="Received">{rupees(d.received)}</td>}
+                      {onCol('balance') && <td data-label="Balance">{rupees(d.due)}</td>}
+                      {onCol('gst') && <td data-label="GST">{d.gst || '—'}</td>}
+                      {onCol('legalName') && <td data-label="Name on bill">{d.legalName || '—'}</td>}
+                      {onCol('bills') && <td data-label="Bills">{d.bills || '—'}</td>}
+                      {onCol('started') && <td data-label="Started">{d.createdAt ? fullDay(String(d.createdAt).slice(0, 10)) : '—'}</td>}
+                      {onCol('updated') && <td data-label="Updated">{d.updatedAt ? fullDay(String(d.updatedAt).slice(0, 10)) : '—'}</td>}
+                      {onCol('completed') && <td data-label="Completed on">{d.completedAt ? fullDay(String(d.completedAt).slice(0, 10)) : '—'}</td>}
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div></>
           )}
         </div>
       )}
@@ -82,6 +117,8 @@ export default function DealsPage() {
 
 function ClientTasks({ onOpen }) {
   const [list, setList] = useState(null);
+  const colPick = useColumns('client-tasks', CT_COLS);
+  const onCol = colPick.show;
   const [team, setTeam] = useState([]);
   const load = useCallback(() => {
     api('/api/deals/tasks').then(setList).catch((e) => notify(e.message, 'error'));
@@ -104,26 +141,26 @@ function ClientTasks({ onOpen }) {
     <div className="card">
       <p className="muted small">Every open client task the CRM has given out. Change the person to hand a task over (for example when someone is on leave).</p>
       {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="empty">No open client tasks.</p> : (
-        <div className="table-wrap">
+        <>{colPick.picker}<div className="table-wrap">
           <table className="cards">
-            <thead><tr><th>Task</th><th>Due</th><th>Assigned to</th><th></th></tr></thead>
+            <thead><tr>{CT_COLS.filter((d) => onCol(d.k)).map((d) => <th key={d.k}>{d.k === 'open' ? '' : d.label}</th>)}</tr></thead>
             <tbody>
               {list.map((t) => (
                 <tr key={t._id}>
                   <td><b>{t.title}</b></td>
-                  <td data-label="Due" className={t.due < todayStr() ? 'dl-late' : ''}>{fullDay(t.due)}</td>
+                  {onCol('due') && <td data-label="Due" className={t.due < todayStr() ? 'dl-late' : ''}>{fullDay(t.due)}</td>}
                   <td data-label="Assigned to">
                     <select value={String(t.user)} onChange={(e) => move(t, e.target.value)}>
                       {!team.some((m) => String(m._id) === String(t.user)) && <option value={String(t.user)}>{t.name}</option>}
                       {team.map((m) => <option key={m._id} value={m._id}>{m.name}</option>)}
                     </select>
                   </td>
-                  <td>{t.deal && <button className="btn ghost sm" onClick={() => onOpen(t.deal)}>Open deal</button>}</td>
+                  {onCol('open') && <td>{t.deal && <button className="btn ghost sm" onClick={() => onOpen(t.deal)}>Open deal</button>}</td>}
                 </tr>
               ))}
             </tbody>
           </table>
-        </div>
+        </div></>
       )}
     </div>
   );

@@ -6,6 +6,21 @@ import { useCallback, useEffect, useState } from 'react';
 import { LuArrowDown, LuArrowUp, LuListChecks, LuLogIn, LuLogOut, LuPlus, LuSettings, LuTrash2, LuX } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
 import { AttachButton, Avatar, ConfirmDialog, FileList, addDay, fullDay, rupees, todayStr } from '@/lib/hr';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the joining & exit table (Person and Open always show)
+const CK_COLS = [
+  { k: 'person', label: "Person", must: true },
+  { k: 'checklist', label: "Checklist" },
+  { k: 'dates', label: "Dates" },
+  { k: 'progress', label: "Progress" },
+  { k: 'next', label: "Next due" },
+  { k: 'open', label: "Open", must: true },
+  { k: 'email', label: "Email", on: false },
+  { k: 'startedBy', label: "Started by", on: false },
+  { k: 'created', label: "Started on", on: false },
+  { k: 'closed', label: "Closed on", on: false },
+];
 
 const KIND = { join: 'Joining', exit: 'Exit' };
 const TYPE = { employee: 'Employee', intern: 'Intern' };
@@ -27,6 +42,8 @@ export default function Checklists({ team: given, reloadOverview, portal = false
     if (!given) api('/api/team').then(setOwn).catch((e) => notify(e.message, 'error'));
   }, [given]);
   const [list, setList] = useState(null);
+  const colPick = useColumns('checklists', CK_COLS);
+  const onCol = colPick.show;
   const [start, setStart] = useState(null); // 'join' | 'exit'
   const [openId, setOpenId] = useState(null);
   const [settings, setSettings] = useState(false);
@@ -69,23 +86,27 @@ export default function Checklists({ team: given, reloadOverview, portal = false
             {status === 'open' && <p className="muted small">Use <b>Start joining</b> when someone joins, and <b>Start exit</b> when someone resigns. Their checklist also shows on the Home page of their portal.</p>}
           </div>
         ) : (
-          <div className="table-wrap">
+          <>{colPick.picker}<div className="table-wrap">
             <table className="cards">
-              <thead><tr><th>Person</th><th>Checklist</th><th>Dates</th><th>Progress</th><th>Next due</th><th /></tr></thead>
+              <thead><tr>{CK_COLS.filter((d) => onCol(d.k) && d.k !== 'open').map((d) => <th key={d.k}>{d.label}</th>)}<th /></tr></thead>
               <tbody>
                 {list.map((c) => (
                   <tr key={c._id} className={c.status === 'open' ? '' : 'tm-off'}>
                     <td data-label="Person"><div className="tm-who"><Avatar name={c.person.name} photo={c.person.photo} size={34} /><div><b>{c.person.name}</b><span className="tm-sub">{c.person.title || c.person.email}</span></div></div></td>
-                    <td data-label="Checklist"><span className={`badge ${c.kind === 'join' ? 'replied' : 'paused'}`}>{KIND[c.kind]}</span> <span className="muted small">{TYPE[c.type]}</span>{c.status !== 'open' && <span className="tm-sub">{c.status === 'done' ? 'Finished' : 'Cancelled'}</span>}</td>
-                    <td data-label="Dates">{c.kind === 'join' ? <>Joins {fullDay(c.start)}</> : <>Resigned {fullDay(c.start)}<span className="tm-sub">Last day {fullDay(c.end)}</span></>}</td>
-                    <td data-label="Progress"><Progress s={c.summary} /></td>
-                    <td data-label="Next due">{c.status === 'open' && c.summary.next ? <span className={c.summary.next < todayStr() ? 'ck-late' : ''}>{fullDay(c.summary.next)}</span> : '—'}</td>
+                    {onCol('checklist') && <td data-label="Checklist"><span className={`badge ${c.kind === 'join' ? 'replied' : 'paused'}`}>{KIND[c.kind]}</span> <span className="muted small">{TYPE[c.type]}</span>{c.status !== 'open' && <span className="tm-sub">{c.status === 'done' ? 'Finished' : 'Cancelled'}</span>}</td>}
+                    {onCol('dates') && <td data-label="Dates">{c.kind === 'join' ? <>Joins {fullDay(c.start)}</> : <>Resigned {fullDay(c.start)}<span className="tm-sub">Last day {fullDay(c.end)}</span></>}</td>}
+                    {onCol('progress') && <td data-label="Progress"><Progress s={c.summary} /></td>}
+                    {onCol('next') && <td data-label="Next due">{c.status === 'open' && c.summary.next ? <span className={c.summary.next < todayStr() ? 'ck-late' : ''}>{fullDay(c.summary.next)}</span> : '—'}</td>}
+                    {onCol('email') && <td data-label="Email">{c.person.email || '—'}</td>}
+                    {onCol('startedBy') && <td data-label="Started by">{c.startedBy || '—'}</td>}
+                    {onCol('created') && <td data-label="Started on">{c.createdAt ? fullDay(String(c.createdAt).slice(0, 10)) : '—'}</td>}
+                    {onCol('closed') && <td data-label="Closed on">{c.closedAt ? fullDay(String(c.closedAt).slice(0, 10)) : '—'}</td>}
                     <td><button className="btn sm" onClick={() => setOpenId(c._id)}>Open</button></td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </div></>
         )}
       </div>
       {start && <StartForm kind={start} team={team || []} onClose={() => setStart(null)} onDone={(c) => { setStart(null); changed(); setOpenId(c._id); }} />}

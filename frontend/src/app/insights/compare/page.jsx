@@ -21,6 +21,7 @@ import { comboChanges, endOf, filterRows, groupCompare, likeForLike, listPeriods
 import { CORE_METRICS, PLATFORM_COLORS, metricFor, metricsFor, theme } from "@/lib/insights/constants";
 import { fmtDate, fmtPct, fmtRange, fmtShort, fmtValue } from "@/lib/insights/format";
 import { change } from "@/lib/insights/calc";
+import { useColumns } from "@/lib/columns";
 
 export default function ComparePage() {
   const { rows, accountColors } = useData();
@@ -30,6 +31,7 @@ export default function ComparePage() {
   const [curPick, setCur] = useState("");
   const [cols, setCols] = useState(CORE_METRICS.map((m) => m.key));
   const [metric, setMetric] = useState("views");
+  const periodKey = (p) => `p_${String(p).toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 50)}`;
   const [by, setBy] = useState("platform");
   const [split, setSplit] = useState("total"); // the all-periods chart: total, or by platform / account
   const [todayIso] = useState(() => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)); // India date
@@ -53,6 +55,9 @@ export default function ComparePage() {
   // every period from the first picked to the last picked (in order, whichever way they were picked)
   const [from, to] = prev <= cur ? [prev, cur] : [cur, prev];
   const between = periods.filter((p) => p >= from && p <= to);
+  // tick chips above the period table: Account always shows; each period and the change can be ticked on or off
+  const periodCols = useColumns("insights-periods", [{ k: "account", label: "Account · Platform", must: true }, ...between.map((p) => ({ k: periodKey(p), label: shortLabel(p) })), { k: "change", label: "Change" }]);
+  const onP = periodCols.show;
   // week mode: one month's weeks at once
   const months = [...new Set(periods.map((p) => p.slice(0, 7)))].reverse();
   const pickMonth = (m) => {
@@ -163,13 +168,15 @@ export default function ComparePage() {
       >
         <PeriodChart periods={series} metric={metric} groupNames={groupNames} colors={split === "platform" ? PLATFORM_COLORS : accountColors} />
         {table.length > 0 && between.length > 1 && (
+          <>
+          <div style={{ marginTop: 16 }}>{periodCols.picker}</div>
           <div style={s.tableWrap}>
             <table style={s.table}>
               <thead>
                 <tr>
                   <th style={{ ...s.th, textAlign: "left" }}>Account · Platform</th>
-                  {between.map((p) => <th key={p} style={s.th}>{shortLabel(p)}</th>)}
-                  <th style={s.th}>{shortLabel(from)} → {shortLabel(to)}</th>
+                  {between.map((p) => onP(periodKey(p)) && <th key={p} style={s.th}>{shortLabel(p)}</th>)}
+                  {onP("change") && <th style={s.th}>{shortLabel(from)} → {shortLabel(to)}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -180,15 +187,16 @@ export default function ComparePage() {
                       <td style={{ ...s.td, textAlign: "left", fontWeight: 600 }}>{x.account} · <span style={{ color: theme.muted, fontWeight: 500 }}>{x.platform}</span></td>
                       {x.values.map((v, i) => {
                         const d = i ? v - x.values[i - 1] : 0;
-                        return <td key={i} style={{ ...s.td, color: !i || !d ? theme.text : d < 0 ? theme.red : theme.green }}>{v ? fmtValue(metric, v) : "—"}</td>;
+                        return onP(periodKey(between[i])) && <td key={i} style={{ ...s.td, color: !i || !d ? theme.text : d < 0 ? theme.red : theme.green }}>{v ? fmtValue(metric, v) : "—"}</td>;
                       })}
-                      <td style={{ ...s.td, fontWeight: 700, color: pct === null ? theme.green : pct < 0 ? theme.red : pct > 0 ? theme.green : theme.muted }}>{fmtPct(pct)}</td>
+                      {onP("change") && <td style={{ ...s.td, fontWeight: 700, color: pct === null ? theme.green : pct < 0 ? theme.red : pct > 0 ? theme.green : theme.muted }}>{fmtPct(pct)}</td>}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          </>
         )}
       </Card>
 

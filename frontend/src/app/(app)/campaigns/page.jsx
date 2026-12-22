@@ -5,6 +5,19 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LuChevronLeft, LuPause, LuPencil, LuPlay, LuPlus, LuTrash2 } from 'react-icons/lu';
 import { api, campaignName, date, fileLine, num, notify, stepName } from '@/lib/api';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the People table (Contact always shows)
+const CP_COLS = [
+  { k: 'contact', label: "Contact", must: true },
+  { k: 'status', label: "Status" },
+  { k: 'progress', label: "Progress" },
+  { k: 'next', label: "Next email" },
+  { k: 'company', label: "Company", on: false },
+  { k: 'last', label: "Last sent", on: false },
+  { k: 'gap', label: "Days between", on: false },
+  { k: 'error', label: "Last error", on: false },
+];
 
 // New campaigns start with the fixed follow-ups from backend/templates.js (only name + company change)
 const fromFixed = (texts, every) => texts.map((body) => ({ delayDays: every, body }));
@@ -111,6 +124,8 @@ function Editor({ campaign, onClose }) {
 /* ---------- one campaign ---------- */
 function Detail({ id, onBack, onEdit }) {
   const [c, setC] = useState(null);
+  const colPick = useColumns('campaign-people', CP_COLS);
+  const onCol = colPick.show;
   const [batches, setBatches] = useState([]);
   const [batch, setBatch] = useState('');
   const [onlyNew, setOnlyNew] = useState(true);
@@ -215,24 +230,29 @@ function Detail({ id, onBack, onEdit }) {
         {c.people.length === 0 ? (
           <p className="empty">Nobody added yet.</p>
         ) : (
+          <>{colPick.picker}
           <div className="table-wrap">
             <table className="cards">
-              <thead><tr><th>Contact</th><th>Status</th><th>Progress</th><th>Next email</th></tr></thead>
+              <thead><tr>{CP_COLS.filter((d) => onCol(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}</tr></thead>
               <tbody>
                 {c.people.map((p) => (
                   <tr key={p._id}>
                     <td><b>{p.contact?.name || p.contact?.email || 'Deleted'}</b><small>{p.contact?.email}</small></td>
-                    <td data-label="Status">
+                    {onCol('status') && <td data-label="Status">
                       <span className={`badge ${p.status}`}>{p.status}</span>
                       {p.repliedAfterStep ? <small>after {stepName(p.repliedAfterStep)}</small> : null}
-                    </td>
-                    <td data-label="Progress">{p.step} / {Math.max(p.contact?.messages?.length || 0, total)} sent</td>
-                    <td data-label="Next email">{p.status === 'active' ? `${stepName(p.step + 1)} · ${date(p.nextSendAt)}` : '—'}</td>
+                    </td>}
+                    {onCol('progress') && <td data-label="Progress">{p.step} / {Math.max(p.contact?.messages?.length || 0, total)} sent</td>}
+                    {onCol('next') && <td data-label="Next email">{p.status === 'active' ? `${stepName(p.step + 1)} · ${date(p.nextSendAt)}` : '—'}</td>}
+                    {onCol('company') && <td data-label="Company">{p.contact?.company || '—'}</td>}
+                    {onCol('last') && <td data-label="Last sent">{p.lastSentAt ? date(p.lastSentAt) : '—'}</td>}
+                    {onCol('gap') && <td data-label="Days between">{p.gapDays || 'Default'}</td>}
+                    {onCol('error') && <td data-label="Last error">{p.lastError || '—'}</td>}
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </div></>
         )}
       </div>
     </>

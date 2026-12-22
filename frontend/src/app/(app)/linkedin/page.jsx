@@ -10,6 +10,31 @@ import { api, leadHref, notify, num } from '@/lib/api';
 import { plCss } from '@/components/CompanyDetails';
 import { STAGE } from '@/components/PersonDetails';
 import { LI_STAGES, LiActions, LiAdd, LiMore, liCss, liDay } from '@/components/LinkedIn';
+import { useColumns } from '@/lib/columns';
+
+// tick chips above the LinkedIn follow-ups board table (Person always shows)
+const LB_COLS = [
+  { k: 'person', label: "Person", must: true },
+  { k: 'company', label: "Company" },
+  { k: 'stage', label: "LinkedIn stage" },
+  { k: 'next', label: "Next" },
+  { k: 'last', label: "Last" },
+  { k: 'actions', label: "Actions" },
+  { k: 'emailAddr', label: "Email", on: false },
+  { k: 'followups', label: "Follow-ups sent", on: false },
+];
+
+// tick chips above the "everyone with LinkedIn" table (Person always shows)
+const LP_COLS = [
+  { k: 'person', label: "Person", must: true },
+  { k: 'company', label: "Company" },
+  { k: 'linkedin', label: "LinkedIn" },
+  { k: 'listatus', label: "LinkedIn status" },
+  { k: 'last', label: "What happened last" },
+  { k: 'email', label: "Email status" },
+  { k: 'phone', label: "Phone", on: false },
+  { k: 'emailAddr', label: "Email", on: false },
+];
 
 export default function LinkedinPage() {
   const [filter, setFilterState] = useState(null); // 'all' (everyone with a LinkedIn profile) | 'today' | '' (the board) | a stage | 'not_added'
@@ -17,6 +42,10 @@ export default function LinkedinPage() {
   const [q, setQ] = useState('');
   const [more, setMore] = useState(null); // { c, mode }
   const router = useRouter();
+  const peopleCols = useColumns('linkedin-people', LP_COLS);
+  const boardCols = useColumns('linkedin-board', LB_COLS);
+  const onP = peopleCols.show;
+  const onB = boardCols.show;
   // a name opens the person's full page (company, all tabs), on the LinkedIn tab; Back comes here again
   const openPerson = (c) => router.push(leadHref({ _id: c.contact._id, companyId: c.company?._id }, 'linkedin'));
   const load = useCallback(() => api('/api/linkedin/board', { query: { q } }).then(setD).catch((e) => notify(e.message, 'error')), [q]);
@@ -154,24 +183,27 @@ export default function LinkedinPage() {
           !na || na.show !== listShow ? <p className="muted">Loading…</p> : na.people.length === 0 ? <p className="empty">{shown === 'not_added' ? 'Everyone with a LinkedIn profile is on the board.' : 'No one found.'}</p> : (
             <>
               <p className="muted small li-na-help">{shown === 'all' ? 'Everyone with a LinkedIn profile and their LinkedIn status. Press “Update” on a person to say what happened with them on LinkedIn, or tick many and mark them together.' : 'Contacts with a LinkedIn profile who are not in LinkedIn follow-ups. Already talked to some of them? Press “Update”, or tick many and choose where it is (for example “Connection sent” on the day it went).'}</p>
+              {peopleCols.picker}
               <div className="table-wrap">
                 <table className="cards li-table">
-                  <thead><tr><th className="li-tickcell"><input type="checkbox" checked={allTicked} onChange={tickAll} title="Tick everyone on this page" /></th><th>Person</th><th>Company</th><th>LinkedIn</th><th>LinkedIn status</th><th>What happened last</th><th>Email status</th></tr></thead>
+                  <thead><tr><th className="li-tickcell"><input type="checkbox" checked={allTicked} onChange={tickAll} title="Tick everyone on this page" /></th>{LP_COLS.filter((d) => onP(d.k)).map((d) => <th key={d.k}>{d.label}</th>)}</tr></thead>
                   <tbody>
                     {na.people.map((p) => (
                       <tr key={p._id} className={sel.has(p._id) ? 'ticked' : ''}>
                         <td className="li-tickcell"><input type="checkbox" checked={sel.has(p._id)} onChange={() => tick(p._id)} /></td>
                         <td><button className="pl-name" onClick={() => router.push(leadHref({ _id: p._id, companyId: p.company?._id }, 'linkedin'))}><b>{p.name}</b><small>{p.title || p.email}</small></button></td>
-                        <td data-label="Company">{p.company ? <span className="li-co"><b>{p.company.name}</b>{p.company.stage && <span className={`stage ${p.company.stage}`}>{STAGE[p.company.stage] || p.company.stage}</span>}</span> : '—'}</td>
-                        <td data-label="LinkedIn">{/linkedin\.com\/in\//i.test(p.linkedin) ? <a className="li-prof" href={p.linkedin} target="_blank" rel="noopener noreferrer"><LuLinkedin /> Profile</a> : <span className="muted small">No link</span>}</td>
-                        <td data-label="LinkedIn status">
+                        {onP('company') && <td data-label="Company">{p.company ? <span className="li-co"><b>{p.company.name}</b>{p.company.stage && <span className={`stage ${p.company.stage}`}>{STAGE[p.company.stage] || p.company.stage}</span>}</span> : '—'}</td>}
+                        {onP('linkedin') && <td data-label="LinkedIn">{/linkedin\.com\/in\//i.test(p.linkedin) ? <a className="li-prof" href={p.linkedin} target="_blank" rel="noopener noreferrer"><LuLinkedin /> Profile</a> : <span className="muted small">No link</span>}</td>}
+                        {onP('listatus') && <td data-label="LinkedIn status">
                           <span className="li-statcell">
                             {p.lead ? <span className={`li-chip s-${p.lead.stage}`}>{LI_STAGES.find(([k]) => k === p.lead.stage)?.[1]}{p.lead.stage === 'followup' ? ` · ${p.lead.followups}` : ''}</span> : <span className="li-chip li-none">Not added</span>}
                             <button type="button" className="btn ghost sm" onClick={() => setStatus({ ids: [p._id], names: [p.name], lead: p.lead, needLink: !/linkedin\.com\/in\//i.test(p.linkedin) })}><LuPencil /> Update</button>
                           </span>
-                        </td>
-                        <td data-label="What happened last" className="li-lastcell"><span title={p.lead?.last ? `${p.lead.last.text}${p.lead.last.note ? `: ${p.lead.last.note}` : ''}` : ''}>{p.lead?.last ? `${p.lead.last.text}${p.lead.last.note ? `: ${p.lead.last.note}` : ''}` : '—'}</span></td>
-                        <td data-label="Email status"><span className={`badge ${p.status}`}>{p.status}</span></td>
+                        </td>}
+                        {onP('last') && <td data-label="What happened last" className="li-lastcell"><span title={p.lead?.last ? `${p.lead.last.text}${p.lead.last.note ? `: ${p.lead.last.note}` : ''}` : ''}>{p.lead?.last ? `${p.lead.last.text}${p.lead.last.note ? `: ${p.lead.last.note}` : ''}` : '—'}</span></td>}
+                        {onP('email') && <td data-label="Email status"><span className={`badge ${p.status}`}>{p.status}</span></td>}
+                        {onP('phone') && <td data-label="Phone">{p.phone || '—'}</td>}
+                        {onP('emailAddr') && <td data-label="Email">{p.email || '—'}</td>}
                       </tr>
                     ))}
                   </tbody>
@@ -194,9 +226,9 @@ export default function LinkedinPage() {
         ) : rows.length === 0 ? (
           <p className="empty">{shown === 'today' ? 'Nothing to send today. 🎉' : 'No one at this stage.'}</p>
         ) : (
-          <div className="table-wrap">
+          <>{boardCols.picker}<div className="table-wrap">
             <table className="cards li-table">
-              <thead><tr><th className="li-tickcell"><input type="checkbox" checked={allTicked} onChange={tickAll} title="Tick everyone shown" /></th><th>Person</th><th>Company</th><th>LinkedIn stage</th><th>Next</th><th>Last</th><th /></tr></thead>
+              <thead><tr><th className="li-tickcell"><input type="checkbox" checked={allTicked} onChange={tickAll} title="Tick everyone shown" /></th>{LB_COLS.filter((d) => onB(d.k)).map((d) => <th key={d.k}>{d.k === 'actions' ? '' : d.label}</th>)}</tr></thead>
               <tbody>
                 {rows.map((c) => (
                   <tr key={c._id} className={`${c.overdue ? 'late' : c.due ? 'due' : ''} ${sel.has(c._id) ? 'ticked' : ''}`}>
@@ -207,27 +239,30 @@ export default function LinkedinPage() {
                         <small>{c.contact.title || c.contact.email}</small>
                       </button>
                     </td>
-                    <td data-label="Company">
+                    {onB('company') && <td data-label="Company">
                       {c.company ? (
                         <span className="li-co"><b>{c.company.name}</b>{c.company.stage && <span className={`stage ${c.company.stage}`}>{STAGE[c.company.stage] || c.company.stage}</span>}</span>
                       ) : '—'}
-                    </td>
-                    <td data-label="LinkedIn stage">
+                    </td>}
+                    {onB('stage') && <td data-label="LinkedIn stage">
                       <span className="li-statcell">
                         <span className={`li-chip s-${c.stage}`}>{LI_STAGES.find(([k]) => k === c.stage)?.[1]}{c.stage === 'followup' ? ` · ${c.followups}` : ''}</span>
                         <button type="button" className="btn ghost sm" onClick={() => setStatus({ ids: [c.contact._id], names: [c.contact.name], lead: c, needLink: !c.contact.linkedin })} title="Say what happened"><LuPencil /> Update</button>
                       </span>
-                    </td>
-                    <td data-label="Next">
+                    </td>}
+                    {onB('next') && <td data-label="Next">
                       {c.next ? <span className={`li-nextcell ${c.overdue ? 'late' : c.due ? 'due' : ''}`}><b>{c.next}</b><small>{c.nextAt ? liDay(c.nextAt) : ''}{c.overdue ? ' · late' : c.due ? ' · today' : ''}</small></span> : <span className="muted small">{c.closedReason || '—'}</span>}
-                    </td>
-                    <td data-label="Last" className="li-lastcell"><span title={`${c.last?.text || ''}${c.last?.note ? `: ${c.last.note}` : ''}`}>{c.last ? `${c.last.text}${c.last.note ? `: ${c.last.note}` : ''}` : '—'}</span></td>
-                    <td className="li-actcell"><LiActions c={c} compact onDone={done} onMore={(mode) => setMore({ c, mode })} /></td>
+                    </td>}
+                    {onB('last') && <td data-label="Last" className="li-lastcell"><span title={`${c.last?.text || ''}${c.last?.note ? `: ${c.last.note}` : ''}`}>{c.last ? `${c.last.text}${c.last.note ? `: ${c.last.note}` : ''}` : '—'}</span></td>}
+                    {onB('actions') && <td className="li-actcell"><LiActions c={c} compact onDone={done} onMore={(mode) => setMore({ c, mode })} /></td>}
+                    {onB('emailAddr') && <td data-label="Email">{c.contact.email || '—'}</td>}
+                    {onB('followups') && <td data-label="Follow-ups sent">{c.followups || 0}</td>}
+                    {onB('phone') && <td data-label="Phone">{c.contact.phone || '—'}</td>}
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </div></>
         )}
       </div>
 
