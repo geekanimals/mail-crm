@@ -1,6 +1,7 @@
 // Joining and exit checklists (HR). Four lists come from the HR checklist sheet: New Joinee, Exit Employee,
 // Interns joinee, Exit Intern. HR can change them (settings). Starting a joining or an exit copies the list onto
 // that person with a due date on every item; the employee ticks their own items in the portal, HR the rest.
+// No emails are sent: late items only show in red in the CRM and the portal.
 import mongoose from 'mongoose';
 import { User, getSetting, setSetting } from './models.js';
 import { Checklist, HrDocument } from './hr-models.js';
@@ -168,43 +169,6 @@ export function settle(c) {
   const all = c.items.length > 0 && c.items.every((i) => i.done);
   if (all && c.status === 'open') (c.status = 'done'), (c.closedAt = new Date());
   if (!all && c.status === 'done') (c.status = 'open'), (c.closedAt = undefined);
-}
-
-/* ---------------- morning reminder ---------------- */
-// once a day (after 9:30 office time): HR gets the late items of everyone, each employee their own late items
-export async function morningReminder({ send, force = false } = {}) {
-  const day = today();
-  if (!force && (await getSetting('checklist_reminder_day', '')) === day) return { skipped: 'already sent today' };
-  const open = await Checklist.find({ status: 'open' }).lean();
-  const people = new Map((await User.find({ _id: { $in: open.map((c) => c.user) } }).select('name email active').lean()).map((u) => [String(u._id), u]));
-  const late = [];
-  for (const c of open) {
-    const u = people.get(String(c.user));
-    if (!u) continue;
-    for (const it of c.items) if (!it.done && it.due && it.due < day) late.push({ c, u, it });
-  }
-  await setSetting('checklist_reminder_day', day);
-  if (!late.length) return { sent: 0, late: 0 };
-  const line = (x) => `- ${x.u.name} (${x.c.kind === 'join' ? 'joining' : 'exit'}): ${x.it.title} · due ${x.it.due} · ${x.it.who === 'employee' ? 'employee' : 'HR'}`;
-  const hr = await User.find({ role: 'team', position: 'hr', active: true }).select('email').lean();
-  let sent = 0;
-  const go = async (to, subject, lines) => {
-    if (!to) return;
-    try {
-      await send({ to, subject, text: `${lines.join('\n')}\n\nOpen the CRM to tick them: Employees > Joining & Exit (HR) or the Home page of the portal (employees).` });
-      sent++;
-    } catch (e) {
-      console.error('[checklists] reminder', to, e.message);
-    }
-  };
-  if (hr.length) await go(hr.map((h) => h.email).join(', '), `Joining / exit: ${late.length} item${late.length === 1 ? '' : 's'} late`, late.map(line));
-  const byPerson = new Map();
-  for (const x of late) if (x.it.who === 'employee' && x.u.active !== false) byPerson.set(String(x.u._id), [...(byPerson.get(String(x.u._id)) || []), x]);
-  for (const list of byPerson.values()) {
-    const u = list[0].u;
-    await go(u.email, `Your ${list[0].c.kind === 'join' ? 'joining' : 'exit'} checklist: ${list.length} item${list.length === 1 ? '' : 's'} pending`, [`Hi ${u.name.split(' ')[0]},`, '', 'These items on your checklist are past their date:', ...list.map((x) => `- ${x.it.title} (due ${x.it.due})`)]);
-  }
-  return { sent, late: late.length };
 }
 
 export const isId = (v) => mongoose.isValidObjectId(v);

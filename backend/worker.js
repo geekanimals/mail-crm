@@ -605,7 +605,7 @@ async function readInbox() {
   }
 }
 
-async function handleMessage(client, m) {
+export async function handleMessage(client, m) {
   const env = m.envelope || {};
   const from = (env.from?.[0]?.address || '').toLowerCase();
   const subject = env.subject || '';
@@ -629,10 +629,10 @@ async function handleMessage(client, m) {
   const refs = [...ids(header(m.headers, 'in-reply-to')), ...ids(header(m.headers, 'references'))];
   if (refs.length) log = await EmailLog.findOne({ messageId: { $in: refs } }).sort({ sentAt: -1 });
   const contact = log ? await Contact.findById(log.contact) : await Contact.findOne({ email: from });
-  if (!contact) return false;
+  if (!contact) return newPersonOfALead(m, { from, subject, source }); // a new email from someone of a company we emailed
   if (!log) {
     log = await EmailLog.findOne({ contact: contact._id, status: 'sent' }).sort({ sentAt: -1 });
-    if (!log && contact.status !== 'contacted') return false; // we never emailed them
+    if (!log && contact.status !== 'contacted') return newPersonOfALead(m, { from, subject, source }); // we never emailed them: maybe a colleague of a lead
   }
 
   const parsed = await simpleParser(await source()).catch(() => ({}));
@@ -735,6 +735,45 @@ export async function fillBounceReasons({ redo = false } = {}) {
 }
 
 /* ---------------- referrals: people named in a reply join the same company ---------------- */
+const FREE_MAIL = /^(gmail|googlemail|yahoo|ymail|rocketmail|outlook|hotmail|live|msn|icloud|me|mac|aol|rediffmail|proton|protonmail|pm|zoho|zohomail|gmx|mail|yandex|hey|fastmail)\.[a-z.]+$/i;
+/** the lead we emailed most lately whose email is on this company domain (not Gmail etc.), or null */
+export async function leadOnDomain(email) {
+  const domain = String(email || '').toLowerCase().split('@')[1] || '';
+  const own = [config.fromEmail, config.imap.user].map((e) => String(e || '').toLowerCase().split('@')[1]).filter(Boolean);
+  if (!domain || FREE_MAIL.test(domain) || own.includes(domain)) return null;
+  const esc = domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const people = await Contact.find({ email: new RegExp(`@${esc}$`, 'i'), companyId: { $ne: null } }).select('_id').lean();
+  if (!people.length) return null;
+  const log = await EmailLog.findOne({ contact: { $in: people.map((p) => p._id) }, status: 'sent' }).sort({ sentAt: -1 }).select('contact').lean();
+  return log ? Contact.findById(log.contact) : null;
+}
+/** a new email (not a reply) from someone the CRM does not know yet, from the company of a lead we emailed: a referral there */
+async function newPersonOfALead(m, { from, subject, source }) {
+  const lead = await leadOnDomain(from);
+  if (!lead) return false;
+  if (BOUNCE_RE.test(from) || AUTO_RE.test(subject || '')) return false;
+  const auto = header(m.headers, 'auto-submitted').toLowerCase();
+  if ((auto && auto !== 'no') || header(m.headers, 'x-autoreply') || /^(auto_reply|bulk|junk|list)$/i.test(header(m.headers, 'precedence'))) return false;
+  const parsed = await simpleParser(await source()).catch(() => ({}));
+  const said = newText(parsed.text);
+  const env = m.envelope || {};
+  const people = referralCandidates(lead, { from, fromName: env.from?.[0]?.name, text: '' }).map((p) => ({ ...p, how: 'emailed us from the same company' }));
+  if (!people.length) return false;
+  await saveReferrals(lead, people, { ccCheck: isCcAddress, quote: [subject, said].filter(Boolean).join(' · ').slice(0, 1500) }).catch((e) => console.error('[referrals]', e.message));
+  return false;
+}
+/** once: replies saved before the signature fix may name people that were missed; they join their company now (Needs you asks) */
+export async function rescanReferrals() {
+  let found = 0;
+  const list = await Reply.find({ isAutoReply: { $ne: true }, snippet: /@/ }).select('contact snippet').lean();
+  for (const r of list) {
+    const contact = await Contact.findById(r.contact);
+    if (!contact) continue;
+    const people = referralCandidates(contact, { text: newText(r.snippet) || r.snippet });
+    if (people.length) found += await saveReferrals(contact, people, { ccCheck: isCcAddress, quote: newText(r.snippet) || r.snippet });
+  }
+  return { replies: list.length, added: found };
+}
 const GENERIC = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|notifications?|bounce|calendar|reply)$/i;
 // a shared inbox or a ticket / help-desk system is not a person to work with
 const SHARED = /^(support|care|customer\.?care|help|helpdesk|team|info|hello|contact|sales|seo|admin|office|hr|marketing\d*|design\d*|enquir(y|ies)|connect|feedback)/i;
@@ -745,9 +784,12 @@ const nameFromEmail = (e) => {
   return local.split(/[._-]+/).map((w) => w.replace(/\d+$/, '')).filter((w) => /^[a-z]+$/i.test(w)).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
 };
 /** the reply without the sender's signature (their own other addresses live there, e.g. "E. marketing2@brand.com") */
+// only a sign-off line on its own starts the signature ("Thanks,", "Best regards", "Thanks & Regards"),
+// never a sentence like "Thanks for reaching out, please write to amit@brand.com"
+export const SIGN_OFF = /^\s*(?:-{2,}\s*$|(?:many\s+|warm(?:est)?\s+|kind\s+|best\s+)?(?:thanks|thank\s+you|thanking\s+you|regards|regds|rgds|best|cheers|sincerely|yours\s+(?:truly|sincerely|faithfully)|warm\s+wishes)(?:\s*(?:&|and)\s*(?:best\s+|warm\s+|kind\s+)?regards)?\s*[,.!]*\s*$)/i;
 const withoutSignature = (text = '') => {
   const lines = String(text).replace(/\r/g, '').split('\n');
-  const i = lines.findIndex((l, n) => n > 0 && /^\s*(thanks|thank you|regards|regds|best|warm regards|kind regards|cheers|sincerely|--\s*$)/i.test(l));
+  const i = lines.findIndex((l, n) => n > 0 && SIGN_OFF.test(l));
   return (i > 0 ? lines.slice(0, i) : lines).join('\n');
 };
 /** who else this reply brings in: whoever replied for them, people CC'd, and addresses written in the reply */
@@ -861,17 +903,14 @@ export function startWorker() {
     const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date()));
     if (h >= 9 && h < 20) await (await import('./linkedin.js')).linkedinDigest().catch((e) => console.error('[linkedin]', e.message));
   });
-  // joining / exit checklists: one morning email with the late items (HR: everyone's, employees: their own)
-  cron.schedule('*/30 * * * *', async () => {
-    const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date()));
-    if (h < 9 || h >= 20 || !smtpReady()) return;
-    const [{ morningReminder }, { sendPlain }] = await Promise.all([import('./checklists.js'), import('./mail.js')]);
-    await morningReminder({ send: sendPlain }).catch((e) => console.error('[checklists]', e.message));
-  });
   cron.schedule('7,37 * * * *', () => syncCalendars().catch((e) => console.error('[calendar]', e.message))); // meetings from the calendars (CALENDAR_ICS_URLS)
   setTimeout(() => syncCalendars().catch((e) => console.error('[calendar]', e.message)), 30000);
   setTimeout(async () => {
     try {
+      if (!(await getSetting('referral_rescan_2026_12_22', false))) {
+        console.log('[referrals] replies read again (signature fix):', await rescanReferrals());
+        await setSetting('referral_rescan_2026_12_22', true);
+      }
       if ((await getSetting('referral_actions_v', 0)) < 2) {
         console.log('[referrals] questions made for earlier referrals:', await backfillReferrals());
         await setSetting('referral_actions_v', 2);

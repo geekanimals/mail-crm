@@ -8,6 +8,7 @@ import { FOLLOW_UPS } from '../templates.js';
 import { addWorkingDays, enroll, expectedSendAt, forgetProjection, gapFor, kickFresh, projectQueue, newText, pickEmail, totalSteps, withSignature, markReplied, markUnsubscribed, runQueue, stopAll } from '../worker.js';
 import { ManualEmail } from '../actions.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
+import { joinByDomain } from '../company-tools.js';
 
 const router = Router();
 const STATUSES = ['new', 'contacted', 'replied', 'unsubscribed', 'bounced'];
@@ -247,6 +248,7 @@ router.post(
     const memory = await Suppression.findOne({ email }).lean();
     const c = await Contact.create({ ...fields(req.body), email, status: memory?.reason || 'new', source: 'Added manually' });
     if (c.company) await linkCompanies([c], STAGES.includes(req.body?.stage) ? req.body.stage : 'cold');
+    else await joinByDomain([c]); // no company typed: the company of their email domain, when exactly one fits
     res.status(201).json(c);
   })
 );
@@ -397,6 +399,7 @@ router.post(
 
     // every person is linked to their company (pipeline stage chosen on the upload page)
     const companies = await linkCompanies(inserted.length ? inserted.map((c) => ({ ...c.toObject(), pipeline: fresh.find((v) => v.email === c.email)?.pipeline })) : [], STAGES.includes(req.body.stage) ? req.body.stage : 'cold');
+    await joinByDomain(inserted.filter((c) => !c.company)); // rows without a company name: the company of their email domain
 
     // Start sending: into a chosen campaign, or a new one named after the file
     let added = 0;
@@ -563,6 +566,7 @@ router.post(
         const c = await new Contact({ ...info, email, status, ...(subject || body ? { messages: [{ subject, body, day: 0 }] } : {}) }).save();
         await remember(email, status);
         if (c.company) await linkCompanies([{ ...c.toObject(), pipeline: status === 'replied' && pipeline === 'cold' ? 'hot' : pipeline }], pipeline);
+        else await joinByDomain([c]);
         out.stopped++;
         continue;
       }
@@ -575,6 +579,7 @@ router.post(
       await contact.save();
       if (stage.sent > 0) await remember(email, 'contacted');
       if (contact.company) await linkCompanies([{ ...contact.toObject(), pipeline }], pipeline);
+      else await joinByDomain([contact]);
 
       if (finished) { out.finished++; continue; } // everything already sent - saved only
 

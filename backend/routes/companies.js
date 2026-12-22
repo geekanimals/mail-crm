@@ -13,6 +13,7 @@ import { ah, checkId, fail, str, validEmail } from '../utils.js';
 import { config } from '../config.js';
 import { escapeHtml, sendMail } from '../mail.js';
 import { getSetting } from '../models.js';
+import { mergeCompanies, sameDomainCompanies } from '../company-tools.js';
 
 /* ---------- convert checklist: everything must be ticked before an Opportunity becomes an account ---------- */
 export const DEFAULT_CHECKLIST = ['GST certificate', 'Campaign brief', 'Estimate', 'WhatsApp group'];
@@ -358,6 +359,49 @@ router.post(
     await c.save();
     res.status(201).json(contact);
   })
+);
+
+// several people at once: [{ name, email, phone, title, linkedin }]; each row is checked on its own
+router.post(
+  '/:id/members/bulk',
+  ah(async (req, res) => {
+    const c = await Company.findById(checkId(req.params.id));
+    if (!c) throw fail(404, 'Company not found');
+    const rows = (Array.isArray(req.body?.people) ? req.body.people : []).slice(0, 50);
+    if (!rows.length) throw fail(400, 'Add at least one person');
+    const out = [];
+    for (const [i, b] of rows.entries()) {
+      const email = b?.email ? validEmail(b.email) : null;
+      if (!str(b?.email) && !str(b?.name)) continue; // an empty row
+      if (b?.email && !email) {
+        out.push({ row: i + 1, error: `"${str(b.email, 80)}" is not a valid email` });
+        continue;
+      }
+      let contact = email ? await Contact.findOne({ email }) : null;
+      const moved = contact?.companyId && String(contact.companyId) !== String(c._id) ? await Company.findById(contact.companyId).select('name').lean() : null;
+      if (!contact) {
+        const memory = email ? await Suppression.findOne({ email }).lean() : null;
+        contact = new Contact({ ...(email ? { email } : {}), status: memory?.reason || 'new', source: 'Added manually' });
+      }
+      for (const k of ['name', 'title', 'phone', 'linkedin']) if (str(b[k])) contact[k] = str(b[k], 300);
+      contact.companyId = c._id;
+      contact.company = c.name;
+      await contact.save();
+      out.push({ row: i + 1, ok: true, name: contact.name || contact.email, ...(moved ? { movedFrom: moved.name } : {}) });
+    }
+    c.updatedAt = new Date();
+    await c.save();
+    res.status(201).json({ added: out.filter((x) => x.ok).length, results: out });
+  })
+);
+
+// other companies whose people use the same email domain ("maybe the same company": a person decides)
+router.get('/:id/same-domain', ah(async (req, res) => res.json(await sameDomainCompanies(checkId(req.params.id)))));
+
+// merge another company into this one: its people, Needs you items, meetings, planned emails and tasks move here
+router.post(
+  '/:id/merge',
+  ah(async (req, res) => res.json(await mergeCompanies(checkId(req.params.id), checkId(req.body?.from))))
 );
 
 router.delete(

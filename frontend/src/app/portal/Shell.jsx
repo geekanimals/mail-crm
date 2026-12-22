@@ -35,13 +35,15 @@ export const NAV = [
     ],
   },
 ];
-const ALL = NAV.flatMap((g) => g.items);
+// HR pages that open inside the portal (the others open the CRM's Employees page)
+export const HR_TABS = [['hr_onboarding', 'Joining & Exit', LuListChecks, 'Start joinings and exits and tick their checklists']];
+const ALL = [...NAV.flatMap((g) => g.items), ...HR_TABS];
 const BOTTOM = ['home', 'tasks', 'attendance', 'leaves'];
 
 // HR only: everyone's attendance, requests and records (the CRM's Employees page). [tab, label, icon, what waits]
 const HR_LINKS = [
   ['people', 'All employees', LuUsers],
-  ['onboarding', 'Joining & Exit', LuListChecks, 'checklistsLate'],
+  ['hr_onboarding', 'Joining & Exit', LuListChecks, 'checklistsLate'],
   ['attendance', 'Team attendance', LuClock, 'pendingFixes'],
   ['leaves', 'Leave requests', LuCalendarDays, 'pendingLeaves'],
   ['reports', 'Weekly reports', LuFileText],
@@ -105,11 +107,17 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
           {me.hr && (
             <div className="es-group">
               <span className="es-glabel">Team (HR)</span>
-              {HR_LINKS.map(([k, label, I, count]) => (
-                <Link key={k} className="es-link" href={k === 'people' ? '/team' : `/team?tab=${k}`} title={label}>
-                  <I /> <span>{label}{waiting[count] > 0 ? ` (${waiting[count]})` : ''}</span>
-                </Link>
-              ))}
+              {HR_LINKS.map(([k, label, I, count]) =>
+                HR_TABS.some(([x]) => x === k) ? (
+                  <button key={k} className={`es-link ${tab === k ? 'on' : ''}`} onClick={() => go(k)} title={label}>
+                    <I /> <span>{label}{waiting[count] > 0 ? ` (${waiting[count]})` : ''}</span>
+                  </button>
+                ) : (
+                  <Link key={k} className="es-link" href={k === 'people' ? '/team' : `/team?tab=${k}`} title={label}>
+                    <I /> <span>{label}{waiting[count] > 0 ? ` (${waiting[count]})` : ''}</span>
+                  </Link>
+                )
+              )}
             </div>
           )}
         </nav>

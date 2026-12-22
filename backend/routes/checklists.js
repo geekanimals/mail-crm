@@ -2,9 +2,8 @@
 import { Router } from 'express';
 import { User } from '../models.js';
 import { Checklist } from '../hr-models.js';
-import { HIRING_SCALES, KINDS, addDays, getTemplates, isDay, fileToDocuments, morningReminder, relabel, saveTemplates, scaleFor, settle, startChecklist, summary } from '../checklists.js';
+import { HIRING_SCALES, KINDS, addDays, getTemplates, isDay, fileToDocuments, relabel, saveTemplates, scaleFor, settle, startChecklist, summary } from '../checklists.js';
 import { fileRefs } from './files.js';
-import { sendPlain } from '../mail.js';
 import { ah, checkId, fail, str } from '../utils.js';
 
 const router = Router();
@@ -52,12 +51,6 @@ router.post(
     const c = await startChecklist({ user: checkId(b.user), kind: b.kind, type: b.type, start: str(b.start, 10), end: str(b.end, 10), by: req.user });
     res.status(201).json(await full(c));
   })
-);
-
-// send the morning reminder now (test)
-router.post(
-  '/remind',
-  ah(async (_req, res) => res.json(await morningReminder({ send: sendPlain, force: true })))
 );
 
 router.get('/:id', ah(async (req, res) => res.json(await full(await one(req.params.id)))));

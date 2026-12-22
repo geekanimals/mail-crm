@@ -17,6 +17,21 @@ export const STAGE = Object.fromEntries(STAGES);
 const INFO = [['website', 'Website'], ['industry', 'Industry'], ['location', 'Location'], ['linkedin', 'Company LinkedIn']];
 const HINT = { website: 'https://brand.com', linkedin: 'linkedin.com/company/…' };
 const EMPTY_MEMBER = { name: '', email: '', phone: '', title: '', linkedin: '' };
+const MEMBER_COLS = [['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['title', 'Designation'], ['linkedin', 'LinkedIn']];
+/** "Name, email, phone, designation" one person a line (Excel columns pasted work too) */
+const parsePeople = (text) =>
+  String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const parts = l.split(/\t|,|;/).map((x) => x.trim());
+      const email = parts.find((x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) || '';
+      const phone = parts.find((x) => x !== email && /^\+?[\d\s()-]{8,}$/.test(x)) || '';
+      const linkedin = parts.find((x) => /linkedin\.com/i.test(x)) || '';
+      const rest = parts.filter((x) => x && x !== email && x !== phone && x !== linkedin);
+      return { ...EMPTY_MEMBER, name: rest[0] || '', title: rest[1] || '', email, phone, linkedin };
+    });
 const makePassword = () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
   const pick = new Uint32Array(12);
@@ -52,7 +67,10 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
   const [d, setD] = useState(null);
   const [info, setInfo] = useState(null);
   const [sheetKeys, setSheetKeys] = useState([]); // boxes filled from the sheet, not saved yet
-  const [member, setMember] = useState(null);
+  const [member, setMember] = useState(null); // rows of people being added: [{ name, email, … }]
+  const [paste, setPaste] = useState(null); // "paste many" text
+  const [rowErr, setRowErr] = useState({}); // row number -> why it was not saved
+  const [sameCo, setSameCo] = useState([]); // other companies on the same email domain
   const [task, setTask] = useState({ member: '', task: '' });
   const [conv, setConv] = useState(null); // convert-to-account / client login form
   const [shared, setShared] = useState(null); // login details to give the client (shown once)
@@ -109,6 +127,7 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
         const sheet = fromSheet(r.contacts || []);
         const filled = INFO.map(([k]) => k).filter((k) => !r.company[k] && sheet[k]);
         setSheetKeys(filled);
+        api(`/api/companies/${id}/same-domain`).then(setSameCo).catch(() => setSameCo([]));
         setInfo({ name: r.company.name, stage: r.company.stage, notes: r.company.notes || '', billing: { legalName: r.company.billing?.legalName || '', address: r.company.billing?.address || '', gst: r.company.billing?.gst || '' }, ...Object.fromEntries(INFO.map(([k]) => [k, r.company[k] || sheet[k] || ''])) });
       })
       .catch((e) => notify(e.message, 'error'));
@@ -364,16 +383,75 @@ export default function CompanyDetails({ id, onClose, convertFirst, inline = fal
           </div>
         ))}
         {member ? (
-          <form className="pl-grid pl-member" onSubmit={async (e) => { e.preventDefault(); if (await call('/members', 'POST', member, 'Member added')) setMember(null); }}>
-            {Object.keys(EMPTY_MEMBER).map((k) => (
-              <label className="field" key={k}>{k === 'title' ? 'Designation' : k === 'linkedin' ? 'LinkedIn' : k[0].toUpperCase() + k.slice(1)}
-                <input type={k === 'email' ? 'email' : 'text'} value={member[k]} onChange={(e) => setMember({ ...member, [k]: e.target.value })} />
-              </label>
-            ))}
-            <div className="pl-wide row"><button className="btn sm">Add member</button><button type="button" className="btn ghost sm" onClick={() => setMember(null)}>Cancel</button></div>
+          <form className="pl-member" onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              const r = await api(`/api/companies/${id}/members/bulk`, { method: 'POST', body: { people: member } });
+              const bad = r.results.filter((x) => x.error);
+              const moved = r.results.filter((x) => x.movedFrom);
+              notify(`${r.added} ${r.added === 1 ? 'person' : 'people'} added${moved.length ? ` · ${moved.map((x) => `${x.name} moved from ${x.movedFrom}`).join(', ')}` : ''}${bad.length ? ` · ${bad.length} ${bad.length === 1 ? 'row needs' : 'rows need'} a fix (see below)` : ''}`, bad.length ? 'error' : undefined);
+              setRowErr(Object.fromEntries(bad.map((x, i) => [i + 1, x.error]))); // the rows left are numbered again from 1
+              setMember(bad.length ? bad.map((x) => member[x.row - 1]) : null);
+              load();
+              onChanged?.();
+            } catch (err) {
+              notify(err.message, 'error');
+            }
+          }}>
+            <div className="pl-mhead"><b>Add people to {c.name}</b><button type="button" className="btn ghost sm" onClick={() => setPaste(paste === null ? '' : null)}>{paste === null ? 'Paste many' : 'Type them'}</button></div>
+            {paste !== null ? (
+              <div className="pl-paste">
+                <textarea rows={5} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={'One person a line: Name, email, phone, designation\nPriya Shah, priya@brand.com, 98765 43210, Marketing Head\nAmit Rao, amit@brand.com'} />
+                <button type="button" className="btn soft sm" disabled={!paste.trim()} onClick={() => { const rows = parsePeople(paste); setMember([...member.filter((m) => Object.values(m).some(Boolean)), ...rows]); setPaste(null); setRowErr({}); }}>Put {parsePeople(paste).length || ''} in the list</button>
+              </div>
+            ) : (
+              <>
+                {member.map((m, i) => (
+                  <div key={i} className="pl-mrow">
+                    <span className="pl-mno">{i + 1}</span>
+                    {MEMBER_COLS.map(([k, l]) => (
+                      <input key={k} aria-label={l} placeholder={l} type={k === 'email' ? 'email' : 'text'} value={m[k]} onChange={(e) => setMember(member.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)))} />
+                    ))}
+                    <button type="button" className="btn ghost sm" aria-label="Remove this row" disabled={member.length === 1} onClick={() => setMember(member.filter((_, j) => j !== i))}><LuX /></button>
+                    {rowErr[i + 1] && <small className="pl-merr">{rowErr[i + 1]}</small>}
+                  </div>
+                ))}
+                <button type="button" className="btn ghost sm pl-addrow" onClick={() => setMember([...member, EMPTY_MEMBER])}><LuPlus /> Add another person</button>
+              </>
+            )}
+            <div className="row pl-mfoot">
+              <button className="btn sm" disabled={paste !== null || !member.some((m) => m.name.trim() || m.email.trim())}>Add {member.filter((m) => m.name.trim() || m.email.trim()).length || ''} {member.filter((m) => m.name.trim() || m.email.trim()).length === 1 ? 'person' : 'people'}</button>
+              <button type="button" className="btn ghost sm" onClick={() => { setMember(null); setPaste(null); setRowErr({}); }}>Cancel</button>
+            </div>
           </form>
         ) : (
-          <button className="btn soft sm pl-addbtn" onClick={() => setMember(EMPTY_MEMBER)}><LuUserPlus /> Add member</button>
+          <button className="btn soft sm pl-addbtn" onClick={() => { setMember([EMPTY_MEMBER]); setRowErr({}); }}><LuUserPlus /> Add people</button>
+        )}
+
+        {sameCo.length > 0 && (
+          <div className="pl-same">
+            <b>Maybe the same company?</b>
+            <p className="muted small">These companies have people on the same email domain. If it is really one company, merge it here: its people, meetings, Needs you items and planned emails move to {c.name}. Brands of one group can share a domain, so check first.</p>
+            {sameCo.map((o) => (
+              <div key={o._id} className="pl-sameco">
+                <div>
+                  <b>{o.name}</b> <span className="muted small">· {STAGE[o.stage] || o.stage} · {o.people} {o.people === 1 ? 'person' : 'people'} on {o.domains.join(', ')}</span>
+                  {o.blocked && <small className="pl-merr">Can&apos;t be merged into this one: {o.blocked}. Open {o.name} and merge {c.name} there instead.</small>}
+                </div>
+                <button className="btn ghost sm" disabled={Boolean(o.blocked)} onClick={async () => {
+                  if (!window.confirm(`Merge "${o.name}" into "${c.name}"?\n\nIts ${o.people} people and everything else move to ${c.name}, and "${o.name}" is removed. This can't be undone.`)) return;
+                  try {
+                    const r = await api(`/api/companies/${id}/merge`, { method: 'POST', body: { from: o._id } });
+                    notify(`${r.removed} merged into ${r.kept.name} · ${r.moved.people} ${r.moved.people === 1 ? "person" : "people"} moved`);
+                    load();
+                    onChanged?.();
+                  } catch (err) {
+                    notify(err.message, 'error');
+                  }
+                }}>Merge here</button>
+              </div>
+            ))}
+          </div>
         )}
 
         {['account', 'old_client'].includes(c.stage) ? (
@@ -523,7 +601,19 @@ export const plCss = `
 .pl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pl-billhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid #eef2f6; }
 .pl-wide { grid-column: 1 / -1; }
-.pl-member { grid-template-columns: 1fr 1fr; background: rgba(50,193,223,.05); border: 1px solid rgba(50,193,223,.2); border-radius: 14px; padding: 12px; }
+.pl-member { display: flex; flex-direction: column; gap: 10px; background: rgba(50,193,223,.05); border: 1px solid rgba(50,193,223,.2); border-radius: 14px; padding: 14px; }
+.pl-mhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.pl-mrow { display: grid; grid-template-columns: 22px repeat(5, minmax(0, 1fr)) 38px; gap: 8px; align-items: center; }
+.pl-mrow input { padding: 8px 10px; font-size: 13px; }
+.pl-mno { font-size: 12px; color: #64748b; text-align: center; }
+.pl-merr { grid-column: 2 / -1; display: block; color: #e11d48; font-size: 12px; }
+.pl-addrow { align-self: flex-start; }
+.pl-paste { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.pl-paste textarea { width: 100%; font: inherit; font-size: 13px; }
+.pl-mfoot { gap: 8px; }
+.pl-same { display: flex; flex-direction: column; gap: 8px; background: #fffbeb; border: 1px solid rgba(245,158,11,.3); border-radius: 14px; padding: 12px 14px; }
+.pl-same p { margin: 0; line-height: 1.5; }
+.pl-sameco { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #fff; border-radius: 12px; padding: 10px 12px; border: 1px solid rgba(148,163,184,.2); }
 .pl-inputlink { display: flex; gap: 6px; align-items: center; }
 .pl-inputlink a { color: var(--c-700); }
 .pl-inputlink a.pl-findli { white-space: nowrap; font-size: 12px; font-weight: 600; color: #0a66c2; text-decoration: none; border: 1px solid #bfdbfe; border-radius: 99px; padding: 4px 10px; }
@@ -573,7 +663,11 @@ export const plCss = `
 @media (max-width: 1000px) { .pl-stages { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 700px) {
   .pl-stages { grid-template-columns: repeat(2, 1fr); }
-  .pl-form, .pl-grid, .pl-member { grid-template-columns: 1fr; }
+  .pl-form, .pl-grid { grid-template-columns: 1fr; }
+  .pl-mrow { grid-template-columns: 1fr 1fr; }
+  .pl-mno { display: none; }
+  .pl-merr { grid-column: 1 / -1; }
+  .pl-sameco { flex-direction: column; align-items: flex-start; }
   .pl-taskform { flex-wrap: wrap; }
   .pl-taskform select { width: 100%; }
 }

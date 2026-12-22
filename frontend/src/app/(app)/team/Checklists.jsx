@@ -1,6 +1,7 @@
 'use client';
 // Joining & Exit (HR): start a joining or an exit for someone, tick the items, change the lists.
 // The employee sees the same checklist on the Home page of their portal and ticks their own items.
+// Used on the CRM's Employees page and, for HR logins, inside the portal (portal = true brings its own styles).
 import { useCallback, useEffect, useState } from 'react';
 import { LuArrowDown, LuArrowUp, LuListChecks, LuLogIn, LuLogOut, LuPlus, LuSettings, LuTrash2, LuX } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
@@ -18,8 +19,13 @@ const Progress = ({ s }) => (
   </div>
 );
 
-export default function Checklists({ team, reloadOverview }) {
+export default function Checklists({ team: given, reloadOverview, portal = false }) {
   const [status, setStatus] = useState('open');
+  const [own, setOwn] = useState(null); // the portal has no team list: load it here
+  const team = given || own;
+  useEffect(() => {
+    if (!given) api('/api/team').then(setOwn).catch((e) => notify(e.message, 'error'));
+  }, [given]);
   const [list, setList] = useState(null);
   const [start, setStart] = useState(null); // 'join' | 'exit'
   const [openId, setOpenId] = useState(null);
@@ -35,8 +41,9 @@ export default function Checklists({ team, reloadOverview }) {
 
   const counts = (list || []).reduce((a, c) => (c.status === 'open' ? { ...a, [c.kind]: (a[c.kind] || 0) + 1, late: a.late + c.summary.late } : a), { late: 0 });
   return (
-    <>
+    <div className={portal ? 'ck-portal' : 'ck-crm'}>
       <style>{css}</style>
+      {portal && <style>{portalCss}</style>}
       <div className="card">
         <div className="row hr-toolbar">
           <div className="row ck-actions">
@@ -84,7 +91,7 @@ export default function Checklists({ team, reloadOverview }) {
       {start && <StartForm kind={start} team={team || []} onClose={() => setStart(null)} onDone={(c) => { setStart(null); changed(); setOpenId(c._id); }} />}
       {openId && <Panel id={openId} team={team || []} onClose={() => setOpenId(null)} onChanged={changed} />}
       {settings && <Settings onClose={() => setSettings(false)} />}
-    </>
+    </div>
   );
 }
 
@@ -458,5 +465,76 @@ const css = `
   .ck-line { flex-wrap: wrap; }
   .ck-tools { flex-wrap: wrap; }
   .ck-extra { padding-left: 0; }
+}
+`;
+
+// inside the portal the CRM's styles are not loaded: the same look, kept to this page
+const portalCss = `
+.ck-portal { --c: #32c1df; --c-100: #e0f7fb; --c-200: #b8ecf6; --c-300: #7ad7ea; --c-500: #1aa9c8; --c-700: #0b87a5; --muted: #64748b; --line: rgba(148,163,184,.25); color: #1e293b; }
+.ck-portal .card { background: rgba(255,255,255,.85); border: 1px solid rgba(148,163,184,.2); border-radius: 22px; padding: 22px; box-shadow: 0 10px 30px rgba(30,41,59,.05); }
+.ck-portal .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ck-portal .muted { color: #64748b; }
+.ck-portal .small { font-size: 13px; }
+.ck-portal input, .ck-portal select { width: 100%; padding: 10px 12px; border: 1px solid rgba(15,23,42,.14); border-radius: 12px; background: #fff; color: #1e293b; font: inherit; font-size: 14px; outline: none; box-sizing: border-box; }
+.ck-portal input:focus, .ck-portal select:focus { border-color: var(--c); box-shadow: 0 0 0 4px var(--c-100); }
+.ck-portal input[type=checkbox] { width: auto; accent-color: var(--c-500); }
+.ck-portal .ck-date { width: 140px; padding: 6px 8px; font-size: 13px; }
+.ck-portal .ck-inputs input { flex: 1; min-width: 150px; width: auto; padding: 7px 10px; font-size: 13px; }
+.ck-portal .ck-trow input:not([type=checkbox]) { padding: 7px 10px; }
+.ck-portal .ck-trow .hr-num { width: 100%; }
+.ck-portal .hr-addrow input[type=date] { width: 170px; }
+.ck-portal .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 16px; border-radius: 13px; border: 1px solid transparent; background: linear-gradient(150deg, #4fcde7, #32c1df 55%, #1fb0cf); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.ck-portal .btn:disabled { opacity: .5; cursor: not-allowed; }
+.ck-portal .btn svg { font-size: 16px; }
+.ck-portal .btn.ghost { background: #fff; color: #1e293b; border-color: rgba(148,163,184,.35); }
+.ck-portal .btn.ghost:hover { border-color: var(--c-300); color: var(--c-700); }
+.ck-portal .btn.red { background: #fff; color: #e11d48; border-color: rgba(225,29,72,.25); }
+.ck-portal .btn.red:hover { background: #e11d48; color: #fff; }
+.ck-portal .btn.sm { padding: 7px 12px; font-size: 13px; border-radius: 11px; }
+.ck-portal .tm-del:hover { background: rgba(225,29,72,.08) !important; color: #e11d48 !important; }
+.ck-portal .hr-toolbar { justify-content: space-between; margin-bottom: 12px; gap: 12px; }
+.ck-portal .hr-select { width: auto; min-width: 150px; padding: 8px 10px; }
+.ck-portal .hr-select.sm { min-width: 0; padding: 5px 8px; font-size: 13px; }
+.ck-portal .hr-num { width: 90px; padding: 6px 8px; }
+.ck-portal .hr-grid { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: end; }
+.ck-portal .hr-grid.two { grid-template-columns: 1fr 1fr; }
+.ck-portal .hr-a { color: var(--c-700); font-weight: 600; font-size: 13px; }
+.ck-portal .hr-progress { height: 8px; border-radius: 99px; background: rgba(148,163,184,.2); overflow: hidden; }
+.ck-portal .hr-progress span { display: block; height: 100%; background: linear-gradient(90deg, #5fd3eb, #1aa9c8); }
+.ck-portal .hr-addrow { gap: 8px; margin: 10px 0; }
+.ck-portal .hr-addrow input[type=date] { width: 170px; }
+.ck-portal .hr-addrow input:not([type=date]) { flex: 1; min-width: 200px; }
+.ck-portal .tm-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ck-portal .tm-sub { display: block; font-size: 12px; color: #64748b; }
+.ck-portal .tm-off td { opacity: .55; }
+.ck-portal .tm-switch { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer; }
+.ck-portal .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: rgba(15,23,42,.05); color: #334155; }
+.ck-portal .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #94a3b8; }
+.ck-portal .badge.replied::before { background: #16a34a; }
+.ck-portal .badge.paused::before { background: #f59e0b; }
+.ck-portal .table-wrap { overflow-x: auto; }
+.ck-portal table.cards { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ck-portal table.cards th { text-align: left; font-size: 12px; font-weight: 600; color: #64748b; padding: 10px 12px; background: rgba(224,247,251,.6); }
+.ck-portal table.cards th:first-child { border-radius: 12px 0 0 12px; }
+.ck-portal table.cards th:last-child { border-radius: 0 12px 12px 0; }
+.ck-portal table.cards td { padding: 14px 12px; border-bottom: 1px solid rgba(148,163,184,.18); vertical-align: middle; }
+.ck-portal .hr-overlay { position: fixed; inset: 0; background: rgba(14,42,51,.2); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 60; display: flex; justify-content: flex-end; }
+.ck-portal .hr-panel { background: rgba(255,255,255,.97); max-width: 100%; height: 100%; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; box-sizing: border-box; box-shadow: -20px 0 60px rgba(30,41,99,.15); }
+.ck-portal .hr-panel h2, .ck-portal .hr-modal h2 { margin: 0; font-size: 20px; }
+.ck-portal .hr-panel h3 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; }
+.ck-portal .hr-panel-head { justify-content: space-between; align-items: flex-start; flex-wrap: nowrap; }
+.ck-portal .hr-modal { margin: auto; background: #fff; border-radius: 20px; padding: 24px; max-width: calc(100% - 24px); display: flex; flex-direction: column; box-sizing: border-box; box-shadow: 0 20px 60px rgba(30,41,99,.2); }
+@media (max-width: 760px) {
+  .ck-portal .card { padding: 16px; border-radius: 18px; }
+  .ck-portal table.cards thead { display: none; }
+  .ck-portal table.cards, .ck-portal table.cards tbody, .ck-portal table.cards tr, .ck-portal table.cards td { display: block; width: 100%; box-sizing: border-box; }
+  .ck-portal table.cards tr { background: #fff; border: 1px solid rgba(148,163,184,.25); border-radius: 16px; padding: 4px 14px; margin-bottom: 10px; }
+  .ck-portal table.cards td { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px dashed rgba(148,163,184,.3); text-align: right; }
+  .ck-portal table.cards td:last-child { border-bottom: 0; }
+  .ck-portal table.cards td::before { content: attr(data-label); font-size: 12px; font-weight: 600; color: #64748b; text-align: left; }
+  .ck-portal table.cards td:first-child { display: block; text-align: left; }
+  .ck-portal table.cards td:first-child::before { content: none; }
+  .ck-portal .hr-grid.two { grid-template-columns: 1fr; }
+  .ck-portal .hr-panel { padding: 18px; }
 }
 `;
