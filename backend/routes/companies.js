@@ -95,9 +95,27 @@ router.get(
     const camps = await campaignsByCompany(items, companyKey, Object.fromEntries(logins.map((u) => [String(u.companyId), u.bountyBrandId])));
     // money received: an account's payments are kept on its deal (company payments copied there carry their ref)
     const { Deal } = await import('../lifecycle.js');
-    const deals = await Deal.find({ company: { $in: items.map((c) => c._id) } }).select('company payments').lean();
+    const deals = await Deal.find({ company: { $in: items.map((c) => c._id) } }).select('company payments documents.campaign documents.status documents.date').lean();
     const dealPaid = new Map();
     for (const d of deals) for (const p of d.payments || []) dealPaid.set(String(d.company), [...(dealPaid.get(String(d.company)) || []), p]);
+    // each account's own campaigns: from its bills (campaign + status) and the invoices / POs on its deal
+    const { ClientDoc } = await import('../documents.js');
+    const bills = await ClientDoc.find({ company: { $in: items.map((c) => c._id) }, kind: 'estimate', 'fields.campaign': { $nin: [null, ''] } }).select('company fields createdAt estimate.date').lean();
+    const ownCamps = new Map();
+    const addCamp = (co, name, status, at) => {
+      const n = String(name || '').trim();
+      if (!n) return;
+      const list = ownCamps.get(String(co)) || [];
+      const have = list.find((x) => x.name.toLowerCase() === n.toLowerCase());
+      if (have) {
+        if (!have.status && status) have.status = status;
+        if (at > have.at) have.at = at;
+      } else list.push({ name: n, status: status || '', at: at || '' });
+      ownCamps.set(String(co), list);
+    };
+    for (const b of bills) addCamp(b.company, b.fields.campaign, b.fields.sheetStatus, b.estimate?.date || String(b.createdAt || '').slice(0, 10));
+    for (const d of deals) for (const x of d.documents || []) if (x.campaign) addCamp(d.company, x.campaign, x.status, x.date || '');
+    const campsOf = (c) => (ownCamps.get(String(c._id)) || []).sort((a, b) => String(b.at).localeCompare(String(a.at))).map(({ name, status }) => ({ name, status }));
     const paidOf = (c) => {
       const onDeal = dealPaid.get(String(c._id)) || [];
       const copied = new Set(onDeal.map((p) => String(p.ref || '')).filter(Boolean));
@@ -111,6 +129,7 @@ router.get(
         tasks: undefined,
         messages: undefined,
         bountyCampaigns: camps[String(c._id)] || [],
+        campaigns: campsOf(c),
         paid: paidOf(c),
         payments: undefined,
         contacts: byId.get(String(c._id))?.n || 0,

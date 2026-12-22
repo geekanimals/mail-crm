@@ -450,12 +450,14 @@ async function accountRow(t, s, run) {
   if (s.po && !NOT_A_PO.test(s.po)) {
     const have = deal.documents.find((x) => x.kind === 'po' && keyNo(x.number) && keyNo(x.number).endsWith(keyNo(s.po).replace(/^PO/, '')));
     if (!have) {
-      deal.documents.push({ kind: 'po', name: `PO ${s.po}`, number: str(s.po, 60), link: s.poLink || '', campaign: s.campaign || '', note: 'From the Accounts sheet', by: 'Import' });
+      deal.documents.push({ kind: 'po', name: `PO ${s.po}`, number: str(s.po, 60), link: s.poLink || '', campaign: s.campaign || '', status: s.invoice?.number ? '' : s.status || '', note: 'From the Accounts sheet', by: 'Import' });
       dealChanged = true;
       bump('posAdded');
     } else {
       if (s.poLink && blank(have.link)) (have.link = s.poLink), (dealChanged = true);
       if (s.campaign && blank(have.campaign)) (have.campaign = s.campaign), (dealChanged = true);
+      // no invoice yet for this campaign: its status (e.g. "Invoice to be raised") stays on the PO
+      if (!s.invoice?.number && s.status && blank(have.status)) (have.status = s.status), (dealChanged = true);
     }
   }
 

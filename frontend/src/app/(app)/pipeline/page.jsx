@@ -38,24 +38,32 @@ const STATUS_CLASS = { Live: 'live', 'In Production': 'live', Sourcing: 'soon', 
 const link = (u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`);
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 
-/** the brand's campaigns from Bounty (running first) + the one typed by hand */
+const CRM_STATUS_CLASS = (st) => (/closed|done|paid/i.test(st) ? 'done' : /advance|monthly|live|running/i.test(st) ? 'live' : st ? 'soon' : '');
+
+/** the account's campaigns: its own (bills / invoices, with their status), then Bounty's running ones, then the one typed by hand */
 function Campaigns({ c }) {
-  const list = c.bountyCampaigns || [];
-  const shown = list.filter((x) => x.running).slice(0, 2);
-  const pick = shown.length ? shown : list.slice(0, 1); // nothing running: the latest one
-  const more = list.length - pick.length;
-  if (!pick.length && !c.campaign) return <span className="muted">—</span>;
+  const own = c.campaigns || [];
+  const bounty = (c.bountyCampaigns || []).filter((x) => !own.some((o) => o.name.toLowerCase() === x.name.toLowerCase()));
+  const live = bounty.filter((x) => x.running);
+  const showB = (live.length ? live : own.length ? [] : bounty.slice(0, 1)).slice(0, 2);
+  const typed = c.campaign && ![...own, ...bounty].some((x) => x.name.toLowerCase() === c.campaign.toLowerCase()) ? c.campaign : '';
+  if (!own.length && !showB.length && !typed) return <span className="muted">—</span>;
+  const shown = own.slice(0, 4);
   return (
     <div className="pl-camps">
-      {pick.map((x) => (
-        <span key={x.name + x.status} className="pl-camp" title={`On Bounty · ${x.status}${x.type ? ` · ${x.type}` : ''}`}>
-          <b>{x.name}</b> <em className={`pl-cs ${STATUS_CLASS[x.status] || ''}`}>{x.status}</em>
+      {own.length > 1 && <small className="pl-ccount">{own.length} campaigns</small>}
+      {shown.map((x) => (
+        <span key={`o-${x.name}`} className="pl-camp" title={x.status ? `Status: ${x.status}` : 'Campaign of this account'}>
+          <b>{x.name}</b> {x.status && <em className={`pl-cs ${CRM_STATUS_CLASS(x.status)}`}>{x.status}</em>}
         </span>
       ))}
-      {more > 0 && <small className="muted" title={list.slice(pick.length).map((x) => `${x.name} (${x.status})`).join('\n')}>+{more} more on Bounty</small>}
-      {c.campaign && !list.some((x) => x.name.toLowerCase() === c.campaign.toLowerCase()) && (
-        <span className="pl-camp" title="Typed in the CRM"><b>{c.campaign}</b> <em className="pl-cs typed">Typed</em></span>
-      )}
+      {own.length > shown.length && <small className="muted" title={own.slice(shown.length).map((x) => `${x.name}${x.status ? ` (${x.status})` : ''}`).join('\n')}>+{own.length - shown.length} more</small>}
+      {showB.map((x) => (
+        <span key={`b-${x.name}${x.status}`} className="pl-camp" title={`On Bounty · ${x.status}${x.type ? ` · ${x.type}` : ''}`}>
+          <b>{x.name}</b> <em className={`pl-cs ${STATUS_CLASS[x.status] || ''}`}>Bounty · {x.status}</em>
+        </span>
+      ))}
+      {typed && <span className="pl-camp" title="Typed in the CRM"><b>{typed}</b> <em className="pl-cs typed">Typed</em></span>}
     </div>
   );
 }
@@ -225,6 +233,8 @@ const sheetCss = `
 .pl-cs.live { background: #dcfce7; color: #15803d; }
 .pl-cs.soon { background: #fef3c7; color: #b45309; }
 .pl-cs.typed { background: var(--c-100); color: var(--c-700); }
+.pl-cs.done { background: #f1f5f9; color: #475569; }
+.pl-ccount { font-size: 11.5px; font-weight: 600; color: var(--c-700); text-transform: uppercase; letter-spacing: .03em; }
 .pl-nowrap { white-space: nowrap; }
 .pl-long { max-width: 280px; white-space: normal; line-height: 1.45; }
 `;
