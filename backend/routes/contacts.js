@@ -261,15 +261,17 @@ function cleanMessages(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
   let lastDay = -1;
+  // positions are kept: [1] is always follow-up 1. A follow-up left empty in the file stays empty here,
+  // so the CRM's own follow-up goes for that one (and the file's later ones still go in their own place).
   list.slice(0, 15).forEach((m, i) => {
     const body = str(m?.body, 20000);
-    if (!body) return;
     let day = Number(m?.day);
-    if (!Number.isFinite(day) || day < 0) day = i * config.intervalDays; // default: every 2 days
+    if (!Number.isFinite(day) || day < 0) day = i * config.intervalDays; // default: every few days
     day = Math.min(365, Math.max(day, lastDay)); // never go backwards in time
     lastDay = day;
     out.push({ subject: str(m?.subject, 500), body, day });
   });
+  while (out.length && !out[out.length - 1].body) out.pop(); // nothing written after the last one
   return out;
 }
 
@@ -306,10 +308,11 @@ async function noEmailTwin(info) {
   return Contact.findOne({ $or: or, $and: [{ $or: [{ email: { $exists: false } }, { email: null }, { email: '' }] }] });
 }
 
-// an HR Intern's upload: fresh cold leads with the normal follow-ups. The choices only the admin makes (stage, another
-// campaign, gap, CC, own follow-ups) are never taken from their request, whatever it says.
+// an HR Intern's upload: fresh cold leads. The emails written in the file (first email + its follow-ups) are used,
+// and the CRM's own follow-ups go after them. The choices only the admin makes (stage, another campaign, gap, CC)
+// are never taken from their request, whatever it says.
 function internUpload(b) {
-  const rows = (Array.isArray(b?.rows) ? b.rows : []).filter((r) => r && typeof r === 'object').map((r) => ({ ...r, pipeline: '', messages: Array.isArray(r.messages) ? r.messages.slice(0, 1) : [] }));
+  const rows = (Array.isArray(b?.rows) ? b.rows : []).filter((r) => r && typeof r === 'object').map((r) => ({ ...r, pipeline: '' }));
   return { rows, batch: b?.batch, startNow: true, stage: 'cold' };
 }
 

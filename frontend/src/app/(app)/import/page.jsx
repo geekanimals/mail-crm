@@ -165,8 +165,16 @@ const dayName = (d) => d.toLocaleDateString('en-IN', { weekday: 'short', day: 'n
 function findMessageColumns(headers, subjectOnly = false) {
   const steps = {};
   headers.forEach((h, i) => {
-    const n = parseInt((h.match(/\d+/) || [])[0], 10);
     const low = h.toLowerCase();
+    // "followup_1", "Follow up 2", "FU 3 subject" …: follow-up N is email number N + 1
+    const fu = low.trim().match(/^(?:follow[\s_-]*up|fu)[\s_-]*(\d{1,2})\b(.*)$/);
+    if (fu) {
+      const rest = fu[2];
+      const k = /subject|\bsub\b/.test(rest) ? 'subject' : /\bday/.test(rest) ? 'day' : 'body';
+      (steps[Number(fu[1]) + 1] ||= {})[k] = i;
+      return;
+    }
+    const n = parseInt((h.match(/\d+/) || [])[0], 10);
     let key = null;
     if (/subject|\bsub\b/.test(low)) key = 'subject';
     else if (/\bday/.test(low)) key = 'day';
@@ -239,6 +247,7 @@ export default function ImportPage() {
       setFile({ name: f.name, headers, rows });
       setMap(m);
       setMsgCols(msgs);
+      setOwnFollowUps(msgs.length > 1); // the file's own follow-ups are used first; the CRM's go after them
       setBatch(f.name.replace(/\.(csv|txt|xlsx)$/i, ''));
       setResult(null);
     } catch (e) {
@@ -254,9 +263,14 @@ export default function ImportPage() {
       o.firstSubject = msgCols[0] ? cell(r, msgCols[0].subject) : '';
       // every column of the sheet, saved with the contact (A to Z)
       o.fields = file.headers.map((k, i) => ({ k: k || `Column ${i + 1}`, v: cell(r, i) })).filter((f) => f.v && !msgIdx.has(file.headers.indexOf(f.k)));
-      o.messages = (ownFollowUps ? msgCols : msgCols.slice(0, 1))
-        .map((m) => ({ subject: cell(r, m.subject), body: cell(r, m.body), day: m.day !== undefined && cell(r, m.day) !== '' ? Number(cell(r, m.day)) : undefined }))
-        .filter((x) => x.body);
+      // each email in its own place: [0] first email, [1] follow-up 1 … A follow-up left empty for this person
+      // stays empty, so the CRM's own follow-up goes for that one
+      const own = [];
+      for (const m of ownFollowUps ? msgCols : msgCols.filter((x) => x.step === 1)) {
+        own[m.step - 1] = { subject: cell(r, m.subject), body: cell(r, m.body), day: m.day !== undefined && cell(r, m.day) !== '' ? Number(cell(r, m.day)) : undefined };
+      }
+      o.messages = Array.from(own, (x) => x || { subject: '', body: '' });
+      while (o.messages.length && !o.messages[o.messages.length - 1].body) o.messages.pop();
       return o;
     });
 
@@ -348,16 +362,19 @@ export default function ImportPage() {
     return { text: `${label} · ${when}` };
   };
   const fixed = defaults.followUps.length;
-  const hasOwnFu = msgCols.length > 1;
-  const fuCount = ownFollowUps && hasOwnFu ? `${msgCols.length - 1} from your file` : `${fixed} fixed`;
+  const ownFu = Math.max(0, ...msgCols.map((m) => m.step - 1)); // follow-ups written in the file
+  const hasOwnFu = ownFu > 0;
+  const useOwn = ownFollowUps && hasOwnFu;
+  const totalFu = useOwn ? Math.max(ownFu, fixed) : fixed;
+  const fuCount = useOwn ? `${ownFu} from your file${fixed > ownFu ? ` + ${fixed - ownFu} from the CRM` : ''}` : `${fixed} fixed`;
   // example timeline if the first email goes out today
   const plan = [];
   if (today) {
     let d = firstWorkingDay(today, defaults.skipWeekends);
     plan.push(['First email', d]);
-    for (let i = 1; i <= (ownFollowUps && hasOwnFu ? msgCols.length - 1 : fixed); i++) {
+    for (let i = 1; i <= totalFu; i++) {
       d = addWorkingDays(d, gap, defaults.skipWeekends);
-      plan.push([`Follow-up ${i}`, d]);
+      plan.push([`Follow-up ${i}${useOwn ? (msgCols.some((m) => m.step === i + 1) ? ' (from your file)' : ' (from the CRM)') : ''}`, d]);
     }
   }
 
@@ -479,7 +496,7 @@ export default function ImportPage() {
           {mode === 'fresh' && hasOwnFu && !intern && (
             <label className="im-own">
               <input type="checkbox" checked={ownFollowUps} onChange={(e) => setOwnFollowUps(e.target.checked)} />
-              Your file also has {msgCols.length - 1} follow-up column(s). Use those instead of the fixed follow-ups
+              Your file has {ownFu} follow-up column(s). Use them first (a person with an empty one gets the CRM&apos;s), then the CRM&apos;s own follow-ups after them
             </label>
           )}
 

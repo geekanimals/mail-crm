@@ -320,6 +320,43 @@ export function totalSteps(campaign, contact) {
   return n;
 }
 
+/** "followup_1", "Follow up 2", "follow-up 3 body", "FU 2"… -> the follow-up number (1, 2, …); null for other columns */
+export function followUpNo(col) {
+  const m = String(col || '').trim().match(/^(?:follow[\s_-]*up|fu)[\s_-]*(\d{1,2})(?:[\s_-]*(?:body|message|msg|text|mail|email))?$/i);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Uploads before 22 Dec 2026 read only the first email of a sheet: the "followup_1 / followup_2" columns were kept as
+ * plain columns. Put each one in its place as that person's own follow-up, so it goes instead of the CRM's text.
+ * Only empty places are filled (nothing already written is changed); a follow-up already sent is simply not used again.
+ */
+export async function followUpsFromColumns() {
+  const list = await Contact.find({ 'fields.k': { $regex: '^\\s*(follow[\\s_-]*up|fu)[\\s_-]*\\d', $options: 'i' } }).select('messages fields');
+  let people = 0;
+  let filled = 0;
+  for (const c of list) {
+    const own = (c.messages || []).map((m) => ({ subject: m.subject || '', body: m.body || '', day: m.day }));
+    let changed = false;
+    for (const f of c.fields || []) {
+      const n = followUpNo(f.k);
+      const body = String(f.v || '').trim();
+      if (!n || n > 14 || !body || own[n]?.body) continue;
+      while (own.length < n) own.push({ subject: '', body: '', day: own.length * config.intervalDays });
+      own[n] = { subject: '', body, day: n * config.intervalDays };
+      changed = true;
+      filled++;
+    }
+    if (changed) {
+      for (let i = 0; i < own.length; i++) if (!Number.isFinite(own[i].day)) own[i].day = i * config.intervalDays;
+      c.messages = own;
+      await c.save();
+      people++;
+    }
+  }
+  return { people, filled };
+}
+
 export function pickEmail(campaign, contact, step) {
   const own = contact.messages || [];
   if (own[step]?.body) return { subject: own[step].subject, body: own[step].body };
@@ -910,6 +947,11 @@ export function startWorker() {
       if (!(await getSetting('referral_rescan_2026_12_22', false))) {
         console.log('[referrals] replies read again (signature fix):', await rescanReferrals());
         await setSetting('referral_rescan_2026_12_22', true);
+      }
+      // the sheet's own follow-ups (followup_1, followup_2 …) that older uploads kept only as columns
+      if (!(await getSetting('followup_columns_2026_12_22', false))) {
+        console.log('[follow-ups] own follow-ups taken from the sheet columns:', await followUpsFromColumns());
+        await setSetting('followup_columns_2026_12_22', true);
       }
       if ((await getSetting('referral_actions_v', 0)) < 2) {
         console.log('[referrals] questions made for earlier referrals:', await backfillReferrals());
