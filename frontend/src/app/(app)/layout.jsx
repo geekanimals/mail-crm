@@ -28,7 +28,6 @@ const MENU = [
   ['/partners', 'Partners', LuHandshake],
   ['/newsletter', 'Newsletter', LuNewspaper],
   ['/ideas', 'Idea Bucket', LuLightbulb],
-  ['/system-health', 'System health', LuActivity], // every Geek software's bugs (software admin)
   ['/insights', 'Insights', LuTrendingUp], // social media Insights Dashboard (its own area)
   ['/settings', 'Settings', LuSettings],
 ];
@@ -57,6 +56,7 @@ export default function AppLayout({ children }) {
   const [mine, setMine] = useState(null); // a team member with the whole CRM: their position and a link to their portal
   const [intern, setIntern] = useState(false); // HR Intern: Upload leads, Contacts and Team Sheet only
   const access = useMemo(() => ({ intern }), [intern]);
+  const [ops, setOps] = useState(false); // System health: only the software admin's login
 
   useEffect(() => {
     if (!getToken()) {
@@ -74,6 +74,7 @@ export default function AppLayout({ children }) {
         else {
           setUser(r.user);
           if (r.full) setMine({ position: r.position }); // Super Admin / Software Developer / HR: CRM + their own portal
+          setOps(Boolean(r.ops));
         }
       })
       .catch(() => router.replace('/login'));
@@ -196,7 +197,7 @@ export default function AppLayout({ children }) {
           <button className="side-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><LuX /></button>
         </div>
         <nav>
-          {(intern ? INTERN_MENU : MENU).map(([href, label, Icon]) => (
+          {(intern ? INTERN_MENU : ops ? [...MENU.slice(0, -2), ['/system-health', 'System health', LuActivity], ...MENU.slice(-2)] : MENU).map(([href, label, Icon]) => (
             <Link key={href} href={href} onClick={() => setMenuOpen(false)} className={isActive(href) ? 'active' : ''}>
               <span className="nav-ico"><Icon /></span>
               <span className="nav-label">{label}</span>

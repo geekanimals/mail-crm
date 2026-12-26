@@ -1,23 +1,10 @@
 // Issues: every error in Geek CRM goes to the shared Issues feed (kept in Bounty, the same place as Bounty's own),
 // and the System health page in the employee portal reads every software's issues from there.
-// .env: BOUNTY_SUPABASE_URL, BOUNTY_SUPABASE_ANON_KEY (already there for the client-login sync) + OPS_FEED_KEY
+// Goes through Geek Link (bounty-link.js) — the one key between the CRM and Bounty.
 // Never throws: reporting an error must never cause another one.
-const env = (k) => String(process.env[k] || '').trim();
-const URL_ = () => env('BOUNTY_SUPABASE_URL').replace(/\/+$/, '');
-export const opsReady = () => Boolean(URL_() && env('BOUNTY_SUPABASE_ANON_KEY') && env('OPS_FEED_KEY'));
+import { link, linkReady } from './bounty-link.js';
 
-async function rpc(fn, args, timeout = 10000) {
-  const res = await fetch(`${URL_()}/rest/v1/rpc/${fn}`, {
-    method: 'POST',
-    headers: { apikey: env('BOUNTY_SUPABASE_ANON_KEY'), 'Content-Type': 'application/json' }, // public.ops_ext_* (anon can call)
-    body: JSON.stringify({ p_key: env('OPS_FEED_KEY'), ...args }),
-    signal: AbortSignal.timeout(timeout),
-  });
-  const out = await res.json().catch(() => null);
-  if (!res.ok) throw Object.assign(new Error(out?.message || `Issues feed error ${res.status}`), { status: res.status === 401 || res.status === 403 ? 502 : 502 });
-  return out;
-}
-
+export const opsReady = linkReady;
 // the same error from here is sent at most once in 10 minutes (the feed counts repeats itself)
 const sent = new Map();
 const NOISE = /ECONNRESET|socket hang up|EPIPE|aborted|Please log in again/i;
@@ -31,15 +18,15 @@ export function reportError(source, error, details = {}) {
     if (Date.now() - (sent.get(k) || 0) < 600000) return;
     sent.set(k, Date.now());
     if (sent.size > 500) sent.clear();
-    rpc('ops_ext_report', { p_source: String(source).slice(0, 80), p_message: message, p_details: { ...details, server: process.env.NODE_ENV || 'development', at: new Date().toISOString() }, p_title: `Geek CRM error — ${first.slice(0, 140)}` }).catch(() => {});
+    link('issues_report', { source: String(source).slice(0, 80), message, details: { ...details, server: process.env.NODE_ENV || 'development', at: new Date().toISOString() }, title: `Geek CRM error — ${first.slice(0, 140)}` }, { timeout: 10000 }).catch(() => {});
   } catch {
     /* never */
   }
 }
 
-export const opsFeed = (q = {}) =>
-  rpc('ops_ext_feed', { p_project: q.project || null, p_status: q.status || 'open', p_limit: Math.min(Math.max(Number(q.limit) || 50, 1), 200), p_q: q.q || null }, 15000);
-export const opsResolve = (id, note, by) => rpc('ops_ext_resolve', { p_id: Number(id), p_note: note || null, p_by: by || null });
+export const opsFeed = (q = {}) => link('issues_feed', { project: q.project || null, status: q.status || 'open', limit: Math.min(Math.max(Number(q.limit) || 50, 1), 200), q: q.q || null });
+export const opsResolve = (id, note, by) => link('issues_resolve', { id: Number(id), note: note || null, by: by || null });
+export const opsHistory = (id) => link('issues_history', { id: Number(id), limit: 300 });
 
 // every console.error in the CRM (mail server down, sheet sync, Bounty sync, Insights fetch …) is an issue too
 let hooked = false;

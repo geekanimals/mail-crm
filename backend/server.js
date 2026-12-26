@@ -79,6 +79,25 @@ const heavyWrites = (req, res, next) => (req.method === 'GET' ? next() : heavyLi
 app.use(['/api/files', '/api/contacts/import', '/api/contacts/import-continue', '/api/companies/import/google', '/api/settings/run', '/api/settings/test-smtp', '/api/replies/check', '/api/campaigns/:id/start', '/api/insights/uploads', '/api/newsletter/media'], heavyWrites);
 app.use('/api/settings/test-email', testEmailLimit);
 
+// System health: every change from the Team Sheet the CRM could not take (and every sheet sync error) → the Issues feed
+app.use('/api/public/sheet-sync', (req, res, next) => {
+  const send = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      const tab = String(req.body?.tab || '');
+      if (res.statusCode >= 400) reportError('crm-sheet', `Team Sheet sync failed (${res.statusCode}): ${body?.error || 'error'}`, { call: `${req.method} ${req.originalUrl.split('?')[0]}`, tab });
+      for (const x of Array.isArray(body?.results) ? body.results : []) {
+        const why = x.skip || (x.note && x.bad?.length ? x.note : '');
+        if (!why) continue;
+        reportError('crm-sheet', `Team Sheet "${tab}" row ${x.key || x.id || '?'} not saved: ${why}`, { tab, row: x.key || x.id || null, columns: x.bad || null, kind: x.skip ? 'refused' : 'partly saved' });
+      }
+    } catch {
+      /* never block the sheet */
+    }
+    return send(body);
+  };
+  next();
+});
 app.use('/api/public/sheet-sync', sheetSyncRoutes); // the team's Google Sheet (its script, with the shared secret)
 app.use('/api/public/website-lead', websiteLeadLimit, websiteLeadHook); // the website's client form (shared secret, no login)
 app.use('/api/public/agreement', publicLimit, agreementPublic); // the client's "Review & accept" link (no login)

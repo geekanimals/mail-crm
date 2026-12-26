@@ -24,6 +24,7 @@ export default function SystemHealth() {
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(0);
+  const [hist, setHist] = useState({}); // issue id → every time it happened
 
   const load = useCallback(() => {
     api('/api/health', { query: { status, project, q, limit } })
@@ -85,7 +86,10 @@ export default function SystemHealth() {
             const details = Object.entries(a.details || {}).filter(([, v]) => v != null && v !== '');
             return (
               <div key={a.id} className={`sh-item ${a.resolved_at ? 'done' : ''}`}>
-                <button className="sh-head" onClick={() => setOpen(isOpen ? null : a.id)} aria-expanded={isOpen}>
+                <button className="sh-head" onClick={() => {
+                  setOpen(isOpen ? null : a.id);
+                  if (!isOpen && !hist[a.id]) api(`/api/health/${a.id}/history`).then((h) => setHist((x) => ({ ...x, [a.id]: h || [] }))).catch(() => {});
+                }} aria-expanded={isOpen}>
                   <div className="sh-title">
                     <b>{a.title}</b>
                     <div className="sh-chips">
@@ -112,6 +116,18 @@ export default function SystemHealth() {
                       <div className="em-pair"><dt>Times</dt><dd>{a.hits}</dd></div>
                       {a.resolved_at && <div className="em-pair"><dt>Fixed</dt><dd>{when(a.resolved_at)}{a.resolved_note ? ` — ${a.resolved_note}` : ''}</dd></div>}
                     </dl>
+                    <div className="sh-hist">
+                      <b>Every time it happened ({a.hits})</b>
+                      {!hist[a.id] ? <p className="pt-muted">Loading…</p> : hist[a.id].map((h, i) => {
+                        const d = Object.entries(h.details || {}).filter(([k, v]) => v != null && v !== '' && !['at', 'browser', 'server'].includes(k));
+                        return (
+                          <div key={i} className="sh-hrow">
+                            <span>{when(h.at)}</span>
+                            <span>{d.length ? d.map(([k, v]) => `${LABEL[k] || k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : (h.body || '').split('\n')[0]}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
                     {!a.resolved_at && (
                       <div className="em-row"><button className="pt-btn solid" disabled={busy === a.id} onClick={() => fix(a.id)}>{busy === a.id ? '…' : '✓ Mark as fixed'}</button></div>
                     )}
@@ -175,5 +191,10 @@ const css = `
 .sh-body.one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sh-more { display: flex; flex-direction: column; gap: 14px; padding-top: 6px; border-top: 1px solid rgba(148,163,184,.15); }
 .sh-ok { color: #15803d; font-weight: 700; }
+.sh-hist { display: flex; flex-direction: column; gap: 6px; background: #f8fafc; border-radius: 14px; padding: 12px 14px; max-height: 320px; overflow-y: auto; }
+.sh-hist b { font-size: 13px; margin-bottom: 4px; }
+.sh-hrow { display: grid; grid-template-columns: 150px 1fr; gap: 10px; font-size: 12.5px; color: #334155; padding: 4px 0; border-bottom: 1px solid rgba(148,163,184,.15); }
+.sh-hrow span:first-child { color: #64748b; white-space: nowrap; }
+.sh-hrow span:last-child { word-break: break-word; }
 .sh-err { color: #be123c; }
 `;

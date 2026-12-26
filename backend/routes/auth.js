@@ -4,6 +4,7 @@
 // "Continue with Google": only when that Google account's email is a team member's or client's login here.
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { isSoftwareAdmin } from './health.js';
 import jwt from 'jsonwebtoken';
 import { loginLimit } from '../limits.js';
 import { config } from '../config.js';
@@ -133,6 +134,7 @@ router.get('/me', requireAuth, (req, res) =>
     email: req.account?.email,
     intern: isIntern(req.account), // HR Intern: Upload leads + Contacts (view only) + Team Sheet, and their own portal
     full: Boolean(req.full), // a team member with the whole CRM (they also have their own portal)
+    ops: isSoftwareAdmin(req), // System health (every Geek software's bugs): only the software admin's login
     position: req.account ? POSITIONS.find(([k]) => k === req.account.position)?.[1] || '' : '',
     mustChangePassword: Boolean(req.account?.mustChangePassword),
   })
