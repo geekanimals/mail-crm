@@ -116,14 +116,14 @@ export default function People({ overview, team, reload }) {
   const colPick = useColumns('employees', TM_COLS);
   const onCol = colPick.show;
 
-  const startAdd = () => setForm({ name: '', title: '', position: 'employee', email: '', password: makePassword(), employee: blankEmp(), salary: blankSal() });
-  const startEdit = (m) => setForm({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', position: m.position || 'employee', email: m.email, employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
+  const startAdd = () => setForm({ name: '', title: '', position: 'employee', email: '', altEmails: '', password: makePassword(), employee: blankEmp(), salary: blankSal() });
+  const startEdit = (m) => setForm({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', position: m.position || 'employee', email: m.email, altEmails: (m.altEmails || []).join(', '), employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
 
   const save = async (e) => {
     e.preventDefault();
     try {
       if (form._id) {
-        await api(`/api/team/${form._id}`, { method: 'PUT', body: { name: form.name, title: form.title, position: form.position, email: form.email, employee: form.employee, salary: form.salary } });
+        await api(`/api/team/${form._id}`, { method: 'PUT', body: { name: form.name, title: form.title, position: form.position, email: form.email, altEmails: form.altEmails, employee: form.employee, salary: form.salary } });
         notify('Saved');
       } else {
         const u = await api('/api/team', { method: 'POST', body: form });
@@ -236,6 +236,10 @@ export default function People({ overview, team, reload }) {
               </select>
             </label>
             <label className="field">Email (login ID) *<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+            <label className="field">Other login emails
+              <input placeholder="e.g. their personal Gmail — separate with commas" value={form.altEmails || ''} onChange={(e) => setForm({ ...form, altEmails: e.target.value })} />
+              <small className="muted">Same person: signing in with any of these opens this same account, here and on Bounty.</small>
+            </label>
             {!form._id && (
               <label className="field">First password *
                 <span className="tm-pass">
@@ -298,7 +302,7 @@ export default function People({ overview, team, reload }) {
                   return (
                     <tr key={m._id} className={m.active ? '' : 'tm-off'}>
                       <td><div className="tm-who"><Avatar name={m.name} photo={m.photo} size={36} /><div><button className="hr-link" onClick={() => showDetails(m._id)}><b>{m.name}</b></button><small className="tm-sub">{[m.employee?.code, m.title, positionName(m.position)].filter(Boolean).join(' · ')}</small></div></div></td>
-                      {onCol('email') && <td data-label="Email">{m.email}{m.mustChangePassword && <small className="tm-sub">Has not set own password yet</small>}</td>}
+                      {onCol('email') && <td data-label="Email">{m.email}{m.altEmails?.length > 0 && <small className="tm-sub">Also: {m.altEmails.join(', ')}</small>}{m.mustChangePassword && <small className="tm-sub">Has not set own password yet</small>}</td>}
                       {onCol('today') && <td data-label="Today">{t?.onLeave ? <span className="badge paused">On leave</span> : t?.checkIn ? <span className="badge active">In {time(t.checkIn)}{t.checkOut ? ` · out ${time(t.checkOut)}` : ''}</span> : <span className="muted small">Not checked in</span>}</td>}
                       {onCol('tasks') && <td data-label="Open tasks">{t?.openTasks || '—'}</td>}
                       {onCol('login') && <td data-label="Last login">{m.lastLoginAt ? date(m.lastLoginAt) : 'Never'}</td>}

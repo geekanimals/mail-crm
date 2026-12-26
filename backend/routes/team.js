@@ -5,7 +5,7 @@ import { Router } from 'express';
 import { Attendance, HrDocument, HrFile, HrTask, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
 import { UPLOAD_DIR, photoFor, removeFile } from './files.js';
 import { openLifecycleTasks, reassignTask } from '../lifecycle.js';
-import { Company, User, hashPassword, POSITIONS } from '../models.js';
+import { Company, User, hashPassword, POSITIONS, emailsOf } from '../models.js';
 import { positionSyncStatus, sendPosition, syncPositions } from '../position-sync.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
 
@@ -20,6 +20,21 @@ export const strongEnough = (pw) => {
   if (p.length < 8) throw fail(400, 'Password must be at least 8 characters');
   return p;
 };
+
+// the person's other emails (each logs in to the same account here and on Bounty) — none may belong to another login
+async function altEmailsOf(raw, main, selfId) {
+  const list = (Array.isArray(raw) ? raw : String(raw || '').split(/[\s,;]+/)).map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+  const out = [];
+  for (const x of list) {
+    const e = validEmail(x);
+    if (!e) throw fail(400, `${x} is not a valid email`);
+    if (e === main || out.includes(e)) continue;
+    if (await User.exists({ _id: { $ne: selfId }, $or: [{ email: e }, { altEmails: e }] })) throw fail(409, `${e} is already the login of someone else`);
+    out.push(e);
+  }
+  if (out.length > 5) throw fail(400, 'At most 5 other emails');
+  return out;
+}
 
 const positionOf = (v) => (POSITIONS.some(([k]) => k === v) ? v : 'employee');
 
@@ -40,13 +55,15 @@ router.post(
     const name = str(req.body?.name, 80);
     const email = validEmail(req.body?.email);
     if (!name || !email) throw fail(400, 'Name and a valid email are required');
-    if (await User.exists({ email })) throw fail(409, 'This email already has a login');
+    if (await User.exists({ $or: [{ email }, { altEmails: email }] })) throw fail(409, 'This email already has a login');
+    const altEmails = await altEmailsOf(req.body?.altEmails, email, null);
     if (await User.exists({ role: 'team', name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') })) throw fail(409, 'A team member with this name already exists');
     const employee = empFields(req.body?.employee);
     if (employee.code && (await User.exists({ role: 'team', 'employee.code': employee.code }))) throw fail(409, 'This employee ID is already used');
     const u = await User.create({
       name,
       email,
+      altEmails,
       role: 'team',
       title: str(req.body?.title, 100),
       position: positionOf(req.body?.position),
@@ -58,7 +75,7 @@ router.post(
       history: [{ date: employee.joiningDate || todayStr(), text: `Joined${str(req.body?.title, 100) ? ` as ${str(req.body.title, 100)}` : ''}` }],
     });
     res.status(201).json(u);
-    if (u.position !== 'employee') sendPosition(u); // the same position on Bounty
+    if (u.position !== 'employee' || altEmails.length) sendPosition(u); // the same position on Bounty (for every email of this person)
   })
 );
 
@@ -89,7 +106,7 @@ router.put(
     if (!u) throw fail(404, 'Team member not found');
     const old = u.name;
     const oldTitle = u.title;
-    const before = { position: u.position, active: u.active, email: u.email };
+    const before = { position: u.position, active: u.active, email: u.email, emails: emailsOf(u).join(',') };
     const oldGross = (u.salary?.basic || 0) + (u.salary?.hra || 0) + (u.salary?.allowances || 0);
     if (req.body?.name !== undefined && str(req.body.name, 80)) u.name = str(req.body.name, 80);
     if (req.body?.title !== undefined) u.title = str(req.body.title, 100);
@@ -118,8 +135,14 @@ router.put(
     if (req.body?.email !== undefined) {
       const email = validEmail(req.body.email);
       if (!email) throw fail(400, 'Email is not valid');
-      if (email !== u.email && (await User.exists({ email }))) throw fail(409, 'This email already has a login');
+      if (email !== u.email && (await User.exists({ _id: { $ne: u._id }, $or: [{ email }, { altEmails: email }] }))) throw fail(409, 'This email already has a login');
       u.email = email;
+      u.altEmails = (u.altEmails || []).filter((x) => x !== email);
+    }
+    if (req.body?.altEmails !== undefined) {
+      const alt = await altEmailsOf(req.body.altEmails, u.email, u._id);
+      if (alt.join(',') !== (u.altEmails || []).join(',')) u.history.push({ date: todayStr(), text: alt.length ? `Other login emails: ${alt.join(', ')}` : 'Other login emails removed' });
+      u.altEmails = alt;
     }
     if (req.body?.active !== undefined && u.active !== (req.body.active === true)) {
       if (req.body.active !== true) await handOver(req, u);
@@ -131,7 +154,7 @@ router.put(
       u.mustChangePassword = true; // reset by the admin: they choose a new one at the next login
     }
     await u.save();
-    if (u.position !== before.position || u.active !== before.active || u.email !== before.email) sendPosition(u, { oldEmail: before.email }); // the same on Bounty
+    if (u.position !== before.position || u.active !== before.active || emailsOf(u).join(',') !== before.emails) sendPosition(u, { oldEmails: before.emails.split(',') }); // the same on Bounty (every email of this person)
     // renamed: their tasks follow them
     if (old !== u.name) {
       await Company.updateMany({ 'tasks.member': old }, { $set: { 'tasks.$[t].member': u.name } }, { arrayFilters: [{ 't.member': old }] });

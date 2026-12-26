@@ -8,7 +8,7 @@ import { ah, fail, str } from '../utils.js';
 const router = Router();
 // only the login with this email (Google or ID/password) — .env OPS_ADMIN_EMAIL, comma-separated for more than one
 const opsEmails = () => String(process.env.OPS_ADMIN_EMAIL || 'geekymayankonlineventures@gmail.com').toLowerCase().split(',').map((e) => e.trim()).filter(Boolean);
-export const isSoftwareAdmin = (req) => Boolean(req.account?.email && opsEmails().includes(String(req.account.email).toLowerCase()));
+export const isSoftwareAdmin = (req) => [req.account?.email, ...(req.account?.altEmails || [])].some((e) => e && opsEmails().includes(String(e).toLowerCase()));
 
 const only = (req, _res, next) => (isSoftwareAdmin(req) ? next() : next(fail(403, 'Only the software admin can see System health')));
 

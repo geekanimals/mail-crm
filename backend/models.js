@@ -142,6 +142,13 @@ export const POSITIONS = [
 ];
 export const FULL_ACCESS = ['super_admin', 'software_developer', 'hr'];
 export const hasFullAccess = (u) => Boolean(u && u.role === 'team' && FULL_ACCESS.includes(u.position));
+/** every login email of a person: the main one first, then the other emails */
+export const emailsOf = (u) => [...new Set([u?.email, ...(u?.altEmails || [])].filter(Boolean).map((e) => String(e).toLowerCase()))];
+/** the login that owns this email (main or other email) */
+export const userByEmail = (email, extra = {}) => {
+  const e = String(email || '').trim().toLowerCase();
+  return e ? User.findOne({ $or: [{ email: e }, { altEmails: e }], ...extra }) : Promise.resolve(null);
+};
 export const isIntern = (u) => Boolean(u && u.role === 'team' && u.position === 'hr_intern');
 export const User = model(
   'User',
@@ -149,6 +156,8 @@ export const User = model(
     {
       name: { type: String, required: true, trim: true },
       email: { type: String, required: true, unique: true, lowercase: true, trim: true }, // login ID
+      // the same person's other emails (e.g. a personal Gmail): each one logs in to this same account, here and on Bounty
+      altEmails: { type: [String], default: [], index: true },
       role: { type: String, enum: ['team', 'client'], required: true, index: true },
       title: { type: String, default: '' }, // e.g. "Account manager" (team) or the client's designation
       position: { type: String, enum: POSITIONS.map(([k]) => k), default: 'employee' }, // team: what they can open (see POSITIONS)

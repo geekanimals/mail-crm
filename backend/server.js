@@ -9,6 +9,7 @@ process.on('unhandledRejection', (e) => {
 import cors from 'cors';
 import { hookConsole, reportError } from './ops.js';
 import healthRoutes from './routes/health.js';
+import campaignTaskRoutes from './routes/campaign-tasks.js';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
 import { apiLimit, heavyLimit, publicLimit, testEmailLimit, websiteLeadLimit } from './limits.js';
@@ -106,6 +107,7 @@ app.use('/api/portal', requireAuth, portalRoutes); // team members + clients
 app.use('/api/me', requireAuth, meRoutes); // employee portal (team members)
 app.use('/api/files', requireAuth, fileRoutes); // HR files: the admin, or the employee they belong to
 app.use('/api/columns', requireAuth, columnRoutes); // the tick chips above every table: each login's own choice
+app.use('/api/campaign-tasks', requireAuth, campaignTaskRoutes); // Bounty autopilot: my campaign tasks + complaints (HR / software admin)
 app.use('/api/health', requireAuth, healthRoutes); // System health: every software's bugs (software admin) + page errors from any login
 app.use('/api/ideas', requireAuth, ideaRoutes); // Idea Bucket: every login (who sees what is checked inside)
 app.use('/api/deals', requireAuth, dealRoutes);

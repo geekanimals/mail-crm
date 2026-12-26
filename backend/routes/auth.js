@@ -8,7 +8,7 @@ import { isSoftwareAdmin } from './health.js';
 import jwt from 'jsonwebtoken';
 import { loginLimit } from '../limits.js';
 import { config } from '../config.js';
-import { POSITIONS, User, checkPassword, hasFullAccess, hashPassword, isIntern } from '../models.js';
+import { POSITIONS, User, checkPassword, hasFullAccess, hashPassword, isIntern, userByEmail } from '../models.js';
 import { bountyChangePassword, bountySignIn } from '../bounty.js';
 
 const router = Router();
@@ -26,7 +26,7 @@ router.post('/login', loginLimit, async (req, res, next) => {
     if (config.insightsUser && same(username, config.insightsUser) & same(password, config.insightsPass)) {
       return res.json({ token: sign({ sub: config.insightsUser, role: 'insights' }), user: config.insightsUser, role: 'insights' });
     }
-    const user = username.includes('@') ? await User.findOne({ email: username.toLowerCase() }) : null;
+    const user = username.includes('@') ? await userByEmail(username) : null; // main or other email
     let ok = checkPassword(password, user?.passwordHash || DUMMY); // always check, so timing gives nothing away
     // a client whose login is synced with Bounty may have changed the password there: accept it and keep both in step
     if (!ok && user?.active && user.role === 'client' && user.bountyMemberId && password && (await bountySignIn(user.email, password).catch(() => null))) {
@@ -63,7 +63,7 @@ router.post('/google', googleLimit, async (req, res, next) => {
       Number(g.exp) * 1000 > Date.now();
     if (!valid) return res.status(401).json({ error: 'Google sign-in failed. Try again.' });
     const email = String(g.email || '').toLowerCase();
-    const user = await User.findOne({ email, role: { $in: ['team', 'client'] } });
+    const user = await userByEmail(email, { role: { $in: ['team', 'client'] } }); // main or other email
     if (!user || !user.active) return res.status(403).json({ error: `${email} is not registered in Geek CRM. Ask the admin to add this email, or sign in with your ID and password.` });
     user.lastLoginAt = new Date();
     await user.save();

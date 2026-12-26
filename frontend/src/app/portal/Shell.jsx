@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
-  LuActivity, LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
+  LuActivity, LuBriefcase, LuClipboardCheck, LuShieldAlert, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
 } from 'react-icons/lu';
 import { Avatar } from '@/lib/hr';
 import { api } from '@/lib/api';
@@ -17,6 +17,7 @@ export const NAV = [
     items: [
       ['needs', 'Needs you', LuInbox, 'Meetings to answer: how did they go?'],
       ['tasks', 'Tasks', LuListChecks, 'Work given to you'],
+      ['campaign_tasks', 'Campaign tasks', LuClipboardCheck, 'Bounty campaign steps you must finish today'],
       ['attendance', 'Attendance', LuClock, 'Check-in, check-out and your month'],
       ['leaves', 'Leaves', LuCalendarDays, 'Apply for leave and see your balance'],
       ['report', 'Weekly report', LuFileText, 'Tell the team what you did this week'],
@@ -36,16 +37,18 @@ export const NAV = [
   },
 ];
 // HR pages that open inside the portal (the others open the CRM's Employees page)
-export const HR_TABS = [['hr_onboarding', 'Joining & Exit', LuListChecks, 'Start joinings and exits and tick their checklists']];
+export const HR_TABS = [['hr_onboarding', 'Joining & Exit', LuListChecks, 'Start joinings and exits and tick their checklists'], ['complaints', 'Complaints', LuShieldAlert, 'Campaign tasks not done 2 days after the deadline']];
 // software admin (Software Developer / Super Admin): every Geek software's bugs
-export const DEV_TABS = [['health', 'System health', LuActivity, 'Every bug in Bounty, Geek CRM and the other software']];
+export const DEV_TABS = [['health', 'System health', LuActivity, 'Every bug in Bounty, Geek CRM and the other software'], ['complaints', 'Complaints', LuShieldAlert, 'Campaign tasks not done 2 days after the deadline']];
 const ALL = [...NAV.flatMap((g) => g.items), ...HR_TABS, ...DEV_TABS];
+const COUNT = { health: 'devOpen', complaints: 'compOpen', campaign_tasks: 'campMine' };
 const BOTTOM = ['home', 'tasks', 'attendance', 'leaves'];
 
 // HR only: everyone's attendance, requests and records (the CRM's Employees page). [tab, label, icon, what waits]
 const HR_LINKS = [
   ['people', 'All employees', LuUsers],
   ['hr_onboarding', 'Joining & Exit', LuListChecks, 'checklistsLate'],
+  ['complaints', 'Complaints', LuShieldAlert, 'compOpen'],
   ['attendance', 'Team attendance', LuClock, 'pendingFixes'],
   ['leaves', 'Leave requests', LuCalendarDays, 'pendingLeaves'],
   ['reports', 'Weekly reports', LuFileText],
@@ -58,8 +61,11 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
   useEffect(() => {
     if (me.hr) api('/api/hr/overview').then((d) => setWaiting((w) => ({ ...w, ...d, checklistsLate: d.checklists?.late || 0 }))).catch(() => {});
     if (me.dev) api('/api/health', { query: { limit: 1 } }).then((d) => setWaiting((w) => ({ ...w, devOpen: d.open || 0 }))).catch(() => {});
+    // Bounty autopilot: my campaign steps for today (only the campaign team — Bounty managers / executives); HR / software admin: open complaints
+    api('/api/campaign-tasks/mine').then((d) => setWaiting((w) => ({ ...w, campMine: d.mine || 0, campStaff: ['manager', 'own'].includes(d.scope) }))).catch(() => {});
+    if (me.dev || me.hr) api('/api/campaign-tasks/complaints').then((d) => setWaiting((w) => ({ ...w, compOpen: d.open || 0 }))).catch(() => {});
   }, [me.hr, me.dev]);
-  const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0));
+  const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0) && (k !== 'campaign_tasks' || waiting.campStaff));
   const current = ALL.find(([k]) => k === tab) || ALL[0];
   const go = (k) => {
     setTab(k);
@@ -101,7 +107,7 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
                 <span className="es-glabel">{g.group}</span>
                 {list.map(([k, label, I]) => (
                   <button key={k} className={`es-link ${tab === k ? 'on' : ''}`} onClick={() => go(k)} title={label}>
-                    <I /> <span>{label}</span>
+                    <I /> <span>{label}{waiting[COUNT[k]] > 0 ? ` (${waiting[COUNT[k]]})` : ''}</span>
                   </button>
                 ))}
               </div>
@@ -112,7 +118,7 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
               <span className="es-glabel">Software</span>
               {DEV_TABS.map(([k, label, I]) => (
                 <button key={k} className={`es-link ${tab === k ? 'on' : ''}`} onClick={() => go(k)} title={label}>
-                  <I /> <span>{label}{waiting.devOpen > 0 ? ` (${waiting.devOpen})` : ''}</span>
+                  <I /> <span>{label}{waiting[COUNT[k]] > 0 ? ` (${waiting[COUNT[k]]})` : ''}</span>
                 </button>
               ))}
             </div>
@@ -171,6 +177,12 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
             <span className="es-titleicon"><Icon /></span>
             <div><h1>{current[1]}</h1><p>{current[3]}</p></div>
           </div>
+          {waiting.campStaff && waiting.campMine > 0 && tab !== 'campaign_tasks' && (
+            <button className="es-taskbar" onClick={() => go('campaign_tasks')}>
+              <span>You have <b>{waiting.campMine}</b> Bounty campaign task{waiting.campMine === 1 ? '' : 's'} to finish today — move the creators and update the sheet.</span>
+              <b>Open →</b>
+            </button>
+          )}
           {children}
         </div>
       </div>
@@ -228,6 +240,7 @@ a.es-link { text-decoration: none; }
 .es-topleft b { display: block; font-size: 18px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .es-toplogo { display: none; width: 38px; height: 38px; border-radius: 12px; background: #fff; box-shadow: 0 6px 14px rgba(50,193,223,.25); }
 .es-topme { border: 0; background: none; padding: 0; cursor: pointer; }
+.es-taskbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; width: 100%; padding: 14px 18px; border-radius: 14px; border: 1px solid #ecd29a; background: #fff4da; color: #5c4300; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
 .es-content { padding: 26px 0 48px; display: flex; flex-direction: column; gap: 18px; } /* full width, lined up with the top bar */
 @media (min-width: 1800px) { .es-main { max-width: 1640px; } } /* very wide screens: keep lines readable */
 .es-title { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }

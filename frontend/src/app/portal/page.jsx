@@ -9,6 +9,7 @@ import { api, date, getToken, notify, setRole, setToken } from '@/lib/api';
 import { Attendance, Documents, Home, Leaves, PasswordForm, Payslips, Profile, Report, Targets, Tasks, emCss } from './Employee';
 import Shell from './Shell';
 import SystemHealth from './SystemHealth';
+import CampaignTasks from './CampaignTasks';
 import Checklists from '../(app)/team/Checklists';
 import IdeaBucket from '@/lib/ideas';
 import { TeamWebsiteForms } from '@/lib/website-forms';
@@ -115,6 +116,8 @@ export default function PortalPage() {
           {tab === 'needs' && <NeedsYou admin={false} onCount={setNeeds} />}
           {tab === 'hr_onboarding' && me.hr && <Checklists portal />}
           {tab === 'health' && me.dev && <SystemHealth />}
+          {tab === 'campaign_tasks' && <CampaignTasks mode="mine" />}
+          {tab === 'complaints' && (me.dev || me.hr) && <CampaignTasks mode="complaints" />}
           {tab === 'profile' && <Profile onPhoto={(photo) => setData((d) => ({ ...d, me: { ...d.me, photo } }))} />}
           {tab === 'accounts' && (
             <>

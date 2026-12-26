@@ -7,8 +7,11 @@
 // First sync: the CRM wins where its position was chosen by hand; elsewhere the CRM takes Bounty's.
 // After that the latest change wins (each side's change is noticed against the last agreed position).
 // Bounty team people with no CRM login are only listed (the admin decides whether to add them).
-import { POSITIONS, User, getSetting, setSetting } from './models.js';
+// One person may have several emails (main + other emails): every one of them gets the same position on Bounty,
+// and Bounty is told they are one person (their campaigns, tasks and complaints are shared — Geek Link team_people).
+import { POSITIONS, User, emailsOf, getSetting, setSetting } from './models.js';
 import { bountyReady, bountyStaffList, bountyStaffSet } from './bounty.js';
+import { link, linkReady } from './bounty-link.js';
 
 const FULL = ['super_admin', 'software_developer', 'hr'];
 const EVERY_MIN = 5;
@@ -35,7 +38,9 @@ async function runSync() {
   const users = await User.find({ role: 'team' });
   const out = { at: new Date(), pushed: [], pulled: [], errors: [] };
   for (const u of users) {
-    const b = onBounty.get(u.email)?.position || 'none';
+    const mails = emailsOf(u);
+    // Bounty's position for this person: their main email's account, else the first other email that is on Bounty
+    const b = onBounty.get(u.email)?.position || mails.map((e) => onBounty.get(e)?.position).find((x) => x && x !== 'none') || 'none';
     const want = toBounty(u);
     let action = null;
     if (!u.active) action = b !== 'none' ? 'push' : null; // login turned off: no Bounty access either
@@ -55,26 +60,43 @@ async function runSync() {
         u.bountyPosition = b;
         out.pulled.push({ email: u.email, position: next });
       } else if (u.bountyPosition !== b) u.bountyPosition = b;
+      // the other emails: same position as the person (only accounts that already exist on Bounty — none is made for them)
+      const pos = toBounty(u);
+      for (const e of mails.slice(1)) {
+        const cur = onBounty.get(e)?.position || 'none';
+        if (cur !== pos && onBounty.has(e)) { await bountyStaffSet({ email: e, name: u.name, position: pos }, list); out.pushed.push({ email: e, position: pos }); }
+      }
       if (u.isModified()) await u.save();
     } catch (e) {
       out.errors.push({ email: u.email, error: e.message });
     }
   }
-  const inCrm = new Set(users.map((u) => u.email));
+  const inCrm = new Set(users.flatMap((u) => emailsOf(u)));
+  await tellBountyPeople(users);
   out.bountyOnly = list.filter((r) => r.position !== 'none' && !inCrm.has(r.email)).map(({ email, name, position }) => ({ email, name, position }));
   await setSetting('positionSync', { ...out, pushed: out.pushed.length, pulled: out.pulled.length });
   if (out.pushed.length || out.pulled.length || out.errors.length) console.log(`[positions] Bounty sync: ${out.pushed.length} sent, ${out.pulled.length} taken, ${out.errors.length} errors`);
   return out;
 }
 
+/** Bounty: which accounts are the same person (people with more than one email) */
+async function tellBountyPeople(users) {
+  if (!linkReady()) return;
+  const people = users.filter((u) => u.active && emailsOf(u).length > 1).map((u) => ({ emails: emailsOf(u), name: u.name }));
+  try { await link('team_people', { people }); } catch (e) { console.error('[positions] could not send people to Bounty:', e.message); }
+}
+
 /** a position / login change in the CRM: send it to Bounty now (if it fails, the next check sends it) */
-export async function sendPosition(u, { oldEmail } = {}) {
+export async function sendPosition(u, { oldEmail, oldEmails } = {}) {
   if (!bountyReady()) return;
   try {
     const list = await bountyStaffList();
-    if (oldEmail && oldEmail !== u.email) await bountyStaffSet({ email: oldEmail, position: 'none' }, list);
+    const mails = emailsOf(u);
+    for (const e of [oldEmail, ...(oldEmails || [])].filter(Boolean)) if (!mails.includes(e)) await bountyStaffSet({ email: e, position: 'none' }, list); // an email that is not theirs any more
     const now = await bountyStaffSet({ email: u.email, name: u.name, position: toBounty(u) }, list);
+    for (const e of mails.slice(1)) if (list.some((r) => r.email === e)) await bountyStaffSet({ email: e, name: u.name, position: toBounty(u) }, list); // only accounts that exist on Bounty
     await User.updateOne({ _id: u._id }, { $set: { bountyPosition: now } });
+    await tellBountyPeople(await User.find({ role: 'team' }));
   } catch (e) {
     console.error(`[positions] could not send ${u.email} to Bounty:`, e.message);
   }
