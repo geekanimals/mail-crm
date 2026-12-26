@@ -32,11 +32,50 @@ export function syncPositions() {
   return running;
 }
 
+// changes made on Bounty's Team page (other login emails, Switch off / on): take them first, then say they are taken
+async function takeBountyChanges(out) {
+  if (!linkReady()) return;
+  const changes = await link('team_people_pending', {}).catch((e) => { out.errors.push({ email: '(Bounty changes)', error: e.message }); return []; });
+  if (!Array.isArray(changes) || !changes.length) return;
+  const ids = [];
+  let until = null;
+  for (const c of changes) {
+    const emails = [...new Set((c.emails || []).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))];
+    const u = emails.length ? await User.findOne({ role: 'team', $or: [{ email: { $in: emails } }, { altEmails: { $in: emails } }] }) : null;
+    if (u) {
+      // other emails: every email from Bounty except the CRM login itself and any email that is someone else's login here
+      const alt = [];
+      for (const e of emails) {
+        if (e === u.email || alt.includes(e)) continue;
+        if (await User.exists({ _id: { $ne: u._id }, $or: [{ email: e }, { altEmails: e }] })) continue;
+        alt.push(e);
+      }
+      if (alt.join(',') !== (u.altEmails || []).join(',')) {
+        u.history.push({ date: today(), text: alt.length ? `Other login emails: ${alt.join(', ')} (changed on Bounty)` : 'Other login emails removed (changed on Bounty)' });
+        u.altEmails = alt;
+      }
+      if (c.active === false && u.active) {
+        u.active = false; // switched off on Bounty: no login here either
+        u.history.push({ date: today(), text: 'Deactivated — switched off on Bounty (login turned off everywhere)' });
+      } else if (c.active === true && !u.active) {
+        u.active = true;
+        u.history.push({ date: today(), text: 'Activated again — switched on on Bounty' });
+      }
+      if (u.isModified()) { await u.save(); out.pulled.push({ email: u.email, change: 'bounty team page' }); }
+    }
+    ids.push(c.member_id);
+    if (!until || c.at > until) until = c.at;
+  }
+  await link('team_people_ack', { ids, until }).catch((e) => out.errors.push({ email: '(Bounty changes)', error: e.message }));
+}
+
 async function runSync() {
+  const pre = { pulled: [], errors: [] };
+  await takeBountyChanges(pre);
   const list = await bountyStaffList();
   const onBounty = new Map(list.map((r) => [r.email, r]));
   const users = await User.find({ role: 'team' });
-  const out = { at: new Date(), pushed: [], pulled: [], errors: [] };
+  const out = { at: new Date(), pushed: [], pulled: [...pre.pulled], errors: [...pre.errors] };
   for (const u of users) {
     const mails = emailsOf(u);
     // Bounty's position for this person: their main email's account, else the first other email that is on Bounty
