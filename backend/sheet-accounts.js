@@ -274,7 +274,7 @@ export async function applyAccountLine(r) {
     const gst = val('GST Certificate/ Number', 20).toUpperCase().replace(/\s/g, '');
     if (gst !== (c.billing?.gst || '')) {
       if (!gst || /^\d{2}[A-Z0-9]{13}$/.test(gst)) (c.billing = { ...(c.billing?.toObject?.() || c.billing || {}), gst }), changes++;
-      else notes.push(`"${gst}" is not a GST number (15 characters)`);
+      else notes.push(['GST Certificate/ Number', `"${gst}" is not a GST number (15 characters)`]);
     }
   }
   if (changes) await c.save();
@@ -298,11 +298,11 @@ export async function applyAccountLine(r) {
   if (has('Estimate No.')) {
     const number = val('Estimate No.', 40).toUpperCase();
     if (number && est && number !== est.number) {
-      if (await ClientDoc.exists({ kind: 'estimate', number, _id: { $ne: est._id } })) notes.push(`${number} is already used by another estimate`);
+      if (await ClientDoc.exists({ kind: 'estimate', number, _id: { $ne: est._id } })) notes.push(['Estimate No.', `${number} is already used by another estimate`]);
       else (est.number = number), (estChanged = true);
     } else if (number && !est) {
       const other = await ClientDoc.findOne({ kind: 'estimate', number });
-      if (other) notes.push(`${number} is already used by another estimate`);
+      if (other) notes.push(['Estimate No.', `${number} is already used by another estimate`]);
       else {
         // made from what the row says (an estimate with no number on the deal becomes this bill)
         const basic = num(has('Basic Amount') ? v['Basic Amount'] : dest?.basic);
@@ -379,7 +379,7 @@ export async function applyAccountLine(r) {
   if (!inv && invCols.some((k) => val(k))) {
     const no = val('Invoice No', 60).toUpperCase();
     const twin = no ? deal.documents.find((x) => isInvoice(x) && invKey(x.number) === invKey(no)) : null;
-    if (twin) notes.push(`Invoice ${no} is already on another row of ${c.brand || c.name}`);
+    if (twin) notes.push(['Invoice No', `Invoice ${no} is already on another row of ${c.brand || c.name}`]);
     else {
       deal.documents.push({ kind: /advance/i.test(val('Status')) ? 'invoice_advance' : 'invoice_final', name: no ? `Invoice ${no}` : 'Tax invoice', number: no, client: c.billing?.legalName || c.name, campaign, campaignType: ctype, doc: est ? String(est._id) : undefined, note: 'Added in the team sheet', by: 'Team sheet' });
       inv = deal.documents[deal.documents.length - 1];
@@ -393,7 +393,7 @@ export async function applyAccountLine(r) {
     if (has('Invoice Date') && parseDay(v['Invoice Date'])) set('date', parseDay(v['Invoice Date']));
     if (has('Invoice No') && val('Invoice No', 60).toUpperCase() !== (inv.number || '')) {
       const no = val('Invoice No', 60).toUpperCase();
-      if (no && deal.documents.some((x) => isInvoice(x) && String(x._id) !== String(inv._id) && invKey(x.number) === invKey(no))) notes.push(`Invoice ${no} is already on another row`);
+      if (no && deal.documents.some((x) => isInvoice(x) && String(x._id) !== String(inv._id) && invKey(x.number) === invKey(no))) notes.push(['Invoice No', `Invoice ${no} is already on another row`]);
       else set('number', no), no && set('name', `Invoice ${no}`);
     }
     if (has('Invoice Link')) set('link', val('Invoice Link', 500));
@@ -408,7 +408,7 @@ export async function applyAccountLine(r) {
   if (has('AMOUNT RCVD')) {
     const want = num(v['AMOUNT RCVD']);
     if (!inv) {
-      if (want) notes.push('AMOUNT RCVD needs the Invoice No first (the money is kept against the invoice)');
+      if (want) notes.push(['AMOUNT RCVD', 'AMOUNT RCVD needs the Invoice No first (the money is kept against the invoice)']);
     } else {
       const now = (line?.inv && String(line.inv._id) === String(inv._id) ? line.payments || [] : paidFor(deal, inv)).reduce((n, x) => n + (Number(x.amount) || 0), 0);
       if (want > now + 0.5) {
@@ -417,7 +417,7 @@ export async function applyAccountLine(r) {
         deal.payments.push({ kind, amount, date: today(), reference: str(`Invoice ${inv.number || ''} · from the team sheet`, 120), by: 'Team sheet' });
         deal.timeline.push({ by: 'Team sheet', text: `Payment of ₹${amount.toLocaleString('en-IN')} received for invoice ${inv.number || ''} — typed in the team sheet` });
         dealChanged = true;
-      } else if (want < now - 0.5) notes.push(`AMOUNT RCVD: the CRM has ₹${Math.round(now).toLocaleString('en-IN')} received. A payment is taken off on the account's page in the CRM, not here.`);
+      } else if (want < now - 0.5) notes.push(['AMOUNT RCVD', `The CRM has ₹${Math.round(now).toLocaleString('en-IN')} received. A payment is taken off on the account's page in the CRM, not here.`]);
     }
   }
 
@@ -447,7 +447,7 @@ export async function applyAccountLine(r) {
   if (has('Email ID') || has('SPOC Person') || has('Mobile No')) {
     const typed = has('Email ID') ? str(v['Email ID'], 200) : '';
     const email = typed ? validEmail(typed.replace(/\s/g, '')) : '';
-    if (typed && !email) notes.push(`"${typed}" is not an email address`);
+    if (typed && !email) notes.push(['Email ID', `"${typed}" is not an email address`]);
     const curEmail = line ? lineSpoc(line) : '';
     let p = email ? await Contact.findOne({ email }) : curEmail ? await Contact.findOne({ email: curEmail.toLowerCase() }) : null;
     if (!p && !email && !curEmail) {
@@ -484,7 +484,7 @@ export async function applyAccountLine(r) {
   const id = mine?.id || lineId || `a:${cid}:c:${cid}`;
   const res = { id, changed: changes };
   if (r.id && id !== r.id) res.moved = true;
-  if (notes.length) res.note = notes.join('\n');
+  if (notes.length) (res.note = [...new Set(notes.map((n) => n[1]))].join('\n')), (res.bad = [...new Set(notes.map((n) => n[0]))]);
   return res;
 }
 

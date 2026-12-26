@@ -32,6 +32,11 @@ var HIDDEN = ['Last Updated', 'CRM ID', 'Order', 'Edited'];
 var TIME_LIMIT_MS = 5 * 60 * 1000;
 var STORE = '_CRM sync (do not edit)'; // hidden tab: what each row looked like at the last sync
 var MAX_CELLS = 400; // cells written per tab in one sync (the rest in the next one)
+var LOG = 'Not saved'; // every change the CRM did not take, with the reason (lines are never deleted by the script)
+var LOG_HEAD = ['When', 'Tab', 'Row', 'Column', 'Typed in the sheet', 'Why it was not saved', 'The CRM has', 'Status', 'Key'];
+var RED = '#f4b6b6'; // a cell the CRM did not take
+var LOGQ = []; // what goes in the Not saved tab at the end of this run
+var FRESH = []; // new lines this run that only the sheet sees (sent to the CRM's System health)
 
 /* ---------------- menu + setup ---------------- */
 function onOpen() {
@@ -41,7 +46,19 @@ function onOpen() {
     .addItem('Put rows in order', 'sortRows')
     .addItem('Set up', 'setup')
     .addItem('Sync status', 'showStatus')
+    .addItem('Not saved changes', 'showNotSaved')
     .addToUi();
+  // changes that did not reach the CRM: said as soon as the sheet opens
+  try {
+    var n = openCount_(SpreadsheetApp.getActive());
+    if (n) SpreadsheetApp.getUi().alert('Geek CRM', n + (n === 1 ? ' change was' : ' changes were') + ' not saved in the CRM.\n\nThose cells are red (point at a cell to see why). Fix the cell and it is saved by itself.\nThe list is in the "' + LOG + '" tab.', SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (e) {}
+}
+function showNotSaved() {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName(LOG);
+  if (sh) ss.setActiveSheet(sh);
+  else SpreadsheetApp.getUi().alert('Nothing has failed to save so far.');
 }
 
 function setup() {
@@ -75,7 +92,8 @@ function setup() {
     ScriptApp.deleteTrigger(tr);
   });
   ScriptApp.newTrigger('sync').timeBased().everyMinutes(5).create();
-  ui.alert('Set up done. The first sync brings every lead, website lead, opportunity and account from the CRM (a few minutes for the big tabs). Starting it now.');
+  ScriptApp.newTrigger('onEditSync').forSpreadsheet(ss).onEdit().create(); // an edited row goes to the CRM at once
+  ui.alert('Set up done. The first sync brings every lead, website lead, opportunity and account from the CRM (a few minutes for the big tabs). Starting it now.\n\nFrom now on an edited row is sent to the CRM within seconds, and a message at the bottom right says if it was saved. A cell the CRM does not take turns red and keeps what was typed.');
   sync();
 }
 
@@ -162,9 +180,14 @@ function sync() {
   var log = [];
   var ss = SpreadsheetApp.getActive();
   var store = null;
+  LOGQ = [];
+  FRESH = [];
   try {
     if (!props.getProperty('CRM_URL') || !props.getProperty('SECRET')) throw new Error('Not set up: use Geek CRM > Set up');
     var cfg = api_('get', '/tabs');
+    try {
+      CacheService.getScriptCache().put('CFG', JSON.stringify(cfg), 21600);
+    } catch (e) {}
     var laid = newLayout_(ss, cfg);
     if (laid) log.push(laid);
     props.setProperty('TABS', JSON.stringify(cfg.tabs.map(function (t) { return t.name; })));
@@ -189,6 +212,8 @@ function sync() {
     });
     storeWrite_(ss, store);
     store = null;
+    var open = logFlush_(ss);
+    if (open) log.push(open + ' changes not saved in the CRM (red cells, list in the "' + LOG + '" tab)');
     if (rulesDue) props.setProperty('RULES_AT', String(Date.now()));
     var shared = share_();
     if (shared) log.push(shared);
@@ -198,9 +223,18 @@ function sync() {
       props.setProperty('DRIVE_AT', String(Date.now()));
     }
     props.setProperty('LAST_RESULT', log.join('\n'));
+    try {
+      api_('post', '/health', { notSaved: open, result: log.join('\n').slice(0, 1900), issues: FRESH.slice(0, 50) });
+    } catch (e) {}
   } catch (err) {
     props.setProperty('LAST_RESULT', 'Stopped: ' + err.message);
     if (store) storeWrite_(ss, store); // what was done so far is remembered
+    try {
+      logFlush_(ss);
+    } catch (e) {}
+    try {
+      api_('post', '/health', { notSaved: openCount_(ss), result: 'Stopped: ' + err.message });
+    } catch (e) {}
   } finally {
     props.setProperty('LAST_RUN', new Date().toString());
     lock.releaseLock();
@@ -309,7 +343,9 @@ function ownIds_(sh, t, tab, store) {
 }
 
 /** cells changed in the tab since the last sync (and new rows) go to the CRM */
-function push_(sh, t, props, store, sent) {
+function push_(sh, t, props, store, sent, opts) {
+  opts = opts || {};
+  sent.res = sent.res || {};
   var tab = readTab_(sh, t);
   var ci = tab.ci;
   var gap = missing_(t, ci);
@@ -324,6 +360,7 @@ function push_(sh, t, props, store, sent) {
   var rows = [];
   tab.rows.forEach(function (r) {
     var values = {};
+    if (opts.only && !opts.only[r.row]) return;
     if (r.id) {
       sent.cells[r.id] = r.cells;
       var known = store.rows[t.name + '|' + r.id];
@@ -341,7 +378,7 @@ function push_(sh, t, props, store, sent) {
       if (!Object.keys(values).length) return;
       sent.tried[r.id] = values;
       rows.push({ key: r.row, id: r.id, cells: true, values: values, editedAt: new Date().toISOString() });
-    } else if (r.filled) {
+    } else if (r.filled && !opts.only) {
       var sr = r.cells['Sr. No'] || '';
       r.look = look_(r.cells);
       if (last.done[r.look]) {
@@ -370,6 +407,22 @@ function push_(sh, t, props, store, sent) {
     keep();
     return waits ? waits + ' new rows wait for the next sync' : 'nothing new';
   }
+  // changed in the sheet AND in the CRM since the last sync: the sheet's value is kept, the CRM's one is written down
+  if (rows.some(function (r) { return r.id; })) {
+    var now = {};
+    try {
+      api_('get', '/rows?tab=' + encodeURIComponent(t.name)).rows.forEach(function (x) { now[x.id] = x.values; });
+    } catch (e) {}
+    rows.forEach(function (r) {
+      var known = r.id && store.rows[t.name + '|' + r.id];
+      if (!known || !now[r.id]) return;
+      Object.keys(r.values).forEach(function (h) {
+        var crm = canon_(now[r.id][h]);
+        var b = known.b[h] || '';
+        if (crm !== b && crm !== r.values[h] && loose_(crm) !== loose_(b) && !(known.w && known.w[h] === crm)) LOGQ.push({ op: 'info', key: t.name + '|' + r.id + '|' + h, tab: t.name, row: rowLabel_(t, tab.rows.filter(function (o) { return o.id === r.id; })[0] || { cells: r.values }), col: label_(h), typed: r.values[h], why: 'Changed in the sheet and in the CRM at the same time. The sheet\'s value was kept; the CRM had the value on the right.', crm: crm });
+      });
+    });
+  }
   var changed = 0, noted = 0;
   for (var s = 0; s < rows.length; s += 100) {
     var part = rows.slice(s, s + 100);
@@ -379,8 +432,10 @@ function push_(sh, t, props, store, sent) {
       var msg = x.skip || x.note || '';
       if (msg) noted++;
       if (x.changed) changed++;
+      sent.res[r.key] = { msg: msg, id: x.id || r.id, changed: !!x.changed };
       if (r.id) {
-        if (msg) sent.held[r.id] = { cols: Object.keys(r.values), msg: msg }; // stays in the sheet as typed, and is tried again
+        // stays in the sheet as typed (only the cells the reason is about, when the CRM says which), and is tried again
+        if (msg) sent.held[r.id] = { cols: x.bad && x.bad.length ? x.bad : Object.keys(r.values), msg: msg };
         if (x.id && x.id !== r.id && !tab.rows.some(function (o) { return o.id === x.id; })) {
           // the CRM keeps this row under another id now (e.g. an estimate number typed on a campaign row)
           sh.getRange(r.key, ci['CRM ID'] + 1).setValue(x.id);
@@ -395,12 +450,16 @@ function push_(sh, t, props, store, sent) {
         tab.rows.push({ id: x.id, row: r.key, cells: r.values });
         sent.made[x.id] = { made: x.made !== false, look: r.look };
         sh.getRange(r.key, ci['CRM ID'] + 1).setValue(x.id);
-        sh.getRange(r.key, kc + 1).clearNote();
+        var kcell = sh.getRange(r.key, kc + 1);
+        kcell.clearNote();
+        if (isRed_(kcell)) kcell.setBackground(null);
+        LOGQ.push({ op: 'saved', key: t.name + '|row:' + r.key });
         sent.cells[x.id] = r.values;
         if (msg) sent.held[x.id] = { cols: cols, msg: msg };
       } else if (msg) {
         next.done[r.look] = 1;
-        sh.getRange(r.key, kc + 1).setNote(msg);
+        sh.getRange(r.key, kc + 1).setNote('Not saved in the CRM: ' + msg + '\n(This row keeps what you typed. Fix it and it is sent again.)').setBackground(RED);
+        LOGQ.push({ op: 'open', key: t.name + '|row:' + r.key, tab: t.name, row: 'New row ' + r.key, col: label_(t.key || 'Email'), typed: r.values[t.key] || '', why: msg, crm: '' });
       } // a new row the CRM could not take: it stays, with the reason
     });
   }
@@ -423,7 +482,6 @@ function pull_(sh, t, store, sent) {
   var crm = {};
   var wrote = {}; // cells written now, read once more at the end
   var written = 0, waiting = 0, shown = 0;
-  var noteCol = ci['Status'] !== undefined ? ci['Status'] : keyCol_(t, ci);
 
   res.rows.forEach(function (x) {
     crm[x.id] = x;
@@ -435,7 +493,7 @@ function pull_(sh, t, store, sent) {
     var held = sent.held[x.id];
     var tried = sent.tried[x.id];
     var first = !store.rows[key];
-    var kept = []; // what the CRM has instead of what was typed
+    var red = {}; // cells the CRM did not take: they keep what was typed, marked, with the reason
     var base = {};
     var shape = {};
     var still = null; // the row is the same one, with the same cells, as a moment ago (checked once, just before writing)
@@ -444,7 +502,13 @@ function pull_(sh, t, store, sent) {
       var now = r.cells[h];
       var old = known.b[h] !== undefined ? known.b[h] : null;
       if (was[h] !== undefined && now !== was[h]) base[h] = was[h]; // typed while this sync was running: sent next time
-      else if (held && held.cols.indexOf(h) >= 0 && now !== want) base[h] = old !== null ? old : want; // not taken by the CRM: stays
+      else if (held && held.cols.indexOf(h) >= 0 && now !== want) {
+        base[h] = old !== null ? old : want; // not taken by the CRM: stays as typed (and is tried again in each sync)
+        red[h] = held.msg;
+      } else if (tried && tried[h] !== undefined && tried[h] === now && now !== want && loose_(now) !== loose_(want) && !(known.w && known.w[h] === want)) {
+        base[h] = old !== null ? old : want; // the CRM kept its own value without saying why: what was typed stays
+        red[h] = 'The CRM kept "' + want.slice(0, 200) + '" and did not take what was typed here.';
+      }
       else if (now === want) base[h] = want;
       else if (known.w && known.w[h] === want && now === old) (base[h] = now), (shape[h] = want); // Google shows it its own way
       else if (first && now !== '' && want === '' && !(tried && tried[h] !== undefined) && (t.readOnly || []).indexOf(h) < 0) base[h] = ''; // typed before this script came: sent next time
@@ -459,18 +523,16 @@ function pull_(sh, t, store, sent) {
           base[h] = want;
           (wrote[x.id] = wrote[x.id] || []).push(h);
           written++;
-          if (tried && tried[h] !== undefined && tried[h] === now && loose_(now) !== loose_(want)) kept.push(h + ': "' + now.slice(0, 200) + '" was typed, the CRM has "' + want.slice(0, 200) + '"');
         }
       }
       if (base[h] === '') delete base[h];
     });
     var entry = { b: base };
     if (Object.keys(shape).length) entry.w = shape;
-    if (held) entry.n = held.msg;
-    else if (kept.length) entry.k = entry.n = kept.join('\n');
-    else if (known.k && !tried) entry.k = entry.n = known.k; // stays until the row is edited again
-    if ((known.n || '') !== (entry.n || '')) sh.getRange(r.row, noteCol + 1)[entry.n ? 'setNote' : 'clearNote'](entry.n);
-    if (entry.n) shown++;
+    if (held && !Object.keys(red).length && held.cols.some(function (h) { return ci[h] === undefined; })) red[keyName_(t, ci)] = held.msg; // (about a cell not in this tab)
+    if (known.red) entry.red = known.red;
+    marks_(sh, t, ci, r, entry, red, x.values);
+    if (entry.red) shown++;
     store.rows[key] = entry;
   });
 
@@ -499,6 +561,16 @@ function pull_(sh, t, store, sent) {
     delete here[id];
   });
   Object.keys(store.rows).forEach(function (k) { if (k.indexOf(t.name + '|') === 0 && !crm[k.slice(t.name.length + 1)] && !here[k.slice(t.name.length + 1)]) delete store.rows[k]; });
+  gone.forEach(function (r) {
+    // the team's own columns at the right of a row that leaves: copied to the Not saved tab first
+    var extra = [];
+    var H = sh.getRange(1, 1, 1, r.raw.length).getValues()[0];
+    r.raw.forEach(function (v, c) {
+      var name = String(H[c] || '').trim();
+      if (c >= t.headers.length + 1 && cell_(v) !== '') extra.push((name || 'Column ' + (c + 1)) + ': ' + cell_(v));
+    });
+    if (extra.length) LOGQ.push({ op: 'copy', key: t.name + '|' + r.id + '|row', tab: t.name, row: rowLabel_(t, r), col: 'Whole row', typed: extra.join('\n'), why: 'This row left the ' + t.name + ' tab (it moved in the CRM). The extra columns your team filled are copied here.', crm: '' });
+  });
   gone.sort(function (a, b) { return b.row - a.row; });
   gone.forEach(function (r) {
     if (String(sh.getRange(r.row, ci['CRM ID'] + 1).getValue() || '') === r.id) sh.deleteRow(r.row); // (someone may have moved the rows this second)
@@ -762,6 +834,172 @@ function folder_(parent, name) {
   var it = parent.getFoldersByName(name);
   return it.hasNext() ? it.next() : parent.createFolder(name);
 }
+/* ---------------- an edit goes to the CRM at once (installable "on edit" trigger, made by Set up) ---------------- */
+function onEditSync(e) {
+  var ss = SpreadsheetApp.getActive();
+  if (!e || !e.range) return;
+  var sh = e.range.getSheet();
+  var cfg = cfg_();
+  var t = cfg ? cfg.tabs.filter(function (x) { return x.name === sh.getName(); })[0] : null;
+  if (!t) return;
+  var r0 = e.range.getRow();
+  var n = e.range.getNumRows();
+  if (r0 + n - 1 < 2) return;
+  if (n > 20) return ss.toast('Many rows were changed at once: they go to the CRM in the next sync (within 5 minutes).', 'Geek CRM', 6);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(8000)) return ss.toast('A sync is running: your change goes to the CRM within 5 minutes.', 'Geek CRM', 5);
+  LOGQ = [];
+  FRESH = [];
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var store = storeRead_(ss);
+    var only = {};
+    for (var i = Math.max(2, r0); i < r0 + n; i++) only[i] = true;
+    var sent = { cells: {}, held: {}, tried: {}, made: {}, res: {} };
+    var gap = push_(sh, t, props, store, sent, { only: only });
+    if (/^STOPPED/.test(gap)) return ss.toast(gap, 'Geek CRM', 10);
+    var tab = readTab_(sh, t);
+    var ci = tab.ci;
+    var bad = [], saved = 0, fresh = 0;
+    tab.rows.forEach(function (r) {
+      if (!only[r.row]) return;
+      if (!r.id) {
+        if (r.filled) fresh++;
+        return;
+      }
+      if (!sent.res[r.row]) return; // nothing changed in it
+      var key = t.name + '|' + r.id;
+      var entry = store.rows[key] || { b: {} };
+      var held = sent.held[r.id];
+      var red = {};
+      Object.keys(sent.tried[r.id] || {}).forEach(function (h) {
+        if (held && held.cols.indexOf(h) >= 0) red[h] = held.msg;
+        else if (r.cells[h] === '') delete entry.b[h];
+        else entry.b[h] = r.cells[h]; // taken: the CRM has it now
+      });
+      if (held && !Object.keys(red).length) red[keyName_(t, ci)] = held.msg;
+      marks_(sh, t, ci, r, entry, red, null);
+      store.rows[key] = entry;
+      if (held) bad.push(held.msg);
+      else saved++;
+    });
+    storeWrite_(ss, store);
+    var open = logFlush_(ss);
+    if (FRESH.length) {
+      try {
+        api_('post', '/health', { notSaved: open, issues: FRESH.slice(0, 50) });
+      } catch (e) {}
+    }
+    if (bad.length) ss.toast(unique_(bad).join('\n').slice(0, 400) + '\n\nThe cell stays as you typed it and is red. Fix it and it is saved by itself.', 'Not saved in the CRM', 15);
+    else if (saved) ss.toast('Saved in the CRM ✓', 'Geek CRM', 3);
+    else if (fresh) ss.toast('New row: it goes to the CRM in the next sync, once nobody is typing in it (5 to 10 minutes).', 'Geek CRM', 6);
+  } catch (err) {
+    ss.toast('Could not reach the CRM just now: your change goes in the next sync (within 5 minutes).\n' + err.message, 'Geek CRM', 8);
+    try {
+      api_('post', '/health', { notSaved: openCount_(ss), error: 'Instant save failed in "' + sh.getName() + '": ' + err.message });
+    } catch (e) {}
+  } finally {
+    lock.releaseLock();
+  }
+}
+/** the tabs and their columns (kept for 6 hours by each sync, so an edit does not wait for the CRM to say them) */
+function cfg_() {
+  try {
+    var c = CacheService.getScriptCache().get('CFG');
+    if (c) return JSON.parse(c);
+  } catch (e) {}
+  var cfg = api_('get', '/tabs');
+  try {
+    CacheService.getScriptCache().put('CFG', JSON.stringify(cfg), 21600);
+  } catch (e) {}
+  return cfg;
+}
+
+/* ---------------- cells the CRM did not take: red, the reason on the cell, a line in the Not saved tab ---------------- */
+function isRed_(cell) {
+  return String(cell.getBackground() || '').toLowerCase() === RED;
+}
+function rowLabel_(t, r) {
+  var c = r.cells || {};
+  var no = t.number ? c[t.number] : '';
+  var who = c['Brand Name'] ? c['Brand Name'] + (c['Campaign Name'] ? ' · ' + c['Campaign Name'] : '') : c.Name || c['SPOC Name'] || c[t.key] || '';
+  return (no ? no + ' · ' : '') + who + (r.row ? ' (row ' + r.row + ')' : '');
+}
+function keyName_(t, ci) {
+  return ci[t.key || 'Email'] !== undefined ? t.key || 'Email' : Object.keys(ci)[0];
+}
+/** red: { column: reason } for this row now; entry.red: what was red before. Cells that are fine now go back to normal */
+function marks_(sh, t, ci, r, entry, red, crm) {
+  var was = entry.red || {};
+  Object.keys(was).forEach(function (h) {
+    if (red[h] || ci[h] === undefined) return;
+    var cell = sh.getRange(r.row, ci[h] + 1);
+    if (isRed_(cell)) cell.setBackground(null);
+    cell.clearNote();
+    LOGQ.push({ op: 'saved', key: t.name + '|' + r.id + '|' + h });
+  });
+  Object.keys(red).forEach(function (h) {
+    if (ci[h] === undefined) return;
+    if (was[h] !== red[h]) sh.getRange(r.row, ci[h] + 1).setBackground(RED).setNote('Not saved in the CRM: ' + red[h] + '\n\n(This cell keeps what you typed. Fix it and it is saved by itself; the colour then goes.)');
+    LOGQ.push({ op: 'open', key: t.name + '|' + r.id + '|' + h, tab: t.name, row: rowLabel_(t, r), col: label_(h), typed: r.cells[h] || '', why: red[h], crm: crm ? canon_(crm[h]) : '' });
+  });
+  if (Object.keys(red).length) entry.red = red;
+  else delete entry.red;
+}
+/** writes this run's lines in the Not saved tab; returns how many changes are still not saved */
+function logFlush_(ss) {
+  var sh = ss.getSheetByName(LOG);
+  if (!LOGQ.length) return sh ? openCount_(ss) : 0;
+  if (!sh) {
+    sh = ss.insertSheet(LOG, ss.getSheets().length);
+    sh.getRange(1, 1, 1, LOG_HEAD.length).setValues([LOG_HEAD]).setFontWeight('bold').setBackground('#fff200');
+    sh.setFrozenRows(1);
+    sh.hideColumns(LOG_HEAD.length);
+  }
+  var last = sh.getLastRow();
+  var data = last > 1 ? sh.getRange(2, 1, last - 1, LOG_HEAD.length).getValues() : [];
+  var openAt = {};
+  data.forEach(function (d, i) { if (d[7] === 'Not saved') openAt[d[8]] = i; });
+  var when = new Date();
+  var add = [];
+  var touched = {};
+  LOGQ.forEach(function (q) {
+    var i = openAt[q.key];
+    if (q.op === 'saved') {
+      if (i === undefined) Object.keys(openAt).forEach(function (k) { if (k.indexOf(q.key + '|') === 0) i = openAt[k]; }); // (a whole row)
+      if (i === undefined) return;
+      data[i][7] = 'Saved ✓ ' + Utilities.formatDate(when, zone_(), 'd MMM, h:mm a');
+      delete openAt[data[i][8]];
+      touched[i] = true;
+    } else if (q.op === 'open' && i !== undefined) {
+      if (String(data[i][4]) === String(q.typed) && String(data[i][5]) === String(q.why)) return;
+      data[i][0] = Utilities.formatDate(when, zone_(), 'd MMM yyyy, h:mm a');
+      data[i][4] = q.typed;
+      data[i][5] = q.why;
+      data[i][6] = q.crm;
+      touched[i] = true;
+    } else {
+      if (q.op !== 'open' && add.concat(data).some(function (d) { return d[8] === q.key && String(d[4]) === String(q.typed) && String(d[6]) === String(q.crm); })) return;
+      var line = [when, q.tab, q.row, q.col, q.typed, q.why, q.crm, q.op === 'open' ? 'Not saved' : q.op === 'copy' ? 'Copy of a row' : 'Sheet value kept', q.key];
+      add.push(line);
+      if (q.op !== 'open' || /^The CRM kept/.test(q.why)) FRESH.push({ tab: q.tab, row: q.row, col: q.col, why: q.why, typed: String(q.typed || '').slice(0, 300), crm: String(q.crm || '').slice(0, 300) });
+      if (q.op === 'open') openAt[q.key] = data.length + add.length - 1;
+    }
+  });
+  if (Object.keys(touched).length) sh.getRange(2, 1, data.length, LOG_HEAD.length).setValues(data);
+  if (add.length) {
+    if (sh.getMaxRows() < last + add.length) sh.insertRowsAfter(sh.getMaxRows(), last + add.length - sh.getMaxRows());
+    sh.getRange(last + 1, 1, add.length, LOG_HEAD.length).setNumberFormat('@').setValues(add.map(function (l) { return l.map(function (v) { return v instanceof Date ? Utilities.formatDate(v, zone_(), 'd MMM yyyy, h:mm a') : String(v === undefined || v === null ? '' : v); }); }));
+  }
+  LOGQ = [];
+  return openCount_(ss);
+}
+function openCount_(ss) {
+  var sh = ss.getSheetByName(LOG);
+  if (!sh || sh.getLastRow() < 2) return 0;
+  return sh.getRange(2, 8, sh.getLastRow() - 1, 1).getValues().filter(function (v) { return v[0] === 'Not saved'; }).length;
+}
+
 /** the CRM drops names with a dot in what it is sent ("S.No", "Estimate No."): the dot goes as ․ (U+2024) */
 function dots_(r) {
   var out = {};

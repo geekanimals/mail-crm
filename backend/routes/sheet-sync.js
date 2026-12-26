@@ -25,6 +25,7 @@ import { HrFile } from '../hr-models.js';
 import { UPLOAD_DIR } from './files.js';
 import { ah, fail, str, validEmail } from '../utils.js';
 import { FFU_STATUSES, LEAD_STATUSES, OPPORTUNITY_STATUSES, setLeadStatus, statusContext, statusOf } from '../lead-status.js';
+import { reportError } from '../ops.js';
 import { ACCOUNT_DATES, ACCOUNT_HEADERS, ACCOUNT_NUMBERS, accountRows, applyAccountLine, companyOfRow, useParseDay } from '../sheet-accounts.js';
 
 const ACCOUNT = ['account', 'old_client'];
@@ -391,8 +392,13 @@ async function applyPersonRow(tab, r) {
     const d = parseDay(v['Lead Date']) || val('Lead Date', 60);
     if (d !== (parseDay(p.leadDate) || p.leadDate || '')) (p.leadDate = d), changes++;
   }
-  const { email, note: emailNote } = emailCell(v.Email);
-  if (email && email !== p.email && !(await Contact.exists({ email, _id: { $ne: p._id } }))) (p.email = email), changes++;
+  const { email, note: emailNote0 } = emailCell(v.Email);
+  let emailNote = emailNote0;
+  if (email && email !== p.email) {
+    const other = await Contact.findOne({ email, _id: { $ne: p._id } }).select('name company').lean();
+    if (!other) (p.email = email), changes++;
+    else emailNote = [emailNote, `Email not changed: ${email} is already ${other.name || 'another person'}${other.company ? ` (${other.company})` : ''} in the CRM`].filter(Boolean).join('\n');
+  }
   for (const k of ['Remarks', 'Email/Linkedin Sent Date', 'Calling Date', 'Meeting Attendees Email ID']) {
     if (!(k in v)) continue;
     const nv = k === 'Calling Date' ? parseDay(v[k]) || val(k, 60) : val(k, 4000);
@@ -446,7 +452,9 @@ async function applyPersonRow(tab, r) {
     await last.save();
   }
   const note = [emailNote, st.note].filter(Boolean).join('\n');
-  return { id: `p:${p._id}`, changed: changes + st.changed, made: !!found.made, ...(note ? { note } : {}) };
+  // the cells the note is about (they stay as typed, marked in the sheet)
+  const bad = [...(emailNote ? ['Email'] : []), ...(st.note ? ['Status', 'FFU Date', 'FFU Subject', 'FFU Message'] : [])];
+  return { id: `p:${p._id}`, changed: changes + st.changed, made: !!found.made, ...(note ? { note, bad } : {}) };
 }
 
 /** Google reads "+91 99..." as a sum: the cell then says #ERROR! or a minus number. Such a cell is never saved over the real one */
@@ -461,11 +469,29 @@ function withoutBroken(r) {
     else values[k] = x;
   }
   const phone = bad.some((k) => PHONE_COLS.includes(k));
-  return { r: { ...r, values }, broken: bad.length ? `${bad.join(', ')} not saved: the sheet could not read it.${phone ? " Type the number without +, or with a ' in front: '+91 98765 43210" : ''}` : '' };
+  return { r: { ...r, values }, brokenCols: bad, broken: bad.length ? `${bad.join(', ')} not saved: the sheet could not read it.${phone ? " Type the number without +, or with a ' in front: '+91 98765 43210" : ''}` : '' };
 }
 
 /* ---------------- routes ---------------- */
 useParseDay(parseDay);
+// System health: the sheet's script has not come for 20 minutes (its timer stopped, Google refused it …) — said every 2 hours
+// at most, from the live server only (a laptop on the live database would say it twice)
+let quietSaid = 0;
+if (process.env.NODE_ENV === 'production') {
+  setInterval(async () => {
+    try {
+      const last = await getSetting('sheetSync', null);
+      const url = await getSetting('sheetUrl', '');
+      if (!url || !last?.seenAt) return;
+      const mins = Math.round((Date.now() - new Date(last.seenAt).getTime()) / 60000);
+      if (mins < 20 || Date.now() - quietSaid < 2 * 3600000) return;
+      quietSaid = Date.now();
+      reportError('crm-sheet', `Team Sheet sync has not run for ${mins} minutes — open the sheet and use Geek CRM > Set up`, { kind: 'sync stopped', lastSeen: new Date(last.seenAt).toISOString(), lastResult: String(last.result || '').slice(0, 500) });
+    } catch {
+      /* never */
+    }
+  }, 10 * 60000).unref();
+}
 const router = Router();
 router.use(guard);
 
@@ -483,7 +509,13 @@ router.get(
     }
     const name = String(req.query.tab || '');
     if (!tabOf(name)) throw fail(400, `Unknown tab "${name}"`);
-    res.json({ tab: name, headers: tabOf(name).headers, rows: await tabRows(name), now: new Date().toISOString() });
+    const rows = await tabRows(name);
+    if (name === TABS[0].name) {
+      // the sheet's script asked: it is alive (the CRM's Sheet page shows when it last came)
+      const last = (await getSetting('sheetSync', null)) || {};
+      await setSetting('sheetSync', { ...last, seenAt: new Date() });
+    }
+    res.json({ tab: name, headers: tabOf(name).headers, rows, now: new Date().toISOString() });
   })
 );
 
@@ -498,14 +530,17 @@ router.post(
     for (const row0 of rows) {
       // the script sends a dot in a column name as ․ (the API drops names with a dot): S.No, Estimate No.
       const row = { ...row0, values: Object.fromEntries(Object.entries(row0?.values || {}).map(([k, x]) => [k.replace(/\u2024/g, '.'), x])) };
-      const { r, broken } = withoutBroken(row);
+      const { r, broken, brokenCols } = withoutBroken(row);
+      const t = tabOf(name);
       try {
         if (broken && r.id && !Object.keys(r.values).length) {
-          out.push({ key: r.key, id: r.id, changed: 0, note: broken });
+          out.push({ key: r.key, id: r.id, changed: 0, note: broken, bad: brokenCols });
           continue;
         }
         const done = name === 'Accounts' ? await applyAccountLine(r) : await applyPersonRow(name, { ...r, values: inward(tabOf(name), r.values) });
-        if (broken) done.note = [done.note, broken].filter(Boolean).join('\n');
+        // the cells a note is about, by the sheet's column names
+        if (done.bad) done.bad = Object.keys(outward(t, Object.fromEntries(done.bad.map((k) => [k, 1]))));
+        if (broken) (done.note = [done.note, broken].filter(Boolean).join('\n')), (done.bad = [...(done.bad || []), ...brokenCols]);
         out.push({ key: r.key, ...done });
       } catch (e) {
         out.push({ key: r.key, skip: e.message });
@@ -514,6 +549,25 @@ router.post(
     const last = (await getSetting('sheetSync', null)) || {};
     await setSetting('sheetSync', { ...last, at: new Date(), [name]: { rows: rows.length, changed: out.filter((x) => x.changed).length } });
     res.json({ results: out });
+  })
+);
+
+/** the end of each sync: how it went and how many changes wait in the sheet's "Not saved" tab */
+router.post(
+  '/health',
+  ah(async (req, res) => {
+    const last = (await getSetting('sheetSync', null)) || {};
+    const result = str(req.body?.result, 2000);
+    await setSetting('sheetSync', { ...last, seenAt: new Date(), notSaved: Math.max(0, Math.round(Number(req.body?.notSaved) || 0)), ...(req.body?.result !== undefined ? { result } : {}) }); // (an instant save sends no result)
+    // System health: what only the sheet's script sees (it stopped, a tab is broken, an instant save failed, a cell the CRM
+    // quietly kept, a cell changed on both sides, a row copied before it left a tab)
+    const stops = result.split('\n').filter((l) => /^(Stopped|STOPPED)|STOPPED/.test(l));
+    for (const l of stops) reportError('crm-sheet', `Team Sheet: ${l}`, { kind: 'sync stopped' });
+    if (req.body?.error) reportError('crm-sheet', `Team Sheet: ${str(req.body.error, 500)}`, { kind: 'script error' });
+    for (const x of Array.isArray(req.body?.issues) ? req.body.issues.slice(0, 50) : []) {
+      reportError('crm-sheet', `Team Sheet "${str(x?.tab, 40)}" ${str(x?.row, 120)} · ${str(x?.col, 60)}: ${str(x?.why, 400)}`, { tab: str(x?.tab, 40), row: str(x?.row, 120), column: str(x?.col, 60), typed: str(x?.typed, 300), crm: str(x?.crm, 300), kind: 'seen in the sheet' });
+    }
+    res.json({ ok: true });
   })
 );
 
