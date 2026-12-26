@@ -75,6 +75,9 @@ export const Deal = model(
           status: { type: String, default: '' },
           remarks: { type: String, default: '' },
           campaign: { type: String, default: '' }, // the campaign this invoice / PO is for
+          campaignType: { type: String, default: '' }, // One Time, Monthly, Yearly …
+          description: { type: String, default: '' }, // what it is for (e.g. 100 barter influencers + platform fees)
+          spoc: { type: String, default: '' }, // the client person (email) for this campaign (team sheet Accounts tab)
           by: String,
           at: { type: Date, default: () => new Date() },
         },

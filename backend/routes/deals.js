@@ -151,6 +151,8 @@ router.put(
     if (b.status !== undefined) x.status = str(b.status, 60);
     if (b.remarks !== undefined) x.remarks = str(b.remarks, 1000);
     if (b.campaign !== undefined) x.campaign = str(b.campaign, 120);
+    if (b.campaignType !== undefined) x.campaignType = str(b.campaignType, 60);
+    if (b.description !== undefined) x.description = str(b.description, 500);
     if (b.link !== undefined) {
       const l = str(b.link, 500);
       if (l && !/^https?:\/\/\S+$/i.test(l)) throw fail(400, 'The link must start with https://');

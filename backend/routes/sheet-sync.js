@@ -1,13 +1,12 @@
 // Google Sheet <-> CRM sync. A script inside the team's Google Sheet ("Geek CRM Leads") calls these with the shared
 // secret (header x-sheet-secret = SHEET_SYNC_SECRET in .env). No Google login is needed here.
-// The tabs and their columns are decided here (the script only follows them), so a column change never needs the
-// script pasted again:
-//   All Leads   one row per person (Sr. No 5, the second person of the same company 5.1, 5.2 ...)
-//   Opportunity people after a meeting / at an Opportunity company
-//   Accounts    one row per account (its main person)
-//   Estimates   one row per estimate (bill)
-//   Invoice     one row per tax invoice
-// Email is column B in every tab: it links one person across the tabs. Dates are real dates (edited by hand too).
+// The tabs and their columns are decided here (the script only follows them), in the columns of the team's old
+// "CRM Lead Data" sheet:
+//   All Leads     every lead uploaded / typed (Sr. No 5, the second person of the same company 5.1, 5.2 ...)
+//   website Lead  the leads of the website's form
+//   Opportunity   people after a meeting / at an Opportunity company
+//   Accounts      one row per campaign of an account (estimate, PO, invoice, money received) - see sheet-accounts.js
+// Dates are real dates (edited by hand too). A change of shape raises LAYOUT: the script then puts the old tabs aside.
 //   GET  /api/public/sheet-sync/tabs              - the tabs, their columns, dropdowns and date columns
 //   GET  /api/public/sheet-sync/team              - the emails that may open / edit the sheet (active team logins)
 //   GET  /api/public/sheet-sync/rows?tab=…        - every row of that tab, in order (the sheet writes them)
@@ -26,51 +25,79 @@ import { HrFile } from '../hr-models.js';
 import { UPLOAD_DIR } from './files.js';
 import { ah, fail, str, validEmail } from '../utils.js';
 import { FFU_STATUSES, LEAD_STATUSES, OPPORTUNITY_STATUSES, setLeadStatus, statusContext, statusOf } from '../lead-status.js';
+import { ACCOUNT_DATES, ACCOUNT_HEADERS, ACCOUNT_NUMBERS, accountRows, applyAccountLine, companyOfRow, useParseDay } from '../sheet-accounts.js';
 
 const ACCOUNT = ['account', 'old_client'];
-const ACCOUNT_STATUS = { account: 'Live', old_client: 'Wrapped' };
 const FFU = ['FFU Date', 'FFU Subject', 'FFU Message'];
 const END = ['Last Updated', 'CRM ID', 'Order'];
+// LAYOUT: raised when the tabs change shape; the script then puts the old tabs aside ("old - …") and fills new ones
+export const LAYOUT = 2;
+// the tabs in the same columns as the team's "CRM Lead Data" sheet. FFU Subject / FFU Message are added after them (a future
+// follow-up email needs its words), and the hidden columns the sync needs are at the end.
+// alias: column name in the sheet -> the name used here (the same person columns in every tab)
 export const TABS = [
   {
     name: 'All Leads',
-    headers: ['Sr. No', 'Email', 'Lead Date', 'Buying Signal', 'Name', 'Mobile', 'Designation', 'Linkedin', 'Company', 'Industry', 'Location', 'Website', 'Email/Linkedin Sent Date', 'Status', ...FFU, 'Remarks', ...END],
-    dates: ['Lead Date', 'FFU Date'],
+    headers: ['Sr. No', 'Lead Date', 'Buying Signal', 'Name', 'Email', 'Mobile', 'Designation', 'Linkedin', 'Company', 'Industry', 'Location', 'Website', 'Email/Linkedin Sent Date', 'Status', 'FFU date', 'Remarks', 'FFU Subject', 'FFU Message', ...END],
+    alias: { 'FFU date': 'FFU Date' },
+    key: 'Email',
+    number: 'Sr. No',
+    dates: ['Lead Date', 'FFU date'],
+    dropdowns: { Status: LEAD_STATUSES },
+  },
+  {
+    name: 'website Lead',
+    headers: ['Sr. No', 'Lead Date', 'Name', 'Email', 'Mobile', 'Designation', 'Company', 'Website', 'Calling Date', 'Status', 'FFU date', 'Remarks', 'FFU Subject', 'FFU Message', ...END],
+    alias: { 'FFU date': 'FFU Date' },
+    key: 'Email',
+    number: 'Sr. No',
+    dates: ['Lead Date', 'Calling Date', 'FFU date'],
     dropdowns: { Status: LEAD_STATUSES },
   },
   {
     name: 'Opportunity',
-    headers: ['Sr. No', 'Email', 'Name', 'Company', 'Contact', 'Meeting Date', 'Meeting Notes', 'Remarks', 'Status', ...FFU, ...END],
-    dates: ['Meeting Date', 'FFU Date'],
+    headers: ['Brand name', 'SPOC Name', 'Email ID', 'Contact', 'Meeting Date', 'Meeting Attendees Email ID', 'Meeting Notes Link', 'Remarks', 'Status', 'Next Follow up date', 'FFU Subject', 'FFU Message', ...END],
+    alias: { 'Brand name': 'Company', 'SPOC Name': 'Name', 'Email ID': 'Email', 'Meeting Notes Link': 'Meeting Notes', 'Next Follow up date': 'FFU Date' },
+    key: 'Email ID',
+    number: '',
+    dates: ['Meeting Date', 'Next Follow up date'],
     dropdowns: { Status: LEAD_STATUSES },
   },
   {
     name: 'Accounts',
-    headers: ['Sr. No', 'Email', 'Brand name + campaign', 'Name', 'Mobile No', 'Brand name', 'GST Company Name', 'GST', 'Status', 'Remarks', 'Owner', 'Drive Folder', ...END],
-    dates: [],
-    dropdowns: { Status: ['Live', 'Wrapped'] },
-    readOnly: ['Drive Folder'],
-  },
-  {
-    name: 'Estimates',
-    headers: ['Sr. No', 'Email', 'Brand name', 'Client', 'Campaign Type', 'Estimate No', 'Estimate Date', 'PO No', 'Description', 'Amount', 'Status', ...END],
-    dates: ['Estimate Date'],
-    dropdowns: { 'Campaign Type': ['One Time', 'Monthly', 'Barter', 'Paid', 'Other'] },
-  },
-  {
-    name: 'Invoice',
-    headers: ['Sr. No', 'Email', 'Invoice Date', 'Client', 'Invoice Number', 'Particulars', 'Basic Amount', 'GST', 'TDS %', 'Total', 'Status', 'Remarks', ...END],
-    dates: ['Invoice Date'],
+    headers: [...ACCOUNT_HEADERS, ...END],
+    alias: {},
+    key: 'Email ID',
+    number: 'S.No',
+    many: true, // one row per campaign: the same email in many rows
+    dates: ACCOUNT_DATES,
     dropdowns: {},
+    readOnly: ['Drive Folder'],
+    numbers: ACCOUNT_NUMBERS,
+    links: ['PO Link', 'Invoice Link', 'Remarks'],
   },
 ];
 // what the script needs to know about the columns: links are kept with their text, numbers stay numbers, and a change in
 // one column of a group sends the whole group (a status is nothing without its FFU date, subject and message)
 const LINKS = ['Meeting Notes', 'Remarks'];
-const NUMBERS = ['Amount', 'Basic Amount', 'GST', 'Total'];
 const GROUPS = [['Status', ...FFU], ['Meeting Date', 'Meeting Notes']];
-for (const t of TABS) Object.assign(t, { links: t.headers.filter((h) => LINKS.includes(h)), numbers: ['Estimates', 'Invoice'].includes(t.name) ? t.headers.filter((h) => NUMBERS.includes(h)) : [], groups: GROUPS.map((g) => g.filter((h) => t.headers.includes(h))).filter((g) => g.length > 1 && t.headers.includes('Email') && !['Accounts', 'Estimates', 'Invoice'].includes(t.name)) });
+for (const t of TABS) {
+  const back = Object.fromEntries(Object.entries(t.alias).map(([a, b]) => [b, a]));
+  const sheet = (h) => back[h] || h;
+  Object.assign(t, {
+    layout: LAYOUT,
+    links: t.links || LINKS.map(sheet).filter((h) => t.headers.includes(h)),
+    numbers: t.numbers || [],
+    groups: t.name === 'Accounts' ? [] : GROUPS.map((g) => g.map(sheet).filter((h) => t.headers.includes(h))).filter((g) => g.length > 1),
+  });
+}
 const tabOf = (name) => TABS.find((x) => x.name === name);
+/** sheet column names -> the names used here, and back */
+const inward = (t, v) => Object.fromEntries(Object.entries(v || {}).map(([k, x]) => [t.alias[k] || k, x]));
+const outward = (t, v) => {
+  const back = Object.fromEntries(Object.entries(t.alias).map(([a, b]) => [b, a]));
+  return Object.fromEntries(Object.entries(v || {}).map(([k, x]) => [back[k] || k, x]));
+};
 
 const secretOk = (given) => {
   const want = String(process.env.SHEET_SYNC_SECRET || '').trim();
@@ -149,10 +176,6 @@ export function parseDay(v) {
   return '';
 }
 const dayOf = (d) => (d ? parseDay(new Date(new Date(d).getTime() + 5.5 * 3600000)) : ''); // a moment → its day in India
-const money = (v) => {
-  const n = Number(String(v ?? '').replace(/[₹,\s]/g, ''));
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
-};
 
 /* ---------------- who may open the sheet ---------------- */
 const teamEmails = async () => (await User.find({ role: 'team', active: true }).select('email').lean()).map((u) => u.email).filter(Boolean);
@@ -200,128 +223,63 @@ function numbering(people) {
 const ffuCols = (p) => ({ 'FFU Date': p.laterAt && FFU_STATUSES.includes(p._status) ? dayOf(p.laterAt) : '', 'FFU Subject': FFU_STATUSES.includes(p._status) ? p.ffuSubject || '' : '', 'FFU Message': FFU_STATUSES.includes(p._status) ? p.ffuBody || '' : '' });
 const stamp = (...ds) => new Date(Math.max(0, ...ds.filter(Boolean).map((d) => new Date(d).getTime()))).toISOString();
 
-/** the main person of each company (the first one with an email who was not only CC'd) */
-async function mainPeople(coIds) {
-  const people = await Contact.find({ companyId: { $in: coIds } }).select('name email phone companyId fromReply createdAt updatedAt').sort({ createdAt: 1 }).lean();
-  const main = new Map();
-  for (const p of people) {
-    const k = String(p.companyId);
-    const cur = main.get(k);
-    if (!cur || (!cur.email && p.email) || (cur.fromReply && !p.fromReply && p.email)) main.set(k, p);
-  }
-  return main;
-}
-
-async function tabRows(name) {
-  if (name === 'All Leads' || name === 'Opportunity') {
+/**
+ * every person with their status, read once for the three person tabs of one sync (the script asks for them within a
+ * few seconds of each other): kept 30 seconds, and dropped as soon as the sheet sends an edit
+ */
+let peopleCache = null;
+async function peopleNow() {
+  if (peopleCache && (!peopleCache.at || Date.now() - peopleCache.at < 30000)) return peopleCache.data; // (at: when it was read)
+  const data = (async () => {
     const people = (await Contact.find({}).select('-messages -customBody -customSubject -phones').lean()).filter(inSheet);
     const ctx = await statusContext(people);
     for (const p of people) p._status = statusOf(p, ctx);
-    // each person is in one tab only: a lead leaves All Leads once it is an Opportunity, and leaves Opportunity once
-    // its company is an Account (the Accounts tab shows it then)
-    const coStage = (p) => ctx.companies.get(String(p.companyId || ''))?.stage || '';
-    const isAccount = (p) => ACCOUNT.includes(coStage(p));
-    const isOpp = (p) => !isAccount(p) && (OPPORTUNITY_STATUSES.includes(p._status) || p._status === 'Accounts' || coStage(p) === 'opportunity' || typedHere(p));
-    if (name === 'All Leads') {
-      const leads = people.filter((p) => !isAccount(p) && !isOpp(p));
-      const sr = numbering(leads);
-      return leads
-        .map((p) => {
-          const c = ctx.companies.get(String(p.companyId || ''));
-          const n = sr.get(String(p._id));
-          return {
-            id: `p:${p._id}`,
-            order: n.order,
-            values: {
-              'Sr. No': n.sr,
-              Email: p.email || '',
-              'Lead Date': leadDay(p),
-              'Buying Signal': p.signal || '',
-              Name: p.name || '',
-              Mobile: p.phone || '',
-              Designation: p.title || '',
-              Linkedin: p.linkedin || '',
-              Company: c?.name || p.company || '',
-              Industry: p.industry || '',
-              Location: p.location || '',
-              Website: p.website || '',
-              'Email/Linkedin Sent Date': field(p, 'Email/Linkedin Sent Date') || dayOf(p.lastContactedAt),
-              Status: p._status,
-              ...ffuCols(p),
-              Remarks: remarksOf(p),
-            },
-            updatedAt: stamp(p.updatedAt, p.leadStatusAt, c?.stageAt),
-          };
-        })
-        .sort((a, b) => a.order - b.order);
-    }
-    // Opportunity: people after a meeting, or at a company that is an Opportunity
-    const rows = people
-      .filter(isOpp)
+    return { people, ctx };
+  })();
+  const mine = { at: 0, data };
+  peopleCache = mine;
+  data.then(() => (mine.at = Date.now())).catch(() => peopleCache === mine && (peopleCache = null));
+  return data;
+}
+async function tabRows(name) {
+  const t = tabOf(name);
+  if (name === 'Accounts') return accountRows();
+  const { people, ctx } = await peopleNow();
+  const coStage = (p) => ctx.companies.get(String(p.companyId || ''))?.stage || '';
+  const isAccount = (p) => ACCOUNT.includes(coStage(p));
+  const isWebsite = (p) => p.source === 'Website';
+  // Opportunity: people after a meeting / at an Opportunity company (an Account's people are in the Accounts tab)
+  const isOpp = (p) => !isAccount(p) && (OPPORTUNITY_STATUSES.includes(p._status) || p._status === 'Accounts' || coStage(p) === 'opportunity' || typedHere(p));
+  const co = (p) => ctx.companies.get(String(p.companyId || ''));
+  if (name === 'All Leads' || name === 'website Lead') {
+    // All Leads: every lead that was uploaded / typed (whatever its status now); website Lead: the website form's leads
+    const list = people.filter((p) => (name === 'website Lead' ? isWebsite(p) : !isWebsite(p)));
+    const sr = numbering(list);
+    return list
       .map((p) => {
-        const c = ctx.companies.get(String(p.companyId || ''));
-        const m = ctx.meet.get(`p:${p._id}`) || ctx.meet.get(`c:${p.companyId}`) || null;
-        return {
-          id: `p:${p._id}`,
-          sortKey: (m?.at && dayOf(m.at)) || leadDay(p) || '9',
-          values: { Email: p.email || '', Name: p.name || '', Company: c?.name || p.company || '', Contact: p.phone || '', 'Meeting Date': m?.at ? dayOf(m.at) : '', 'Meeting Notes': m?.notes || field(p, 'Meeting Notes'), Remarks: remarksOf(p), Status: p._status, ...ffuCols(p) },
-          updatedAt: stamp(p.updatedAt, p.leadStatusAt, m?.updatedAt, c?.stageAt),
-        };
-      });
-    return steadyRows(rows, new Map(people.map((p) => [`p:${p._id}`, field(p, TYPED)])));
-  }
-  if (name === 'Accounts') {
-    const cos = await Company.find({ stage: { $in: ACCOUNT } }).lean();
-    const main = await mainPeople(cos.map((c) => c._id));
-    return numberRows(
-      cos.map((c) => {
-        const p = main.get(String(c._id));
-        return {
-          id: `c:${c._id}`,
-          sortKey: dayOf(c.stageAt || c.createdAt),
-          values: { Email: p?.email || '', 'Brand name + campaign': field(c, 'Campaign'), Name: p?.name || '', 'Mobile No': p?.phone || '', 'Brand name': c.name, 'GST Company Name': c.billing?.legalName || '', GST: c.billing?.gst || '', Status: ACCOUNT_STATUS[c.stage], Remarks: remarksOf(c), Owner: c.owner || '', 'Drive Folder': c.driveFolder || '' },
-          updatedAt: stamp(c.updatedAt, p?.updatedAt),
-          company: String(c._id),
-        };
+        const c = co(p);
+        const n = sr.get(String(p._id));
+        const base = { 'Sr. No': n.sr, 'Lead Date': leadDay(p), Name: p.name || '', Email: p.email || '', Mobile: p.phone || '', Designation: p.title || '', Company: c?.name || p.company || '', Website: p.website || c?.website || '', Status: p._status, ...ffuCols(p), Remarks: remarksOf(p) };
+        const values =
+          name === 'All Leads'
+            ? { ...base, 'Buying Signal': p.signal || '', Linkedin: p.linkedin || '', Industry: p.industry || '', Location: p.location || '', 'Email/Linkedin Sent Date': field(p, 'Email/Linkedin Sent Date') || dayOf(p.lastContactedAt) }
+            : { ...base, 'Calling Date': parseDay(field(p, 'Calling Date')) || field(p, 'Calling Date') };
+        return { id: `p:${p._id}`, order: n.order, values: outward(t, values), updatedAt: stamp(p.updatedAt, p.leadStatusAt, c?.stageAt) };
       })
-    );
+      .sort((a, b) => a.order - b.order);
   }
-  if (name === 'Estimates') {
-    const { ClientDoc } = await import('../documents.js');
-    const docs = await ClientDoc.find({ kind: 'estimate', status: { $ne: 'replaced' } }).select('company number status estimate fields outside updatedAt createdAt').lean();
-    const cos = new Map((await Company.find({ _id: { $in: docs.map((d) => d.company) } }).select('name').lean()).map((c) => [String(c._id), c]));
-    const main = await mainPeople([...cos.keys()]);
-    const LABEL = { draft: 'Draft', queued: 'Waiting to send', sent: 'Sent', accepted: 'Accepted', changes: 'Changes asked', outside: 'Done outside the CRM' };
-    return numberRows(
-      docs.map((d) => ({
-        id: `e:${d._id}`,
-        sortKey: parseDay(d.estimate?.date) || dayOf(d.createdAt),
-        values: { Email: main.get(String(d.company))?.email || '', 'Brand name': cos.get(String(d.company))?.name || '', Client: d.estimate?.billTo?.name || '', 'Campaign Type': d.fields?.campaignType || '', 'Estimate No': d.number || '', 'Estimate Date': parseDay(d.estimate?.date) || dayOf(d.createdAt), 'PO No': d.fields?.po || '', Description: d.estimate?.title || '', Amount: d.estimate?.total || '', Status: d.fields?.sheetStatus || LABEL[d.status] || d.status },
-        updatedAt: stamp(d.updatedAt),
-      }))
-    );
-  }
-  if (name === 'Invoice') {
-    const { Deal } = await import('../lifecycle.js');
-    const deals = await Deal.find({ 'documents.kind': { $in: ['invoice_advance', 'invoice_final'] } }).select('company documents updatedAt').lean();
-    const cos = new Map((await Company.find({ _id: { $in: deals.map((d) => d.company) } }).select('name billing').lean()).map((c) => [String(c._id), c]));
-    const main = await mainPeople([...cos.keys()]);
-    const rows = [];
-    for (const d of deals) {
-      for (const x of d.documents || []) {
-        if (!['invoice_advance', 'invoice_final'].includes(x.kind)) continue;
-        const c = cos.get(String(d.company));
-        const total = x.amount || 0;
-        const when = x.date || parseDay(String(x.note || x.remarks || '').split('·')[0]) || dayOf(x.at); // older invoices: the date written first in their note
-        rows.push({
-          id: `i:${d._id}:${x._id}`,
-          sortKey: when,
-          values: { Email: main.get(String(d.company))?.email || '', 'Invoice Date': when, Client: x.client || c?.billing?.legalName || c?.name || '', 'Invoice Number': x.number || '', Particulars: x.name || '', 'Basic Amount': x.basic || (total ? Math.round((total / 1.18) * 100) / 100 : ''), GST: x.gst || (total ? Math.round((total - total / 1.18) * 100) / 100 : ''), 'TDS %': x.tdsRate || '', Total: total || '', Status: x.status || '', Remarks: x.remarks || x.note || '' },
-          updatedAt: stamp(x.at, d.updatedAt),
-        });
-      }
-    }
-    return numberRows(rows);
+  if (name === 'Opportunity') {
+    const rows = people.filter(isOpp).map((p) => {
+      const c = co(p);
+      const m = ctx.meet.get(`p:${p._id}`) || ctx.meet.get(`c:${p.companyId}`) || null;
+      return {
+        id: `p:${p._id}`,
+        sortKey: (m?.at && dayOf(m.at)) || leadDay(p) || '9',
+        values: { Email: p.email || '', Name: p.name || '', Company: c?.name || p.company || '', Contact: p.phone || '', 'Meeting Date': m?.at ? dayOf(m.at) : '', 'Meeting Attendees Email ID': field(p, 'Meeting Attendees Email ID'), 'Meeting Notes': m?.notes || field(p, 'Meeting Notes'), Remarks: remarksOf(p), Status: p._status, ...ffuCols(p) },
+        updatedAt: stamp(p.updatedAt, p.leadStatusAt, m?.updatedAt, c?.stageAt),
+      };
+    });
+    return (await steadyRows(rows, new Map(people.map((p) => [`p:${p._id}`, field(p, TYPED)])))).map((r) => ({ ...r, values: outward(t, r.values) }));
   }
   throw fail(400, `Unknown tab "${name}"`);
 }
@@ -342,17 +300,11 @@ async function steadyRows(rows, typed) {
   if (!saved || ids.join() !== saved.join()) await setSetting(key, ids);
   return all.map((r, i) => ({ id: r.id, order: (i + 1) * 1000, values: { 'Sr. No': String(i + 1), ...r.values }, updatedAt: r.updatedAt }));
 }
-/** the other tabs: numbered 1, 2, 3 … in date order */
-function numberRows(rows) {
-  rows.sort((a, b) => String(a.sortKey || '9').localeCompare(String(b.sortKey || '9')) || a.id.localeCompare(b.id));
-  return rows.map((r, i) => ({ id: r.id, order: (i + 1) * 1000, values: { 'Sr. No': String(i + 1), ...r.values }, updatedAt: r.updatedAt, ...(r.company ? { company: r.company } : {}) }));
-}
-
 /* ---------------- sheet -> CRM ---------------- */
 const INFO = { 'Buying Signal': 'signal', Name: 'name', Mobile: 'phone', Designation: 'title', Linkedin: 'linkedin', Industry: 'industry', Location: 'location', Website: 'website' };
 
 /** a person from a row: by CRM ID, else by email, else name + company; a new one is made when nothing matches */
-async function personFor(r, v, { make = true } = {}) {
+async function personFor(r, v, { make = true, source = 'Google Sheet' } = {}) {
   const [kind, idv] = String(r.id || '').split(':');
   if (r.id) {
     if (kind !== 'p' || !mongoose.isValidObjectId(idv)) return { skip: 'This row belongs to another tab' };
@@ -367,7 +319,7 @@ async function personFor(r, v, { make = true } = {}) {
   if (p || !make) return { p, made: false };
   if (!name && !email) return { skip: v.Email ? `"${v.Email}" is not an email address` : 'Type the Email (or the Name) first' };
   const sup = email ? await Suppression.findOne({ email }).lean() : null;
-  p = await Contact.create({ ...(email ? { email } : {}), name, company, source: 'Google Sheet', batch: 'Google Sheet', status: sup?.reason === 'unsubscribed' ? 'unsubscribed' : 'new' });
+  p = await Contact.create({ ...(email ? { email } : {}), name, company, source, batch: 'Google Sheet', status: sup?.reason === 'unsubscribed' ? 'unsubscribed' : 'new' });
   return { p, made: true };
 }
 
@@ -420,7 +372,7 @@ async function applyPersonRow(tab, r) {
   if (!r.id) v = Object.fromEntries(Object.entries(v).filter(([, x]) => str(x) !== ''));
   const val = (k, max = 500) => str(v[k], max);
   const edited = new Date(r.editedAt || Date.now());
-  const found = await personFor(r, v);
+  const found = await personFor(r, v, { source: tab === 'website Lead' ? 'Website' : 'Google Sheet' });
   if (found.skip) return { skip: found.skip };
   const p = found.p;
   // (r.cells: the script sends only the cells a person changed, so nothing newer in the CRM is overwritten by them)
@@ -429,7 +381,7 @@ async function applyPersonRow(tab, r) {
     return { id: `p:${p._id}`, older: true };
   }
   let changes = 0;
-  const infoCols = tab === 'All Leads' ? INFO : { Name: 'name', Contact: 'phone' };
+  const infoCols = tab === 'All Leads' ? INFO : tab === 'website Lead' ? { Name: 'name', Mobile: 'phone', Designation: 'title', Website: 'website' } : { Name: 'name', Contact: 'phone' };
   for (const [col, k] of Object.entries(infoCols)) {
     if (!(col in v)) continue;
     const nv = val(col);
@@ -441,10 +393,10 @@ async function applyPersonRow(tab, r) {
   }
   const { email, note: emailNote } = emailCell(v.Email);
   if (email && email !== p.email && !(await Contact.exists({ email, _id: { $ne: p._id } }))) (p.email = email), changes++;
-  for (const k of ['Remarks', 'Email/Linkedin Sent Date']) {
+  for (const k of ['Remarks', 'Email/Linkedin Sent Date', 'Calling Date', 'Meeting Attendees Email ID']) {
     if (!(k in v)) continue;
-    const nv = val(k, 4000);
-    const cur = k === 'Remarks' ? remarksOf(p) : field(p, k);
+    const nv = k === 'Calling Date' ? parseDay(v[k]) || val(k, 60) : val(k, 4000);
+    const cur = k === 'Remarks' ? remarksOf(p) : k === 'Calling Date' ? parseDay(field(p, k)) || field(p, k) : field(p, k);
     if (nv !== cur) setField(p, k, nv), changes++;
   }
   const cname = val('Company', 200);
@@ -497,163 +449,6 @@ async function applyPersonRow(tab, r) {
   return { id: `p:${p._id}`, changed: changes + st.changed, made: !!found.made, ...(note ? { note } : {}) };
 }
 
-async function applyAccountRow(r) {
-  const v = r.values || {};
-  const val = (k, max = 500) => str(v[k], max);
-  let c = null;
-  const [kind, idv] = String(r.id || '').split(':');
-  if (r.id) {
-    if (kind !== 'c' || !mongoose.isValidObjectId(idv)) return { skip: 'This row belongs to another tab' };
-    c = await Company.findById(idv);
-    if (!c) return { skip: 'Not in the CRM any more (deleted there)' };
-  } else {
-    // a new account typed in the sheet: its person (by email) and company, then it becomes an account
-    const found = await personFor({}, { ...v, Company: v['Brand name'] });
-    if (found.skip) return { skip: found.skip };
-    const p = found.p;
-    if (!p.companyId && val('Brand name')) {
-      const co = await upsertCompany(val('Brand name', 200), { source: 'Google Sheet' });
-      p.companyId = co._id;
-      p.company = co.name;
-      await p.save();
-    }
-    if (!p.companyId) return { skip: 'Type the Brand name' };
-    c = await Company.findById(p.companyId);
-  }
-  let changes = 0;
-  if ('Brand name + campaign' in v && val('Brand name + campaign', 300) !== field(c, 'Campaign')) setField(c, 'Campaign', val('Brand name + campaign', 300)), changes++;
-  if ('GST Company Name' in v && val('GST Company Name', 200) !== (c.billing?.legalName || '')) (c.billing = { ...(c.billing?.toObject?.() || c.billing || {}), legalName: val('GST Company Name', 200) }), changes++;
-  let note = '';
-  const gst = val('GST', 20).toUpperCase().replace(/\s/g, '');
-  if ('GST' in v && gst !== (c.billing?.gst || '')) {
-    if (!gst || /^\d{2}[A-Z0-9]{13}$/.test(gst)) (c.billing = { ...(c.billing?.toObject?.() || c.billing || {}), gst }), changes++;
-    else note = `"${gst}" is not a GST number (15 characters)`;
-  }
-  if ('Remarks' in v && val('Remarks', 4000) !== remarksOf(c)) setField(c, 'Remarks', val('Remarks', 4000)), changes++;
-  if ('Owner' in v && val('Owner', 60) !== (c.owner || '')) (c.owner = val('Owner', 60)), changes++;
-  if (val('Brand name', 200) && val('Brand name', 200) !== c.name && !(await Company.exists({ key: companyKey(val('Brand name', 200)), _id: { $ne: c._id } }))) (c.name = val('Brand name', 200)), (c.key = companyKey(c.name)), changes++;
-  const want = { live: 'account', wrapped: 'old_client' }[val('Status').toLowerCase()] || (!r.id ? 'account' : null);
-  const from = c.stage;
-  if (want && want !== c.stage) (c.stage = want), changes++;
-  if (changes) await c.save();
-  if (from !== c.stage) await stageChanged(c, from, c.stage); // an account gets its deal and tasks, as when converted in the CRM
-  // the main person's name / email / mobile
-  const main = (await mainPeople([c._id])).get(String(c._id));
-  if (main) {
-    const p = await Contact.findById(main._id);
-    let pc = 0;
-    if ('Name' in v && val('Name', 120) && val('Name', 120) !== p.name) (p.name = val('Name', 120)), pc++;
-    if ('Mobile No' in v && val('Mobile No', 60) !== (p.phone || '')) (p.phone = val('Mobile No', 60)), pc++;
-    const email = validEmail(v.Email);
-    if (email && email !== p.email && !(await Contact.exists({ email, _id: { $ne: p._id } }))) (p.email = email), pc++;
-    if (pc) await p.save(), (changes += pc);
-  }
-  return { id: `c:${c._id}`, changed: changes, ...(note ? { note } : {}) };
-}
-
-/** the company of a row in the Estimates / Invoice tab: by the email in column B */
-async function companyByEmail(v) {
-  const email = validEmail(v.Email);
-  if (!email) return { skip: 'Type the client\'s Email in column B (the person must be in the CRM)' };
-  const p = await Contact.findOne({ email }).select('companyId').lean();
-  if (!p?.companyId) return { skip: `${email} is not in the CRM (or has no company)` };
-  return { company: await Company.findById(p.companyId) };
-}
-
-async function applyEstimateRow(r) {
-  const { ClientDoc, claimEstimateNumber } = await import('../documents.js');
-  const v = r.values || {};
-  const val = (k, max = 500) => str(v[k], max);
-  let d;
-  const [kind, idv] = String(r.id || '').split(':');
-  if (r.id) {
-    if (kind !== 'e' || !mongoose.isValidObjectId(idv)) return { skip: 'This row belongs to another tab' };
-    d = await ClientDoc.findById(idv);
-    if (!d) return { skip: 'Not in the CRM any more (deleted there)' };
-  } else {
-    const number = val('Estimate No', 40).toUpperCase();
-    if (!number) return { skip: 'Type the Estimate No' };
-    if (await ClientDoc.exists({ kind: 'estimate', number })) return { skip: `${number} is already used` };
-    const co = await companyByEmail(v);
-    if (co.skip) return co;
-    const total = money(v.Amount);
-    const sub = Math.round((total / 1.18) * 100) / 100;
-    d = await ClientDoc.create({ company: co.company._id, kind: 'estimate', status: 'outside', number, estimate: { title: val('Description', 300), date: parseDay(v['Estimate Date']) || dayOf(new Date()), billTo: { name: val('Client', 200) || co.company.billing?.legalName || co.company.name, address: co.company.billing?.address || '', gst: co.company.billing?.gst || '' }, items: [], subtotal: sub, gstRate: total ? 18 : 0, gst: Math.round((total - sub) * 100) / 100, total }, fields: { campaignType: val('Campaign Type', 60), po: val('PO No', 60), sheetStatus: val('Status', 60) }, outside: { note: 'Added in the team sheet', by: 'Team sheet', at: new Date() }, by: 'Team sheet' });
-    await claimEstimateNumber(number).catch(() => {});
-    return { id: `e:${d._id}`, changed: 1 };
-  }
-  let changes = 0;
-  const f = { ...(d.fields || {}) };
-  const est = d.estimate?.toObject?.() || d.estimate || {};
-  const set = (cond, fn) => cond && (fn(), changes++);
-  set('Campaign Type' in v && val('Campaign Type', 60) !== (f.campaignType || ''), () => (f.campaignType = val('Campaign Type', 60)));
-  set('PO No' in v && val('PO No', 60) !== (f.po || ''), () => (f.po = val('PO No', 60)));
-  set('Status' in v && val('Status', 60) && val('Status', 60) !== (f.sheetStatus || ''), () => (f.sheetStatus = val('Status', 60)));
-  set('Description' in v && val('Description', 300) !== (est.title || ''), () => (est.title = val('Description', 300)));
-  set('Client' in v && val('Client', 200) && val('Client', 200) !== (est.billTo?.name || ''), () => (est.billTo = { ...(est.billTo || {}), name: val('Client', 200) }));
-  const day = parseDay(v['Estimate Date']);
-  set(day && day !== parseDay(est.date), () => (est.date = day));
-  const total = money(v.Amount);
-  set('Amount' in v && total && total !== (est.total || 0), () => {
-    const rate = est.gstRate ?? 18;
-    est.subtotal = Math.round((total / (1 + rate / 100)) * 100) / 100;
-    est.gst = Math.round((total - est.subtotal) * 100) / 100;
-    est.total = total;
-  });
-  const number = val('Estimate No', 40).toUpperCase();
-  let note = '';
-  if (number && number !== d.number) {
-    if (await ClientDoc.exists({ kind: 'estimate', number, _id: { $ne: d._id } })) note = `${number} is already used by another estimate`;
-    else (d.number = number), changes++;
-  }
-  if (changes) {
-    d.fields = f;
-    d.estimate = est;
-    d.markModified('fields');
-    await d.save();
-  }
-  return { id: `e:${d._id}`, changed: changes, ...(note ? { note } : {}) };
-}
-
-async function applyInvoiceRow(r) {
-  const { Deal } = await import('../lifecycle.js');
-  const v = r.values || {};
-  const val = (k, max = 500) => str(v[k], max);
-  let deal;
-  let x;
-  const [kind, did, xid] = String(r.id || '').split(':');
-  if (r.id) {
-    if (kind !== 'i' || !mongoose.isValidObjectId(did)) return { skip: 'This row belongs to another tab' };
-    deal = await Deal.findById(did);
-    x = deal?.documents.id(xid);
-    if (!x) return { skip: 'Not in the CRM any more (deleted there)' };
-  } else {
-    if (!val('Invoice Number') && !money(v.Total)) return { skip: 'Type the Invoice Number and Total' };
-    const co = await companyByEmail(v);
-    if (co.skip) return co;
-    deal = await Deal.findOne({ company: co.company._id }).sort({ createdAt: -1 });
-    if (!deal) return { skip: `${co.company.name} is not an Account yet: convert it first (Accounts tab Status = Live)` };
-    deal.documents.push({ kind: 'invoice_final', name: val('Particulars', 300) || 'Tax invoice', by: 'Team sheet', note: 'Added in the team sheet' });
-    x = deal.documents.at(-1);
-  }
-  let changes = 0;
-  const set = (k, nv) => {
-    if (nv !== (x[k] ?? '') && !(typeof nv === 'number' && nv === Number(x[k] || 0))) (x[k] = nv), changes++;
-  };
-  if ('Invoice Date' in v && parseDay(v['Invoice Date'])) set('date', parseDay(v['Invoice Date']));
-  if ('Client' in v) set('client', val('Client', 200));
-  if ('Invoice Number' in v) set('number', val('Invoice Number', 60).toUpperCase());
-  if ('Particulars' in v && val('Particulars', 300)) set('name', val('Particulars', 300));
-  if ('Basic Amount' in v) set('basic', money(v['Basic Amount']));
-  if ('GST' in v) set('gst', money(v.GST));
-  if ('TDS %' in v) set('tdsRate', val('TDS %', 20));
-  if ('Total' in v) set('amount', money(v.Total));
-  if ('Status' in v) set('status', val('Status', 60));
-  if ('Remarks' in v) set('remarks', val('Remarks', 2000));
-  if (changes || !r.id) await deal.save();
-  return { id: `i:${deal._id}:${x._id}`, changed: changes };
-}
-
 /** Google reads "+91 99..." as a sum: the cell then says #ERROR! or a minus number. Such a cell is never saved over the real one */
 const PHONE_COLS = ['Mobile', 'Contact', 'Mobile No'];
 function withoutBroken(r) {
@@ -670,10 +465,11 @@ function withoutBroken(r) {
 }
 
 /* ---------------- routes ---------------- */
+useParseDay(parseDay);
 const router = Router();
 router.use(guard);
 
-router.get('/tabs', (_req, res) => res.json({ tabs: TABS, ffu: FFU_STATUSES }));
+router.get('/tabs', (_req, res) => res.json({ tabs: TABS, ffu: FFU_STATUSES, layout: LAYOUT }));
 router.get('/team', ah(async (_req, res) => res.json({ emails: await teamEmails() })));
 
 router.get(
@@ -696,16 +492,19 @@ router.post(
   ah(async (req, res) => {
     const name = String(req.body?.tab || '');
     if (!tabOf(name)) throw fail(400, `Unknown tab "${name}"`);
+    peopleCache = null; // the edits change people: the tabs are read fresh
     const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 500) : [];
     const out = [];
-    for (const row of rows) {
+    for (const row0 of rows) {
+      // the script sends a dot in a column name as ․ (the API drops names with a dot): S.No, Estimate No.
+      const row = { ...row0, values: Object.fromEntries(Object.entries(row0?.values || {}).map(([k, x]) => [k.replace(/\u2024/g, '.'), x])) };
       const { r, broken } = withoutBroken(row);
       try {
         if (broken && r.id && !Object.keys(r.values).length) {
           out.push({ key: r.key, id: r.id, changed: 0, note: broken });
           continue;
         }
-        const done = name === 'Accounts' ? await applyAccountRow(r) : name === 'Estimates' ? await applyEstimateRow(r) : name === 'Invoice' ? await applyInvoiceRow(r) : await applyPersonRow(name, r);
+        const done = name === 'Accounts' ? await applyAccountLine(r) : await applyPersonRow(name, { ...r, values: inward(tabOf(name), r.values) });
         if (broken) done.note = [done.note, broken].filter(Boolean).join('\n');
         out.push({ key: r.key, ...done });
       } catch (e) {
@@ -831,6 +630,15 @@ router.post(
 
 /** the admin's view: when the sheet last synced, and the team sheet's link (set by the sheet itself, or by hand) */
 export const status = Router()
+  // admin: what a tab of the sheet will show (the same rows the script gets)
+  .get(
+    '/preview',
+    ah(async (req, res) => {
+      const name = String(req.query.tab || '');
+      if (!tabOf(name)) throw fail(400, `Unknown tab "${name}"`);
+      res.json({ tab: name, headers: tabOf(name).headers, rows: await tabRows(name) });
+    })
+  )
   .get(
     '/',
     ah(async (_req, res) => res.json({ ready: String(process.env.SHEET_SYNC_SECRET || '').trim().length >= 16, last: await getSetting('sheetSync', null), url: await getSetting('sheetUrl', ''), stages: STAGES }))

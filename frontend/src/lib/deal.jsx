@@ -293,7 +293,7 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
             <h3>Documents</h3>
             {d.documents.length === 0 && <p className="dv-muted">Nothing yet.</p>}
             {[...d.documents].reverse().map((x) => {
-              const facts = [x.campaign && `Campaign: ${x.campaign}`, x.date && fullDay(x.date), x.basic ? `Basic ${rupees(x.basic)}` : '', x.gst ? `GST ${rupees(x.gst)}` : '', x.tdsRate && `TDS ${x.tdsRate}`, x.status, x.remarks].filter(Boolean);
+              const facts = [x.campaign && `Campaign: ${x.campaign}${x.campaignType ? ` (${x.campaignType})` : ''}`, x.description, x.date && fullDay(x.date), x.basic ? `Basic ${rupees(x.basic)}` : '', x.gst ? `GST ${rupees(x.gst)}` : '', x.tdsRate && `TDS ${x.tdsRate}`, x.status, x.remarks].filter(Boolean);
               return (
                 <div key={x._id} className="dv-doc">
                   <div>
@@ -304,12 +304,12 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
                   <div className="dv-row">
                     {x.file?.id && <button className="dv-btn ghost" onClick={() => openFile(x.file)}><LuPaperclip /> {x.file.name}</button>}
                     {x.link && <a className="dv-btn ghost" href={x.link} target="_blank" rel="noopener noreferrer"><LuExternalLink /> Link</a>}
-                    {isAdmin && <button className="dv-btn ghost" onClick={() => setDocEdit(docEdit?._id === x._id ? null : { _id: x._id, number: x.number || '', date: x.date || '', amount: x.amount || '', basic: x.basic || '', gst: x.gst || '', tdsRate: x.tdsRate || '', status: x.status || '', remarks: x.remarks || '', link: x.link || '', campaign: x.campaign || '' })}>Details</button>}
+                    {isAdmin && <button className="dv-btn ghost" onClick={() => setDocEdit(docEdit?._id === x._id ? null : { _id: x._id, number: x.number || '', date: x.date || '', amount: x.amount || '', basic: x.basic || '', gst: x.gst || '', tdsRate: x.tdsRate || '', status: x.status || '', remarks: x.remarks || '', link: x.link || '', campaign: x.campaign || '', campaignType: x.campaignType || '', description: x.description || '' })}>Details</button>}
                   </div>
                   {docEdit?._id === x._id && (
                     <form className="dv-docform" onSubmit={saveDoc}>
-                      {[['number', 'Number'], ['date', 'Date', 'date'], ['campaign', 'Campaign'], ['amount', 'Total (₹)'], ['basic', 'Basic amount (₹)'], ['gst', 'GST (₹)'], ['tdsRate', 'TDS deducted (e.g. 2%)'], ['status', 'Status'], ['link', 'Link (Drive)'], ['remarks', 'Remarks']].map(([k, l, type]) => (
-                        <label key={k} className={k === 'remarks' || k === 'link' ? 'dv-wide' : ''}>{l}<input type={type || 'text'} value={docEdit[k]} onChange={(e) => setDocEdit({ ...docEdit, [k]: e.target.value })} /></label>
+                      {[['number', 'Number'], ['date', 'Date', 'date'], ['campaign', 'Campaign'], ['campaignType', 'Campaign type'], ['description', 'Description'], ['amount', 'Total (₹)'], ['basic', 'Basic amount (₹)'], ['gst', 'GST (₹)'], ['tdsRate', 'TDS deducted (e.g. 2%)'], ['status', 'Status'], ['link', 'Link (Drive)'], ['remarks', 'Remarks']].map(([k, l, type]) => (
+                        <label key={k} className={['remarks', 'link', 'description'].includes(k) ? 'dv-wide' : ''}>{l}<input type={type || 'text'} value={docEdit[k]} onChange={(e) => setDocEdit({ ...docEdit, [k]: e.target.value })} /></label>
                       ))}
                       <div className="dv-row dv-wide"><button className="dv-btn" disabled={busy}>Save</button><button type="button" className="dv-btn ghost" onClick={() => setDocEdit(null)}>Cancel</button></div>
                     </form>

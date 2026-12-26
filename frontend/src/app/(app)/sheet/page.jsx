@@ -1,11 +1,11 @@
 'use client';
-// The team's Google Sheet ("Geek CRM Leads") inside the CRM: All Leads > Opportunity > Accounts > Estimates > Invoice.
+// The team's Google Sheet ("Geek CRM Leads") inside the CRM: All Leads > website Lead > Opportunity > Accounts.
 // It opens only for Google accounts the sheet is shared with (active employees with a CRM login, kept by its script).
 import { useEffect, useState } from 'react';
 import { LuExternalLink, LuSheet } from 'react-icons/lu';
 import { api, date } from '@/lib/api';
 
-const TABS = ['All Leads', 'Opportunity', 'Accounts', 'Estimates', 'Invoice'];
+const TABS = ['All Leads', 'website Lead', 'Opportunity', 'Accounts'];
 
 export default function TeamSheet() {
   const [s, setS] = useState(null);

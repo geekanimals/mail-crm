@@ -393,7 +393,17 @@ async function accountRow(t, s, run) {
   // the SPOC: found by email (else created) and linked to this company; only empty details are filled
   if (s.spoc?.email || s.spoc?.name) {
     await STEPS.contact(t, { match: { email: s.spoc.email, name: s.spoc.name, company: c.name }, set: { name: s.spoc.name, phone: s.spoc.phone, company: c.name }, company: { name: c.name }, source: 'Accounts sheet', batch: 'Accounts sheet', status: 'replied' }, run);
-    const p = s.spoc.email ? await Contact.findOne({ email: validEmail(s.spoc.email) }) : null;
+    let p = s.spoc.email ? await Contact.findOne({ email: validEmail(s.spoc.email) }) : null;
+    if (!p && s.spoc.name) {
+      // the same person saved with another email: keep the CRM's email, note the sheet's one on them
+      p = await Contact.findOne({ companyId: c._id, name: new RegExp(`^${esc(s.spoc.name.trim())}$`, 'i') });
+      if (p && s.spoc.email && !String(p.notes || '').toLowerCase().includes(s.spoc.email.toLowerCase())) {
+        await t.before(p);
+        p.notes = appendNote(p.notes, `[Email in the Accounts sheet: ${s.spoc.email}]`);
+        await p.save();
+        run.report.push(`${tag}: ${p.name} has another email in the CRM — kept it, the sheet's email is noted on them`);
+      }
+    }
     if (p && String(p.companyId || '') !== String(c._id)) {
       await t.before(p);
       p.companyId = c._id;
@@ -402,6 +412,8 @@ async function accountRow(t, s, run) {
     }
   }
 
+  // the person of this campaign (shown per row in the team sheet's Accounts tab)
+  const spocEmail = validEmail(String(s.spoc?.email || '').replace(/\s/g, '')) || '';
   // the estimate (bill): its campaign details; added if the CRM does not have it
   if (s.estimate?.number) {
     const number = str(s.estimate.number, 40).toUpperCase();
@@ -416,8 +428,22 @@ async function accountRow(t, s, run) {
     if (d) {
       const f = { ...(d.fields || {}) };
       let changed = false;
-      for (const [k, v] of [['campaign', s.campaign], ['campaignType', s.campaignType], ['po', s.po && !NOT_A_PO.test(s.po) ? s.po : ''], ['poLink', s.poLink], ['sheetStatus', s.status]]) {
+      for (const [k, v] of [['spoc', spocEmail], ['campaign', s.campaign], ['campaignType', s.campaignType], ['po', s.po && !NOT_A_PO.test(s.po) ? s.po : ''], ['poLink', s.poLink], ['sheetStatus', s.status]]) {
         if (v && (blank(f[k]) || over.has(k)) && f[k] !== v) (f[k] = v), (changed = true);
+      }
+      // the date and description of the bill (the date from the sheet when it differs)
+      if (s.estimate.date && d.estimate?.date !== s.estimate.date && (blank(d.estimate?.date) || over.has('estimateDate'))) {
+        await t.before(d);
+        if (!blank(d.estimate?.date)) run.report.push(`${tag}: estimate ${number} date changed from ${d.estimate.date} to ${s.estimate.date} (as in the sheet)`);
+        d.estimate.date = s.estimate.date;
+        d.markModified('estimate');
+        changed = true;
+      }
+      if (s.estimate.title && blank(d.estimate?.title)) {
+        await t.before(d);
+        d.estimate.title = str(s.estimate.title, 120);
+        d.markModified('estimate');
+        changed = true;
       }
       // the amount on the bill, when the sheet is to win (bills made in the CRM keep their lines)
       if (over.has('estimateAmount') && s.estimate.subtotal && d.estimate?.subtotal !== s.estimate.subtotal) {
@@ -447,15 +473,28 @@ async function accountRow(t, s, run) {
   await t.before(deal);
   let dealChanged = false;
 
+  if (!s.estimate?.number && (s.estimateNoNumber?.basic || s.estimateNoNumber?.date)) {
+    const e = s.estimateNoNumber;
+    const have = deal.documents.find((x) => x.kind === 'estimate' && !x.number && String(x.campaign || '').toLowerCase() === String(s.campaign || '').toLowerCase());
+    if (have && spocEmail && blank(have.spoc)) (have.spoc = spocEmail), (dealChanged = true);
+    if (!have) {
+      deal.documents.push({ kind: 'estimate', name: `Estimate – ${s.campaign || 'campaign'}`, number: '', amount: Math.round(e.total || 0), basic: e.basic || 0, gst: e.gst || 0, date: e.date || '', campaign: s.campaign || '', campaignType: s.campaignType || '', description: str(s.description, 500), status: s.status || '', spoc: spocEmail, note: 'From the Accounts sheet (no estimate number in the sheet)', by: 'Import' });
+      dealChanged = true;
+      bump('estimatesNoNumberAdded');
+    }
+  }
+
   if (s.po && !NOT_A_PO.test(s.po)) {
     const have = deal.documents.find((x) => x.kind === 'po' && keyNo(x.number) && keyNo(x.number).endsWith(keyNo(s.po).replace(/^PO/, '')));
     if (!have) {
-      deal.documents.push({ kind: 'po', name: `PO ${s.po}`, number: str(s.po, 60), link: s.poLink || '', campaign: s.campaign || '', status: s.invoice?.number ? '' : s.status || '', note: 'From the Accounts sheet', by: 'Import' });
+      deal.documents.push({ kind: 'po', name: `PO ${s.po}`, number: str(s.po, 60), link: s.poLink || '', campaign: s.campaign || '', spoc: spocEmail, status: s.invoice?.number ? '' : s.status || '', note: 'From the Accounts sheet', by: 'Import' });
       dealChanged = true;
       bump('posAdded');
     } else {
       if (s.poLink && blank(have.link)) (have.link = s.poLink), (dealChanged = true);
       if (s.campaign && blank(have.campaign)) (have.campaign = s.campaign), (dealChanged = true);
+      if (spocEmail && blank(have.spoc)) (have.spoc = spocEmail), (dealChanged = true);
+      if (s.campaignType && blank(have.campaignType)) (have.campaignType = s.campaignType), (dealChanged = true);
       // no invoice yet for this campaign: its status (e.g. "Invoice to be raised") stays on the PO
       if (!s.invoice?.number && s.status && blank(have.status)) (have.status = s.status), (dealChanged = true);
     }
@@ -467,15 +506,25 @@ async function accountRow(t, s, run) {
     const v = s.invoice;
     const total = Math.round((Number(v.basic) || 0) + (Number(v.gst) || 0));
     if (!inv) {
-      deal.documents.push({ kind: /advance/i.test(s.status || '') ? 'invoice_advance' : 'invoice_final', name: `Invoice ${v.number}`, number: str(v.number, 60), amount: total, date: v.date || '', client: c.billing?.legalName || c.name, basic: v.basic || 0, gst: v.gst || 0, tdsRate: v.tdsRate || '', status: s.status || '', remarks: s.remarks || '', link: v.link || '', campaign: s.campaign || '', note: 'From the Accounts sheet', by: 'Import' });
+      deal.documents.push({ kind: /advance/i.test(s.status || '') ? 'invoice_advance' : 'invoice_final', name: `Invoice ${v.number}`, number: str(v.number, 60), amount: total, date: v.date || '', client: c.billing?.legalName || c.name, basic: v.basic || 0, gst: v.gst || 0, tdsRate: v.tdsRate || '', status: s.status || '', remarks: s.remarks || '', link: v.link || '', campaign: s.campaign || '', campaignType: s.campaignType || '', description: s.estimate?.number ? '' : str(s.description, 500), spoc: spocEmail, note: 'From the Accounts sheet', by: 'Import' });
       inv = deal.documents[deal.documents.length - 1];
       dealChanged = true;
       bump('invoicesAdded');
     } else {
       let filled = false;
-      for (const [k, val] of [['date', v.date], ['basic', v.basic], ['gst', v.gst], ['tdsRate', v.tdsRate], ['status', s.status], ['remarks', s.remarks], ['link', v.link], ['campaign', s.campaign], ['amount', total]]) {
+      // TDS kept as a fraction by an older import ("0.02") is the same as "2%"
+      const frac = String(inv.tdsRate || '').match(/^0?\.(\d+)$/);
+      if (frac) (inv.tdsRate = `${Math.round(Number(`0.${frac[1]}`) * 10000) / 100}%`), (filled = true);
+      if (v.date && inv.date && inv.date !== v.date && over.has('invoiceDate')) {
+        run.report.push(`${tag}: invoice ${inv.number} date changed from ${inv.date} to ${v.date} (as in the sheet)`);
+        inv.date = v.date;
+        filled = true;
+      }
+      for (const [k, val] of [['spoc', spocEmail], ['date', v.date], ['basic', v.basic], ['gst', v.gst], ['tdsRate', v.tdsRate], ['status', s.status], ['link', v.link], ['campaign', s.campaign], ['campaignType', s.campaignType], ['description', s.estimate?.number ? '' : str(s.description, 500)], ['amount', total]]) {
         if (val && (blank(inv[k]) || inv[k] === 0 || over.has(`invoice.${k}`)) && inv[k] !== val) (inv[k] = val), (filled = true);
       }
+      // the sheet's remark is added to what the invoice already says
+      if (s.remarks && !String(inv.remarks || '').toLowerCase().includes(s.remarks.toLowerCase())) (inv.remarks = inv.remarks ? `${inv.remarks} · ${s.remarks}` : s.remarks), (filled = true);
       if (filled) (dealChanged = true), bump('invoicesFilled');
     }
   }
