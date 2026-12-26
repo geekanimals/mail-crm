@@ -8,6 +8,7 @@ import { LuCircleCheck, LuLogOut } from 'react-icons/lu';
 import { api, date, getToken, notify, setRole, setToken } from '@/lib/api';
 import { Attendance, Documents, Home, Leaves, PasswordForm, Payslips, Profile, Report, Targets, Tasks, emCss } from './Employee';
 import Shell from './Shell';
+import SystemHealth from './SystemHealth';
 import Checklists from '../(app)/team/Checklists';
 import IdeaBucket from '@/lib/ideas';
 import { TeamWebsiteForms } from '@/lib/website-forms';
@@ -113,6 +114,7 @@ export default function PortalPage() {
           {tab === 'forms' && <TeamWebsiteForms forms={forms} />}
           {tab === 'needs' && <NeedsYou admin={false} onCount={setNeeds} />}
           {tab === 'hr_onboarding' && me.hr && <Checklists portal />}
+          {tab === 'health' && me.dev && <SystemHealth />}
           {tab === 'profile' && <Profile onPhoto={(photo) => setData((d) => ({ ...d, me: { ...d.me, photo } }))} />}
           {tab === 'accounts' && (
             <>

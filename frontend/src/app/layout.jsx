@@ -1,3 +1,5 @@
+import ReportErrors from '@/components/ReportErrors';
+
 export const metadata = { title: 'Geek CRM', robots: { index: false }, icons: { icon: '/fav.png', apple: '/fav.png' } };
 export const viewport = { width: 'device-width', initialScale: 1 };
 
@@ -13,6 +15,7 @@ export default function RootLayout({ children }) {
     <html lang="en">
       <body>
         <style>{css}</style>
+        <ReportErrors />
         {children}
       </body>
     </html>

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
-  LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
+  LuActivity, LuBriefcase, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
 } from 'react-icons/lu';
 import { Avatar } from '@/lib/hr';
 import { api } from '@/lib/api';
@@ -37,7 +37,9 @@ export const NAV = [
 ];
 // HR pages that open inside the portal (the others open the CRM's Employees page)
 export const HR_TABS = [['hr_onboarding', 'Joining & Exit', LuListChecks, 'Start joinings and exits and tick their checklists']];
-const ALL = [...NAV.flatMap((g) => g.items), ...HR_TABS];
+// software admin (Software Developer / Super Admin): every Geek software's bugs
+export const DEV_TABS = [['health', 'System health', LuActivity, 'Every bug in Bounty, Geek CRM and the other software']];
+const ALL = [...NAV.flatMap((g) => g.items), ...HR_TABS, ...DEV_TABS];
 const BOTTOM = ['home', 'tasks', 'attendance', 'leaves'];
 
 // HR only: everyone's attendance, requests and records (the CRM's Employees page). [tab, label, icon, what waits]
@@ -54,8 +56,9 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
   const [open, setOpen] = useState(false); // phone menu
   const [waiting, setWaiting] = useState({}); // HR: leave and time fix requests not answered yet
   useEffect(() => {
-    if (me.hr) api('/api/hr/overview').then((d) => setWaiting({ ...d, checklistsLate: d.checklists?.late || 0 })).catch(() => {});
-  }, [me.hr]);
+    if (me.hr) api('/api/hr/overview').then((d) => setWaiting((w) => ({ ...w, ...d, checklistsLate: d.checklists?.late || 0 }))).catch(() => {});
+    if (me.dev) api('/api/health', { query: { limit: 1 } }).then((d) => setWaiting((w) => ({ ...w, devOpen: d.open || 0 }))).catch(() => {});
+  }, [me.hr, me.dev]);
   const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0));
   const current = ALL.find(([k]) => k === tab) || ALL[0];
   const go = (k) => {
@@ -104,6 +107,16 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
               </div>
             );
           })}
+          {me.dev && (
+            <div className="es-group">
+              <span className="es-glabel">Software</span>
+              {DEV_TABS.map(([k, label, I]) => (
+                <button key={k} className={`es-link ${tab === k ? 'on' : ''}`} onClick={() => go(k)} title={label}>
+                  <I /> <span>{label}{waiting.devOpen > 0 ? ` (${waiting.devOpen})` : ''}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {me.hr && (
             <div className="es-group">
               <span className="es-glabel">Team (HR)</span>

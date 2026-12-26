@@ -2,8 +2,13 @@
 import express from 'express';
 
 // one failed background job (mail server timeout etc.) is logged, never takes the whole API down
-process.on('unhandledRejection', (e) => console.warn('[warn] unhandled:', e?.code || e?.message || e));
+process.on('unhandledRejection', (e) => {
+  console.warn('[warn] unhandled:', e?.code || e?.message || e);
+  reportError('background', e instanceof Error ? e : String(e?.code || e?.message || e), { kind: 'unhandledRejection' });
+});
 import cors from 'cors';
+import { hookConsole, reportError } from './ops.js';
+import healthRoutes from './routes/health.js';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
 import { apiLimit, heavyLimit, publicLimit, testEmailLimit, websiteLeadLimit } from './limits.js';
@@ -38,6 +43,7 @@ import insightsRoutes, { ensureDefaultAccounts, insightsOAuthRoutes, startMetaTi
 import { Company, Contact, Notification, Reply, getSetting, setSetting } from './models.js';
 
 checkConfig();
+hookConsole(); // every logged error → the Issues feed (System health page)
 
 const app = express();
 app.set('trust proxy', config.trustProxy);
@@ -81,6 +87,7 @@ app.use('/api/portal', requireAuth, portalRoutes); // team members + clients
 app.use('/api/me', requireAuth, meRoutes); // employee portal (team members)
 app.use('/api/files', requireAuth, fileRoutes); // HR files: the admin, or the employee they belong to
 app.use('/api/columns', requireAuth, columnRoutes); // the tick chips above every table: each login's own choice
+app.use('/api/health', requireAuth, healthRoutes); // System health: every software's bugs (software admin) + page errors from any login
 app.use('/api/ideas', requireAuth, ideaRoutes); // Idea Bucket: every login (who sees what is checked inside)
 app.use('/api/deals', requireAuth, dealRoutes);
 app.use('/api/actions', requireAuth, actionRoutes); // Needs you: admin all, employees their meeting questions (checked inside) // client work after an account: admin + the employees on it
@@ -106,7 +113,11 @@ app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 // eslint-disable-next-line no-unused-vars
 app.use((err, _req, res, _next) => {
   let status = err.status || (err.name === 'ValidationError' || err.name === 'CastError' ? 400 : err.code === 11000 ? 409 : 500);
-  if (status >= 500) console.error(err);
+  if (status >= 500) {
+    reportError('api', err, { route: `${_req.method} ${_req.originalUrl.split('?')[0]}`, who: _req.user || null, status });
+    err.reported = true;
+    console.error(err);
+  }
   res.status(status).json({ error: status >= 500 && config.isProd ? 'Server error' : err.message, ...(status < 500 && err.extra ? err.extra : {}) });
 });
 

@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUpload, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
+import { LuActivity, LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUpload, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
 import { api, campaignName, getToken, setRole, setToken } from '@/lib/api';
 import { AccessProvider, INTERN_PAGES } from '@/lib/access';
 
@@ -28,6 +28,7 @@ const MENU = [
   ['/partners', 'Partners', LuHandshake],
   ['/newsletter', 'Newsletter', LuNewspaper],
   ['/ideas', 'Idea Bucket', LuLightbulb],
+  ['/system-health', 'System health', LuActivity], // every Geek software's bugs (software admin)
   ['/insights', 'Insights', LuTrendingUp], // social media Insights Dashboard (its own area)
   ['/settings', 'Settings', LuSettings],
 ];
