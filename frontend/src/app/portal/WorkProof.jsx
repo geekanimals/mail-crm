@@ -65,6 +65,7 @@ function Selfie({ value, onChange }) {
   const [err, setErr] = useState('');
   const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
   const stream = useRef(null);
   const stop = () => {
     stream.current?.getTracks().forEach((t) => t.stop());
@@ -74,8 +75,14 @@ function Selfie({ value, onChange }) {
   useEffect(() => stop, []);
   const start = async () => {
     setErr('');
+    setStarting(true);
     try {
-      stream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640 }, audio: false });
+      // a camera that another app or tab is holding never answers: give up after 12 seconds with a clear message
+      stream.current = await Promise.race([
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640 }, audio: false }),
+        new Promise((_, no) => setTimeout(() => no(Object.assign(new Error('busy'), { name: 'Timeout' })), 12000)),
+      ]);
+      setStarting(false);
       setOn(true);
       setTimeout(() => {
         if (video.current) {
@@ -83,8 +90,15 @@ function Selfie({ value, onChange }) {
           video.current.play().catch(() => {});
         }
       }, 50);
-    } catch {
-      setErr('The camera is blocked or not found — allow the camera for this site and try again.');
+    } catch (e) {
+      setStarting(false);
+      setErr(
+        e?.name === 'Timeout' || e?.name === 'NotReadableError'
+          ? 'The camera is busy — close other apps or tabs using it (Zoom, Meet, FaceTime…), then try again.'
+          : e?.name === 'NotFoundError'
+            ? 'No camera found on this computer.'
+            : 'The camera is blocked — click the icon at the left of the address bar, set Camera to Allow, then try again.'
+      );
     }
   };
   const snap = async () => {
@@ -112,7 +126,7 @@ function Selfie({ value, onChange }) {
       {preview && value ? <img src={preview} alt="Selfie" /> : on ? <video ref={video} playsInline muted /> : <div className="wp-noface"><LuCamera /></div>}
       <div>
         {on ? <button type="button" className="pt-btn solid" disabled={busy} onClick={snap}>Take photo</button>
-          : <button type="button" className="pt-btn" disabled={busy} onClick={start}>{value ? 'Take again' : 'Open camera'}</button>}
+          : <button type="button" className="pt-btn" disabled={busy || starting} onClick={start}>{starting ? 'Starting camera…' : value ? 'Take again' : 'Open camera'}</button>}
         {busy && <small className="pt-muted"> Saving…</small>}
         {err && <p className="wp-line bad">{err}</p>}
         {!value && !on && !err && <p className="pt-muted">A selfie is needed with every check-in.</p>}
@@ -582,7 +596,7 @@ export const wpCss = `
 .wp-bar.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
 .wp-warn { width: 100%; color: #b45309 !important; }
 .wp-modal { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: rgba(20,14,10,.45); }
-.wp-modal .pt-card { width: min(460px, 100%); }
+.wp-modal .pt-card { width: min(460px, 100%); background: #fffaf6; backdrop-filter: none; box-shadow: 0 24px 60px rgba(20,14,10,.25); }
 .wp-modal h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
 
 .wp-form h2, .wp-place h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
