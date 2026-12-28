@@ -287,6 +287,9 @@ export default function WorkProof() {
                       </div>
                       {(a.route?.length > 0 || a.checks?.length > 0 || a.moves?.length > 0 || a.away?.length > 0) && (
                         <div className="wpa-more">
+                          {(a.in?.selfie || a.out?.selfie || a.checks?.some((c) => c.selfie)) && (
+                            <button className="btn ghost sm wpa-del" onClick={() => window.confirm(`Delete all selfie photos of ${p.name} for this day? This cannot be undone.`) && call(`/api/hr/attendance/${a._id}/delete-photos`, 'POST', {}, 'Photos deleted')}>Delete this day's photos</button>
+                          )}
                           {a.route?.length > 0 && <a href={routeUrl(a.route)} target="_blank" rel="noreferrer"><LuRoute /> Location checks on the map ({a.route.length}, {a.route.filter((x) => x.far).length} away)</a>}
                           {a.checks?.map((c) => (
                             <span key={c._id} className={`wpa-check ${c.answered ? 'ok' : 'miss'}`}>
@@ -352,6 +355,7 @@ const css = `
 .wpa-tl span.brk { background: rgba(96,165,250,.7); }
 .wpa-result { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13.5px; }
 .wpa-more { display: grid; gap: 6px; font-size: 13px; }
+.wpa-del { justify-self: start; color: #dc2626; }
 .wpa-more a { display: inline-flex; align-items: center; gap: 6px; }
 .wpa-check { display: inline-flex; align-items: center; gap: 8px; } .wpa-check.miss { color: #dc2626; }
 .wpa-table { overflow-x: auto; } .wpa-table table { width: 100%; border-collapse: collapse; font-size: 13px; }

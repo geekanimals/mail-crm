@@ -1,13 +1,15 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 // HR - admin side: attendance, leave approvals, holidays, tasks, weekly reports, targets, documents, payroll.
 // Employees themselves are added / changed in routes/team.js (login + all their details).
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { User, getSetting, setSetting } from '../models.js';
-import { Attendance, Checklist, HrDocument, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport, WorkEvent } from '../hr-models.js';
+import { Attendance, Checklist, HrDocument, HrFile, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport, WorkEvent } from '../hr-models.js';
 import { summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today } from '../hr-util.js';
-import { fileRefs } from './files.js';
+import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
 import { RULE_DEFAULTS, dayStats, missedChecks, onBreak, rules as attendanceRules } from '../attendance-proof.js';
 
@@ -329,6 +331,32 @@ router.post(
       await a.save();
     }
     res.json({ asked: rows.length });
+  })
+);
+
+// delete a day's selfie photos for good (e.g. test photos): the files and every link to them on that day
+router.post(
+  '/attendance/:id/delete-photos',
+  ah(async (req, res) => {
+    const a = await Attendance.findById(checkId(req.params.id));
+    if (!a) throw fail(404, 'Not found');
+    const ids = new Set();
+    for (const side of ['in', 'out']) if (a.proof?.[side]?.selfie) ids.add(String(a.proof[side].selfie));
+    for (const c of a.checks || []) if (c.selfie) ids.add(String(c.selfie));
+    // selfies taken that day but never sent (e.g. "Take again") are removed too
+    const from = new Date(`${a.day}T00:00:00+05:30`);
+    const to = new Date(from.getTime() + 24 * 3600000);
+    const loose = await HrFile.find({ owner: a.user, name: /^selfie-\d+\.jpg$/, createdAt: { $gte: from, $lt: to } }).select('_id').lean();
+    for (const f of loose) ids.add(String(f._id));
+    const files = await HrFile.find({ _id: { $in: [...ids] } }).lean();
+    for (const f of files) await fs.unlink(path.join(UPLOAD_DIR, path.basename(f.path))).catch(() => {});
+    await HrFile.deleteMany({ _id: { $in: files.map((f) => f._id) } });
+    for (const side of ['in', 'out']) if (a.proof?.[side]?.selfie) a.proof[side].selfie = '';
+    a.markModified('proof');
+    for (const c of a.checks || []) if (c.selfie) c.selfie = '';
+    a.markModified('checks');
+    await a.save();
+    res.json({ deleted: files.length });
   })
 );
 
