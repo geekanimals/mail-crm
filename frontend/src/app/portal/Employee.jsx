@@ -186,7 +186,7 @@ export function Tasks({ me }) {
     <section className="pt-card">
       <div className="em-row em-between">
         <h2>My tasks</h2>
-        <label className="pt-check"><input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Hide done</label>
+        <label className="pt-check"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Show done</label>
       </div>
       {shown.length === 0 && <p className="pt-muted">{list.length ? 'All your tasks are done.' : 'No tasks given to you yet.'}</p>}
       {shown.map((t) => (
