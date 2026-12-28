@@ -25,20 +25,36 @@ export function device() {
 }
 
 /** live location -> { loc: { lat, lng, acc } } or { error } */
-export function liveLocation() {
-  return new Promise((resolve) => {
-    if (!navigator.geolocation) return resolve({ error: 'this browser has no location' });
+const askOnce = (opts) =>
+  new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       (p) => resolve({ loc: { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy || 0) } }),
-      (e) => resolve({ error: e.code === 1 ? 'location blocked in the browser' : e.code === 3 ? 'location took too long' : 'location not available' }),
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      (e) => resolve({ code: e.code }),
+      opts
     );
   });
+
+export async function liveLocation() {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return { error: 'this browser has no location' };
+  let perm = '';
+  try {
+    perm = (await navigator.permissions.query({ name: 'geolocation' })).state;
+  } catch {
+    /* not supported */
+  }
+  if (perm === 'denied') return { error: 'location is blocked for this site — click the icon at the left of the address bar, set Location to Allow, then Try again' };
+  // precise first; laptops without GPS can be slow, so then a quicker Wi-Fi based one
+  let r = await askOnce({ enableHighAccuracy: true, timeout: perm === 'prompt' ? 60000 : 15000, maximumAge: 0 });
+  if (r.code === 3 || r.code === 2) r = await askOnce({ enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 });
+  if (r.loc) return r;
+  if (r.code === 1) return { error: 'location was not allowed — click the icon at the left of the address bar, set Location to Allow, then Try again' };
+  if (perm === 'prompt') return { error: 'the browser is waiting for you to allow location — click Allow on its popup (or the icon at the left of the address bar)' };
+  return { error: r.code === 3 ? 'location took too long (check that Location Services are on for the browser)' : 'location not available' };
 }
 
 function LocationLine({ state, onRetry }) {
-  if (!state) return <p className="wp-line"><LuMapPin /> Getting your live location…</p>;
-  if (state.error) return <p className="wp-line bad"><LuMapPin /> No location: {state.error}. <button type="button" className="em-link" onClick={onRetry}>Try again</button> (allow location for this site in the browser). You can still go on — HR will see it.</p>;
+  if (!state) return <p className="wp-line"><LuMapPin /> Getting your live location… if the browser asks, click <b>Allow</b>.</p>;
+  if (state.error) return <p className="wp-line bad"><LuMapPin /> No location: {state.error}. <button type="button" className="em-link" onClick={onRetry}>Try again</button> · You can still go on — HR will see it.</p>;
   return <p className="wp-line ok"><LuMapPin /> Live location taken (within about {state.loc.acc || '?'} m) <button type="button" className="em-link" onClick={onRetry}><LuRefreshCw /> again</button></p>;
 }
 
