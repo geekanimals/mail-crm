@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { LuActivity, LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUpload, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
 import { api, campaignName, getToken, setRole, setToken } from '@/lib/api';
 import { AccessProvider, INTERN_PAGES } from '@/lib/access';
+import { Avatar } from '@/lib/hr';
 
 const ICON = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png'; // square logo (always shown)
 const WORDMARK = process.env.NEXT_PUBLIC_BRAND_LOGO_URL || '/logo.png'; // brand name, next to the logo when the sidebar opens
@@ -43,6 +44,7 @@ export default function AppLayout({ children }) {
   const router = useRouter();
   const path = usePathname();
   const [user, setUser] = useState(null);
+  const [photo, setPhoto] = useState(''); // profile photo (team members with the whole CRM)
   const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [unread, setUnread] = useState(0);
@@ -66,6 +68,7 @@ export default function AppLayout({ children }) {
     api('/api/auth/me')
       .then((r) => {
         setRole(r.role);
+        setPhoto(r.photo || '');
         if (r.intern && !r.mustChangePassword) {
           setIntern(true);
           setMine({ position: r.position });
@@ -263,7 +266,7 @@ export default function AppLayout({ children }) {
               </div>}
               {mine && <Link className="top-portal" href="/portal">My portal</Link>}
               <div className="top-user">
-                <span className="avatar">{user.slice(0, 2).toUpperCase()}</span>
+                {photo ? <Avatar name={user} photo={photo} size={34} /> : <span className="avatar">{user.slice(0, 2).toUpperCase()}</span>}
                 <div className="top-user-text">
                   <b>{user}</b>
                   <small>{mine?.position || 'Admin'}</small>

@@ -497,6 +497,72 @@ function useIdle(threshold) {
   return { state, allowed, supported: typeof window !== 'undefined' && 'IdleDetector' in window, ask };
 }
 
+// one sound player for the page, started from a click (browsers block sound a page starts on its own)
+let soundCtx = null;
+function unlockSound() {
+  try {
+    soundCtx = soundCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (soundCtx.state === 'suspended') soundCtx.resume();
+  } catch {
+    /* no sound */
+  }
+}
+function beep(times = 3) {
+  try {
+    const ctx = soundCtx || new (window.AudioContext || window.webkitAudioContext)();
+    soundCtx = ctx;
+    if (ctx.state === 'suspended') ctx.resume();
+    for (let i = 0; i < times; i++) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = 880;
+      g.gain.value = 0.25;
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + i * 0.5);
+      o.stop(ctx.currentTime + i * 0.5 + 0.3);
+    }
+  } catch {
+    /* no sound */
+  }
+}
+
+/** "Break used 32 of 45 min" — counts on while a break is open; past the limit it beeps every minute until the break ends */
+function BreakUsed({ t }) {
+  const [, tick] = useState(0);
+  // the server's minutes, and when they came — counted on from there
+  const since = useRef({ at: Date.now(), used: t.breakUsed, key: '' });
+  const key = `${t.breakUsed}|${t.onBreak}`;
+  if (since.current.key !== key) since.current = { at: Date.now(), used: t.breakUsed, key };
+  const real = t.onBreak && t.breakKind !== 'travel';
+  useEffect(() => {
+    if (!real) return undefined;
+    const iv = setInterval(() => tick((n) => n + 1), 15000);
+    return () => clearInterval(iv);
+  }, [real]);
+  const used = since.current.used + (real ? Math.floor((Date.now() - since.current.at) / 60000) : 0);
+  const over = used - t.breakMax;
+  const lastBeep = useRef(0);
+  const told = useRef(false);
+  useEffect(() => {
+    if (!real || over <= 0 || Date.now() - lastBeep.current < 60000) return;
+    lastBeep.current = Date.now();
+    beep(3);
+    if (!told.current) {
+      told.current = true;
+      try {
+        if (Notification?.permission === 'granted') new Notification('Geek: break time is over', { body: `Your break today is ${used} min — the limit is ${t.breakMax} min. End the break and get back to work.`, requireInteraction: true });
+      } catch {
+        /* no notifications */
+      }
+    }
+  });
+  return (
+    <small className={`wp-brkused ${over > 0 ? 'over' : over > -5 ? 'near' : ''}`}>
+      Break used <b>{used}</b> of {t.breakMax} min{over > 0 ? ` — ${over} min over, HR is told` : ''}
+    </small>
+  );
+}
+
 function alertMe(title, body) {
   try {
     if (Notification?.permission === 'granted') new Notification(title, { body, requireInteraction: true });
@@ -666,11 +732,29 @@ export function Tracker() {
     }
   }, [live, t?.rule?.locEvery, idle.state]);
   // every few minutes, and right away on check-in and when the idle state changes
+  const lastPing = useRef(0);
+  const pingNow = useRef(ping);
+  pingNow.current = ping;
   useEffect(() => {
     if (!live) return undefined;
-    ping();
-    const iv = setInterval(ping, (t.rule.ping || 5) * 60000);
-    return () => clearInterval(iv);
+    const go = () => ((lastPing.current = Date.now()), pingNow.current());
+    go();
+    const iv = setInterval(go, (t.rule.ping || 5) * 60000);
+    // the browser paused this tab (in the background, laptop asleep, no internet): report the moment it is back
+    const wake = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - lastPing.current > 90000) go();
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', wake);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('pageshow', wake);
+    };
   }, [live, idle.state]); // eslint-disable-line react-hooks/exhaustive-deps
   // not checked in yet: look again now and then (a "show your face" check from the manager also comes this way)
   useEffect(() => {
@@ -708,6 +792,7 @@ export function Tracker() {
   }, [live, load]);
   if (!t || !t.checkedIn || t.checkedOut) return null;
   const brk = async (action) => {
+    if (action === 'start') unlockSound(); // the click lets the portal beep later, even from a background tab
     try {
       setT(await api('/api/me/break', { method: 'POST', body: { action } }));
     } catch (e) {
@@ -720,6 +805,7 @@ export function Tracker() {
         <span className="wp-dot" />
         <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving to a new place' : 'On a break') : 'Work tracking on'}</b>
         <small>Keep this portal open in a tab while you work.</small>
+        {t.breakMax > 0 && <BreakUsed t={t} />}
         <div className="em-row">
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {typeof Notification !== 'undefined' && Notification.permission === 'default' && <button className="pt-btn" onClick={() => Notification.requestPermission().then(() => setT({ ...t }))}><LuBell /> Allow alerts</button>}
@@ -750,6 +836,9 @@ export const wpCss = `
 .wp-dot { width: 10px; height: 10px; border-radius: 50%; background: #10b981; box-shadow: 0 0 0 4px rgba(16,185,129,.2); }
 .wp-bar.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
 .wp-warn { width: 100%; color: #b45309 !important; }
+.wp-brkused { padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.55); color: #44403c !important; }
+.wp-brkused.near { background: rgba(245,158,11,.18); color: #92400e !important; }
+.wp-brkused.over { background: rgba(220,38,38,.14); color: #b91c1c !important; font-weight: 600; }
 .wp-modal { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: rgba(20,14,10,.45); }
 .wp-modal .pt-card { width: min(460px, 100%); background: #fffaf6 !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: 0 24px 60px rgba(20,14,10,.25); }
 .wp-modal .pt-card .pt-muted { color: #57534e; }

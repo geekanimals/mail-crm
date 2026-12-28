@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight, LuPlus, LuTrash2 } from 'react-icons/lu';
 import { api, date, notify } from '@/lib/api';
-import { AttachButton, FileList, addDay, dayLabel, fullDay, mondayOf, monthLabel, shiftMonth, thisMonth, todayStr } from '@/lib/hr';
+import { AttachButton, FileList, addDay, dayLabel, fullDay, mondayOf, monthLabel, shiftMonth, thisMonth, todayStr, Who } from '@/lib/hr';
 
 const PRI = { high: 'High', normal: 'Normal', low: 'Low' };
 const ST = { todo: 'To do', doing: 'Doing', done: 'Done' };
@@ -133,7 +133,7 @@ export function Reports() {
       {!data ? <p className="muted">Loading…</p> : data.people.map((p) => (
         <div key={p._id} className="hr-task">
           <div className="row hr-between">
-            <b>{p.name}</b>
+            <Who name={p.name} photo={p.photo} />
             {p.report ? <span className="badge replied">Sent {date(p.report.updatedAt)}</span> : <span className="badge unsubscribed">Not sent</span>}
           </div>
           {p.report && (
@@ -221,7 +221,7 @@ export function Targets({ team }) {
           return (
             <div key={t._id} className="hr-task">
               <div className="row hr-between">
-                <div><b>{t.name}{t.title ? ` · ${t.title}` : ''}</b><small>{doneN} of {t.items.length} done</small></div>
+                <Who name={t.name} photo={t.photo} size={32}><b>{t.name}{t.title ? ` · ${t.title}` : ''}</b><small>{doneN} of {t.items.length} done</small></Who>
                 <div className="row">
                   <button className="btn ghost sm" onClick={() => setForm({ _id: t._id, user: t.user, title: t.title, items: t.items.map((i) => ({ _id: i._id, text: i.text, done: i.done })), files: t.files || [], note: t.note })}>Edit</button>
                   <button className="btn ghost sm tm-del" onClick={() => remove(t)}><LuTrash2 /></button>

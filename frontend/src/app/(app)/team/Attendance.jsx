@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
-import { STATUS, dayLabel, hhmm, hours, monthLabel, shiftMonth, thisMonth, time } from '@/lib/hr';
+import { STATUS, dayLabel, hhmm, hours, monthLabel, shiftMonth, thisMonth, time, Who } from '@/lib/hr';
 import WorkProof from './WorkProof';
 
 export default function Attendance({ reloadOverview }) {
@@ -54,7 +54,7 @@ export default function Attendance({ reloadOverview }) {
           {requests.map((r) => (
             <div key={r._id} className="hr-item">
               <div>
-                <b>{r.name} · {dayLabel(r.day)}</b>
+                <Who name={r.name} photo={r.photo}><b>{r.name} · {dayLabel(r.day)}</b></Who>
                 {r.request.kind === 'resume'
                   ? <small><b>Checked out by mistake — asks to start the day again</b> (checked out at {time(r.checkOut)}; approving removes the check-out and tracking starts again)</small>
                   : <small>{r.request.kind === 'late' ? <b>Late check-in by mistake · </b> : null}{r.request.resume ? <b>+ checked out by mistake, start again · </b> : null}Asks for in {time(r.request.checkIn)}{r.request.checkOut ? `, out ${time(r.request.checkOut)}` : ''}{r.checkIn ? ` (now: in ${time(r.checkIn)}${r.checkOut ? `, out ${time(r.checkOut)}` : ''})` : ' (no check-in that day)'}</small>}
@@ -82,7 +82,7 @@ export default function Attendance({ reloadOverview }) {
         {!data ? <p className="muted">Loading…</p> : people.length === 0 ? <p className="empty">No active employees.</p> : people.map((p) => (
           <div key={p._id} className="hr-month">
             <div className="row hr-between">
-              <b>{p.name}</b>
+              <Who name={p.name} photo={p.photo} />
               <span className="muted small">Present {p.summary.present} · Paid leave {p.summary.paidLeave} · Unpaid leave {p.summary.unpaidLeave} · Absent {p.summary.absent}{p.summary.pendingFix ? ` · ${p.summary.pendingFix} fix request(s)` : ''}</span>
             </div>
             <div className="hr-days">

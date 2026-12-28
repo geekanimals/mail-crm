@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuPlus } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
-import { dayLabel, todayStr } from '@/lib/hr';
+import { dayLabel, todayStr, Who } from '@/lib/hr';
 
 const span = (l) => (l.from === l.to ? dayLabel(l.from) : `${dayLabel(l.from)} – ${dayLabel(l.to)}`);
 const len = (n) => `${n} day${n === 1 ? '' : 's'}`;
@@ -66,7 +66,7 @@ export default function Leaves({ team, reloadOverview }) {
         {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="empty">No {status || ''} leave requests.</p> : list.map((l) => (
           <div key={l._id} className="hr-item">
             <div>
-              <b>{l.name} · {span(l)} · {l.half ? 'half day' : len(l.days)}</b>
+              <Who name={l.name} photo={l.photo}><b>{l.name} · {span(l)} · {l.half ? 'half day' : len(l.days)}</b></Who>
               <small>“{l.reason}”</small>
               {l.status === 'pending' && l.balance && (
                 <small>Balance {l.balance.available} day(s) → {Math.min(l.days, l.balance.available)} paid{l.days > l.balance.available ? `, ${l.days - Math.min(l.days, l.balance.available)} unpaid` : ''}</small>

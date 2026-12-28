@@ -4,6 +4,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { HrFile } from '../hr-models.js';
+import { User } from '../models.js';
 import { removeFile } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
 
@@ -51,6 +52,27 @@ export function canSee(req, idea) {
 }
 const visibleFilter = (req) => (req.role === 'admin' ? {} : req.role === 'client' ? { 'author.key': who(req).key } : { 'author.kind': { $ne: 'client' } });
 
+/** profile photos of the authors and commenters (team members), then the person keys are taken out */
+async function addPhotos(v) {
+  const all = Array.isArray(v) ? v : [v];
+  const people = all.flatMap((o) => [o.author, ...(o.commentList || [])]).filter(Boolean);
+  const keys = [...new Set(people.map((x) => x.key).filter(Boolean))];
+  const ids = keys.filter((k) => mongoose.isValidObjectId(k));
+  const names = keys.filter((k) => k.startsWith('admin:')).map((k) => k.slice(6));
+  const users = keys.length ? await User.find({ role: 'team', $or: [{ _id: { $in: ids } }, { name: { $in: names } }] }).select('name photo').lean() : [];
+  const photo = new Map();
+  for (const u of users) {
+    if (!u.photo) continue;
+    photo.set(String(u._id), u.photo);
+    photo.set(`admin:${u.name}`, u.photo); // a team member with the whole CRM writes as admin:<name>
+  }
+  for (const x of people) {
+    x.photo = photo.get(x.key) || '';
+    delete x.key;
+  }
+  return v;
+}
+
 function shape(req, i, full = false) {
   const me = who(req).key;
   const out = {
@@ -60,7 +82,7 @@ function shape(req, i, full = false) {
     category: i.category,
     status: i.status,
     statusLabel: STATUS_LABEL[i.status],
-    author: { name: i.author?.name, kind: i.author?.kind },
+    author: { name: i.author?.name, kind: i.author?.kind, key: i.author?.key },
     company: req.role === 'admin' ? i.company : undefined,
     mine: i.author?.key === me,
     votes: (i.votes || []).length,
@@ -73,7 +95,7 @@ function shape(req, i, full = false) {
   };
   if (full) {
     out.files = i.files || [];
-    out.commentList = (i.comments || []).map((c) => ({ _id: c._id, name: c.by?.name, kind: c.by?.kind, text: c.text, at: c.at, mine: c.by?.key === me }));
+    out.commentList = (i.comments || []).map((c) => ({ _id: c._id, name: c.by?.name, kind: c.by?.kind, key: c.by?.key, text: c.text, at: c.at, mine: c.by?.key === me }));
     out.history = (i.history || []).map((h) => ({ status: h.status, label: STATUS_LABEL[h.status], by: h.by, at: h.at }));
     out.canEdit = req.role === 'admin' || (out.mine && i.status === 'new');
   }
@@ -100,7 +122,7 @@ router.get(
     const counts = await Idea.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
     const by = Object.fromEntries(counts.map((c) => [c._id, c.n]));
     res.json({
-      list: list.map((i) => shape(req, i)),
+      list: await addPhotos(list.map((i) => shape(req, i))),
       stats: { total: counts.reduce((n, c) => n + c.n, 0), new: by.new || 0, planned: (by.planned || 0) + (by.progress || 0), done: by.done || 0 },
       categories: CATEGORIES,
       statuses: STATUSES.map((k) => ({ key: k, label: STATUS_LABEL[k] })),
@@ -128,7 +150,7 @@ router.post(
       company = (await mongoose.model('Company').findById(req.account.companyId).select('name').lean())?.name || '';
     }
     const idea = await Idea.create({ ...fields(req.body), author: me, company, votes: [me.key], history: [{ status: 'new', by: me.name }] });
-    res.status(201).json(shape(req, idea.toObject(), true));
+    res.status(201).json(await addPhotos(shape(req, idea.toObject(), true)));
   })
 );
 
@@ -138,7 +160,7 @@ async function load(req) {
   return i;
 }
 
-router.get('/:id', ah(async (req, res) => res.json(shape(req, (await load(req)).toObject(), true))));
+router.get('/:id', ah(async (req, res) => res.json(await addPhotos(shape(req, (await load(req)).toObject(), true)))));
 
 router.post(
   '/:id/vote',
@@ -147,7 +169,7 @@ router.post(
     const me = who(req).key;
     const has = i.votes.includes(me);
     await Idea.updateOne({ _id: i._id }, has ? { $pull: { votes: me } } : { $addToSet: { votes: me } });
-    res.json(shape(req, (await Idea.findById(i._id).lean()), true));
+    res.json(await addPhotos(shape(req, (await Idea.findById(i._id).lean()), true)));
   })
 );
 
@@ -159,7 +181,7 @@ router.post(
     if (!text) throw fail(400, 'Write a comment');
     i.comments.push({ by: who(req), text });
     await i.save();
-    res.status(201).json(shape(req, i.toObject(), true));
+    res.status(201).json(await addPhotos(shape(req, i.toObject(), true)));
   })
 );
 
@@ -172,7 +194,7 @@ router.delete(
     if (req.role !== 'admin' && c.by?.key !== who(req).key) throw fail(403, 'You can delete only your own comment');
     c.deleteOne();
     await i.save();
-    res.json(shape(req, i.toObject(), true));
+    res.json(await addPhotos(shape(req, i.toObject(), true)));
   })
 );
 
@@ -201,7 +223,7 @@ router.put(
       i.adminNote = str(req.body.adminNote, 1000);
     }
     await i.save();
-    res.json(shape(req, i.toObject(), true));
+    res.json(await addPhotos(shape(req, i.toObject(), true)));
   })
 );
 
@@ -216,7 +238,7 @@ router.post(
     for (const f of files) if (!i.files.some((x) => x.id === String(f._id))) i.files.push({ id: String(f._id), name: f.name, size: f.size, type: f.type });
     if (i.files.length > 10) throw fail(400, 'An idea can have up to 10 files');
     await i.save();
-    res.json(shape(req, i.toObject(), true));
+    res.json(await addPhotos(shape(req, i.toObject(), true)));
   })
 );
 

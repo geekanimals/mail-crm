@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight, LuPlus, LuTrash2 } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
-import { PayslipView, dayLabel, monthLabel, rupees, shiftMonth, thisMonth, todayStr } from '@/lib/hr';
+import { PayslipView, dayLabel, monthLabel, rupees, shiftMonth, thisMonth, todayStr, Who } from '@/lib/hr';
 import { useColumns } from '@/lib/columns';
 
 // tick chips above the payroll table (Employee, Net and Slip always show)
@@ -142,7 +142,7 @@ export function Payroll() {
                   const locked = s?.status === 'paid';
                   return (
                     <tr key={`${p._id}-${month}-${s?.updatedAt || ''}`}>
-                      <td><b>{p.name}</b><small className="tm-sub">{[p.code, p.title].filter(Boolean).join(' · ')}</small></td>
+                      <td><Who name={p.name} photo={p.photo} size={32}><b>{p.name}</b><small className="tm-sub">{[p.code, p.title].filter(Boolean).join(' · ')}</small></Who></td>
                       {onCol('days') && <td data-label="Days">{c.paidDays} / {c.unpaidDays}<small className="tm-sub">Present {c.present} · Leave {c.paidLeave}</small></td>}
                       {onCol('gross') && <td data-label="Gross">{rupees(c.gross)}</td>}
                       {onCol('lop') && <td data-label="Loss of pay">{rupees(c.lossOfPay)}</td>}

@@ -7,7 +7,7 @@ import {
   LuArrowUp, LuCheck, LuChevronRight, LuLightbulb, LuMessageCircle, LuPaperclip, LuPencil, LuPlus, LuSearch, LuSend, LuTrash2, LuX,
 } from 'react-icons/lu';
 import { api } from '@/lib/api';
-import { openFile, uploadFile } from '@/lib/hr';
+import { Avatar, openFile, uploadFile } from '@/lib/hr';
 
 const when = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const ago = (d) => {
@@ -19,6 +19,8 @@ const ago = (d) => {
   const days = Math.round(h / 24);
   return days < 30 ? `${days} d ago` : when(d);
 };
+/** the person's profile photo when they have one, else their initials */
+const Ava = ({ name, photo, sm }) => (photo ? <Avatar name={name} photo={photo} size={sm ? 24 : 34} /> : <span className={`ib-ava ${sm ? 'sm' : ''}`}>{initials(name)}</span>);
 const initials = (n = '') => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
 const KIND = { admin: 'Admin', team: 'Team', insights: 'Insights', client: 'Client' };
 
@@ -120,7 +122,7 @@ function Detail({ id, statuses, onClose, onChanged, say, onEdit, tone }) {
             </div>
             <h2 className="ib-dtitle">{d.title}</h2>
             <div className="ib-meta">
-              <span className="ib-ava">{initials(d.author.name)}</span>
+              <Ava name={d.author.name} photo={d.author.photo} />
               <span><b>{d.author.name}</b> · {KIND[d.author.kind]}{d.company ? ` · ${d.company}` : ''} · {when(d.createdAt)}</span>
             </div>
             <p className="ib-detail">{d.detail}</p>
@@ -168,7 +170,7 @@ function Detail({ id, statuses, onClose, onChanged, say, onEdit, tone }) {
               {d.commentList.length === 0 && <p className="ib-muted">No comments yet. Add a thought or a vote of support.</p>}
               {d.commentList.map((c) => (
                 <div key={c._id} className={`ib-comment ${c.kind === 'admin' ? 'admin' : ''}`}>
-                  <span className="ib-ava sm">{initials(c.name)}</span>
+                  <Ava name={c.name} photo={c.photo} sm />
                   <div className="ib-grow">
                     <div className="ib-row ib-between"><b>{c.name}{c.kind === 'admin' ? ' · Admin' : ''}</b><small>{ago(c.at)}</small></div>
                     <p>{c.text}</p>
@@ -287,7 +289,7 @@ export default function IdeaBucket({ tone = '', bare = false }) {
                 <p>{i.detail}</p>
                 {i.adminNote && <div className="ib-note sm"><b>Admin:</b> {i.adminNote}</div>}
                 <div className="ib-foot">
-                  <span className="ib-ava sm">{initials(i.author.name)}</span>
+                  <Ava name={i.author.name} photo={i.author.photo} sm />
                   <span className="ib-grow">{i.author.name}{i.company ? ` · ${i.company}` : ''} · {ago(i.createdAt)}</span>
                   {i.files > 0 && <span className="ib-count"><LuPaperclip /> {i.files}</span>}
                   <span className="ib-count"><LuMessageCircle /> {i.comments}</span>

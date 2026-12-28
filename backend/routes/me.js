@@ -9,7 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot, placeName, planFlags, autoCheck } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakFlags, pingFlags, point, rules, workSpot, placeName, planFlags, autoCheck } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -176,6 +176,7 @@ router.post(
     const flags = checkOutFlags({ proof, inProof: a.proof?.in || {}, day: a.day, when: proof.at, rule: await rules() });
     for (const b of a.breaks) if (!b.end) b.end = proof.at; // a break still open ends at check-out
     a.checkOut = proof.at; // checking out again updates the time (and the check-out flags)
+    a.flags.push(...breakFlags(a, await rules(), proof.at));
     a.report = report;
     a.proof = { ...(a.proof?.toObject?.() || a.proof || {}), out: keep(proof) };
     const outCodes = ['no_location_out', 'moved_out', 'net_changed_out', 'device_changed_out', 'early'];
@@ -193,6 +194,8 @@ const tracking = (a, rule) => ({
   checkedOut: !!a?.checkOut,
   onBreak: a ? onBreak(a) : false,
   breakKind: a ? (a.breaks || []).find((b) => !b.end)?.kind || '' : '',
+  breakUsed: a ? breakUsed(a) : 0, // minutes so far today (the portal counts on from here while a break is open)
+  breakMax: rule.breakMax || 0,
   check: a && !a.checkOut ? dueCheck(a, rule) : null,
   rule: { ping: rule.ping, locEvery: rule.locEvery, answerIn: rule.answerIn, idleAsk: rule.idleAsk },
   lastLocAt: a ? [...(a.pings || [])].reverse().find((p) => p.loc || p.wantLoc)?.at || null : null,
@@ -242,7 +245,7 @@ router.post(
       const auto = autoCheck(a, last, ping, rule);
       if (auto) a.checks.push(auto);
     }
-    a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule));
+    a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule), ...breakFlags(a, rule));
     a.markModified('checks');
     await a.save();
     return tracking(a, rule);
@@ -292,6 +295,7 @@ router.post(
     if (req.body?.action === 'start') {
       if (!open) a.breaks.push({ start: new Date(), kind: 'break' });
     } else if (open) open.end = new Date();
+    a.flags.push(...breakFlags(a, rule));
     await a.save();
     return res.json(tracking(a, rule));
   }))
@@ -340,6 +344,7 @@ router.post(
     if (kind === 'break') {
       a.away.push({ from, to, kind, note });
       a.breaks.push({ start: from, end: to, kind: 'break' });
+      a.flags.push(...breakFlags(a, rule));
     } else {
       // counted as working time once HR accepts it
       a.flags.push({ code: 'away_work', text: `Away from the laptop ${mins} min — says it was work`, at: new Date(), status: 'explained', why: note });

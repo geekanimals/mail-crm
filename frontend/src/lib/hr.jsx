@@ -99,6 +99,18 @@ export function Avatar({ name, photo, size = 40, className = '' }) {
   );
 }
 
+/** a person's profile photo (or initials) beside their name — used in every HR list */
+export function Who({ name, photo, size = 28, children }) {
+  return (
+    <span className="hr-who">
+      <Avatar name={name} photo={photo} size={size} />
+      <span className="hr-who-txt">{children ?? <b>{name}</b>}</span>
+      <style>{`.hr-who { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.hr-who-txt { display: grid; gap: 2px; min-width: 0; }`}</style>
+    </span>
+  );
+}
+
 /** shrink a picked image to a 512px JPEG before upload, so photos stay small */
 async function squarePhoto(file) {
   if (!/^image\//.test(file.type)) throw new Error('Choose an image (JPG, PNG or WEBP)');

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuCamera, LuChevronLeft, LuChevronRight, LuMapPin, LuRoute, LuSettings } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
-import { Avatar, addDay, dayLabel, monthLabel, shiftMonth, thisMonth, time, todayStr } from '@/lib/hr';
+import { Avatar, addDay, dayLabel, monthLabel, shiftMonth, thisMonth, time, todayStr, Who } from '@/lib/hr';
 
 const map = (l) => (l?.lat ? `https://www.google.com/maps?q=${l.lat},${l.lng}` : '');
 const metres = (a, b) => {
@@ -78,7 +78,9 @@ function Live({ onCheck }) {
               <div>
                 <b>{p.name}</b>
                 <small><i style={{ background: color }} />{label}{p.lastSeen && p.status === 'offline' ? ` since ${time(p.lastSeen)}` : ''}</small>
-                {p.stats && <small>Active {hm(p.stats.active + p.stats.unknown)} of {hm(p.stats.checkedIn)} · {p.stats.work} changes saved</small>}
+                {p.stats && <small>{`Active ${hm(p.stats.active + p.stats.unknown)} of ${hm(Math.max(0, p.stats.checkedIn - p.stats.breaks))} working time · ${p.stats.work} changes saved`}</small>}
+                {p.stats && <small className="wpa-split">{[`Break ${hm(p.stats.breakUsed ?? p.stats.breaks)}${p.stats.breakMax ? ` of ${p.stats.breakMax}m` : ''}`, p.stats.idle + p.stats.locked > 0 && `Idle / locked ${hm(p.stats.idle + p.stats.locked)}`, p.stats.offline > 0 && `Portal closed ${hm(p.stats.offline)}`].filter(Boolean).join(' · ')}</small>}
+                {p.stats?.breakMax > 0 && p.stats.breakUsed > p.stats.breakMax && <small className="wpa-warn">Break over by {hm(p.stats.breakUsed - p.stats.breakMax)}</small>}
                 {(p.away || p.quiet || p.openFlags > 0) && (
                   <small className="wpa-warn">{[p.away && `Away from work location (${km(p.awayBy)})`, p.quiet && 'No work saved for 2+ hours', p.openFlags > 0 && `${p.openFlags} flags`].filter(Boolean).join(' · ')}</small>
                 )}
@@ -132,16 +134,17 @@ function ReportCard() {
       {!d ? <p className="muted">Loading…</p> : (
         <div className="wpa-table">
           <table>
-            <thead><tr><th>Employee</th><th>Days</th><th>Checked in</th><th>Active</th><th>Active %</th><th>Idle</th><th>Portal closed</th><th>Changes saved</th><th>Late</th><th>Outside</th><th>Missed checks</th><th>Flags (rejected)</th><th>Full / half / absent</th></tr></thead>
+            <thead><tr><th>Employee</th><th>Days</th><th>Checked in</th><th>Active</th><th>Active %</th><th>Idle</th><th>Break</th><th>Portal closed</th><th>Changes saved</th><th>Late</th><th>Outside</th><th>Missed checks</th><th>Flags (rejected)</th><th>Full / half / absent</th></tr></thead>
             <tbody>
               {d.people.map((p) => (
                 <tr key={p._id}>
-                  <td><b>{p.name}</b></td>
+                  <td><Who name={p.name} photo={p.photo} /></td>
                   <td>{p.days}{p.untracked ? <small className="muted" title="Days before tracking started: present, no activity data"> ({p.untracked} old)</small> : ''}</td>
                   <td>{hm(p.checkedIn)}</td>
                   <td>{hm(p.active)}</td>
                   <td><b style={{ color: p.activePct >= 75 ? '#059669' : p.activePct >= 50 ? '#d97706' : '#dc2626' }}>{p.activePct}%</b></td>
                   <td>{hm(p.idle)}</td>
+                  <td>{hm(p.breakUsed ?? p.breaks)}{p.breakOver ? <small className="wpa-over" title="Days the break went over the limit"> · {p.breakOver} over</small> : ''}</td>
                   <td>{hm(p.offline)}</td>
                   <td>{p.work}</td>
                   <td>{p.late}</td>
@@ -209,7 +212,7 @@ export default function WorkProof() {
           {places.map((p) => (
             <div key={p._id} className="hr-item">
               <div>
-                <b>{p.name}</b>
+                <Who name={p.name} photo={p.photo} />
                 <small>{p.place.label} · <a href={map(p.place)} target="_blank" rel="noreferrer">See on map</a> (±{p.place.acc || '?'} m)</small>
               </div>
               <div className="row">
@@ -245,6 +248,7 @@ export default function WorkProof() {
             <label>Active hours for a half day<input type="number" min="1" value={rules.halfHours} onChange={(e) => setRules({ ...rules, halfHours: e.target.value })} /></label>
             <label>Alert after no work (hours)<input type="number" min="1" value={rules.quietHours} onChange={(e) => setRules({ ...rules, quietHours: e.target.value })} /></label>
             <label>Automatic selfie checks a day (0 = off)<input type="number" min="0" max="6" value={rules.autoChecks} onChange={(e) => setRules({ ...rules, autoChecks: e.target.value })} /></label>
+            <label>Break allowed a day (minutes, 0 = no limit)<input type="number" min="0" max="240" value={rules.breakMax ?? 30} onChange={(e) => setRules({ ...rules, breakMax: e.target.value })} /></label>
             <label>Automatic check after idle (minutes)<input type="number" min="5" value={rules.autoIdle} onChange={(e) => setRules({ ...rules, autoIdle: e.target.value })} /></label>
             <div className="row"><button className="btn sm">Save</button><button type="button" className="btn ghost sm" onClick={() => setRules(null)}>Cancel</button></div>
           </form>
@@ -273,10 +277,10 @@ export default function WorkProof() {
                       </div>
                       <div className="wpa-stats">
                         <span>Checked in <b>{hm(a.stats.checkedIn)}</b></span>
-                        <span>Active <b>{hm(a.stats.active + a.stats.unknown)}</b></span>
+                        <span>Active <b>{hm(a.stats.active + a.stats.unknown)}</b> of {hm(Math.max(0, a.stats.checkedIn - a.stats.breaks))}</span>
                         <span>Idle / locked <b>{hm(a.stats.idle + a.stats.locked)}</b></span>
                         <span>Portal closed <b>{hm(a.stats.offline)}</b></span>
-                        <span>Breaks <b>{hm(a.stats.breaks)}</b></span>
+                        <span className={a.stats.breakMax > 0 && a.stats.breakUsed > a.stats.breakMax ? 'over' : ''}>Break <b>{hm(a.stats.breakUsed ?? a.stats.breaks)}</b>{a.stats.breakMax ? ` of ${a.stats.breakMax}m` : ''}</span>
                         <span>At work location <b>{a.stats.locChecks ? `${a.stats.atSpot}/${a.stats.locChecks} checks` : '—'}</b></span>
                         <span>Changes saved <b>{a.stats.work}</b></span>
                       </div>
@@ -350,6 +354,8 @@ const css = `
 .wpa-chip small { color: var(--muted, #64748b); font-size: 12px; display: flex; align-items: center; gap: 6px; }
 .wpa-chip small i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .wpa-warn { color: #dc2626 !important; }
+.wpa-split { color: var(--muted, #64748b) !important; }
+.wpa-stats span.over, .wpa-stats span.over b, .wpa-over { color: #dc2626 !important; }
 .wpa-stats { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 13px; color: var(--muted, #64748b); }
 .wpa-stats b { color: var(--ink, #0f172a); margin-left: 4px; }
 .wpa-tl { position: relative; height: 14px; border-radius: 7px; background: rgba(148,163,184,.15); overflow: hidden; }

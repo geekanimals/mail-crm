@@ -20,6 +20,7 @@ export const RULE_DEFAULTS = {
   quietHours: 2, // checked in this long with no work at all: alert
   autoChecks: 3, // automatic "show your face" checks a day when someone seems away (0 = off)
   autoIdle: 20, // minutes idle / screen locked (not on a break) before an automatic check
+  breakMax: 30, // minutes of break allowed a day — short breaks add up; more: the portal beeps and HR gets a flag (0 = no limit)
 };
 export async function rules() {
   const saved = (await getSetting('attendanceRules', null)) || {};
@@ -180,6 +181,28 @@ export const workSpot = (a) => {
   const moves = (a.moves || []).filter((m) => m.loc);
   return moves.length ? moves[moves.length - 1].loc : a.proof?.in?.loc || null;
 };
+/** minutes of break taken on the day (travel to a new place is not a break); an open break counts up to now */
+export function breakUsed(a, now = new Date()) {
+  const end = a?.checkOut ? new Date(a.checkOut).getTime() : now.getTime();
+  const ms = (a?.breaks || [])
+    .filter((b) => b.kind !== 'travel')
+    .reduce((n, b) => n + Math.max(0, Math.min(b.end ? new Date(b.end).getTime() : end, end) - new Date(b.start).getTime()), 0);
+  return Math.floor(ms / 60000);
+}
+/** break over the day's limit: one flag a day, its text kept up to date while HR has not looked at it yet */
+export function breakFlags(a, rule, now = new Date()) {
+  if (!rule.breakMax) return [];
+  const used = breakUsed(a, now);
+  const over = used - rule.breakMax;
+  if (over <= 0) return [];
+  const text = `Break ${used} min today — ${over} min over the ${rule.breakMax} min allowed`;
+  const had = (a.flags || []).find((f) => f.code === 'break_over');
+  if (had) {
+    if (had.status === 'open' && had.text !== text) had.text = text;
+    return [];
+  }
+  return [{ code: 'break_over', text, at: now, status: 'open' }];
+}
 export const onBreak = (a) => (a.breaks || []).some((b) => !b.end);
 
 /** a random check that falls in a break (or travel to a new place) is skipped: the person is away on purpose */
@@ -288,6 +311,8 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
   const per = rule.ping;
   const brk = (a.breaks || []).map((b) => [new Date(b.start).getTime(), b.end ? new Date(b.end).getTime() : end]);
   stats.breaks = Math.round(brk.reduce((n, [s, e]) => n + Math.max(0, Math.min(e, end) - s), 0) / 60000);
+  stats.breakUsed = breakUsed(a, new Date(end)); // real breaks only (travel to a new place is shown as moving)
+  stats.breakMax = rule.breakMax || 0;
   const inBreak = (t) => brk.some(([s, e]) => t >= s && t <= e);
   // each report counts until the next one, at most one report interval (so extra location checks are not counted twice)
   const pings = (a.pings || []).filter((p) => {

@@ -11,7 +11,7 @@ import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today, atTime } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { RULE_DEFAULTS, dayStats, missedChecks, onBreak, planFlags, rules as attendanceRules } from '../attendance-proof.js';
+import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, planFlags, rules as attendanceRules } from '../attendance-proof.js';
 import { deleteFile } from '../storage.js';
 
 const router = Router();
@@ -21,8 +21,13 @@ async function employee(idv) {
   if (!u) throw fail(404, 'Employee not found');
   return u;
 }
-const names = async () => new Map((await employees()).map((u) => [String(u._id), u.name]));
-const withName = (list, map) => list.map((x) => ({ ...x, name: map.get(String(x.user)) || '(deleted)' }));
+const names = async () => {
+  const list = await employees();
+  const map = new Map(list.map((u) => [String(u._id), u.name]));
+  map.photos = new Map(list.map((u) => [String(u._id), u.photo || ''])); // profile photo next to the name everywhere
+  return map;
+};
+const withName = (list, map) => list.map((x) => ({ ...x, name: map.get(String(x.user)) || '(deleted)', photo: map.photos?.get(String(x.user)) || '' }));
 
 // overview: who is in today, what waits for the admin
 router.get(
@@ -72,7 +77,7 @@ router.get(
     const month = isMonth(req.query.month) ? req.query.month : today().slice(0, 7);
     const people = mongoose.isValidObjectId(req.query.user) ? [await employee(req.query.user)] : await employees({ active: true });
     const out = [];
-    for (const u of people) out.push({ _id: u._id, name: u.name, ...(await registerFor(u, month)) });
+    for (const u of people) out.push({ _id: u._id, name: u.name, photo: u.photo || '', ...(await registerFor(u, month)) });
     res.json({ month, people: out });
   })
 );
@@ -226,7 +231,7 @@ router.get(
   '/work-places',
   ah(async (_req, res) => {
     const list = await employees({ active: true, 'workProof.place.status': 'pending' });
-    res.json(list.map((u) => ({ _id: u._id, name: u.name, place: u.workProof.place })));
+    res.json(list.map((u) => ({ _id: u._id, name: u.name, photo: u.photo || '', place: u.workProof.place })));
   })
 );
 router.post(
@@ -282,8 +287,9 @@ async function settleChecks(day) {
   const rule = await attendanceRules();
   const rows = await Attendance.find({ day, checkIn: { $ne: null } });
   for (const a of rows) {
-    const flags = [...missedChecks(a, rule), ...planFlags(a, rule)];
-    if (flags.length) {
+    const before = (a.flags || []).find((f) => f.code === 'break_over')?.text;
+    const flags = [...missedChecks(a, rule), ...planFlags(a, rule), ...breakFlags(a, rule)];
+    if (flags.length || (a.flags || []).find((f) => f.code === 'break_over')?.text !== before) {
       a.flags.push(...flags);
       a.markModified('checks');
       // the portal may save at this moment: then the next look adds them (never fails the HR page)
@@ -434,7 +440,7 @@ router.get(
       people: list.map((u) => {
         const email = String(u.email || '').toLowerCase();
         const mine = rows.filter((a) => String(a.user) === String(u._id) && a.checkIn);
-        const t = { untracked: 0, days: mine.length, checkedIn: 0, active: 0, idle: 0, offline: 0, breaks: 0, work: 0, flags: 0, rejected: 0, missedChecks: 0, outside: 0, late: 0, full: 0, half: 0, absent: 0 };
+        const t = { untracked: 0, days: mine.length, checkedIn: 0, active: 0, idle: 0, offline: 0, breaks: 0, breakUsed: 0, breakOver: 0, work: 0, flags: 0, rejected: 0, missedChecks: 0, outside: 0, late: 0, full: 0, half: 0, absent: 0 };
         for (const a of mine) {
           const st = dayStats(a, rule, new Date(), work.get(`${email}|${a.day}`) || 0);
           if (!st.tracked) {
@@ -447,6 +453,8 @@ router.get(
           t.idle += st.idle + st.locked;
           t.offline += st.offline;
           t.breaks += st.breaks;
+          t.breakUsed += st.breakUsed;
+          if (st.breakMax && st.breakUsed > st.breakMax) t.breakOver++; // days over the break limit
           t.work += st.work;
           t.flags += (a.flags || []).length;
           t.rejected += (a.flags || []).filter((f) => f.status === 'rejected').length;
@@ -485,6 +493,7 @@ router.put(
       quietHours: n(b.quietHours, cur.quietHours, 1, 8),
       autoChecks: n(b.autoChecks, cur.autoChecks, 0, 6),
       autoIdle: n(b.autoIdle, cur.autoIdle, 5, 120),
+      breakMax: n(b.breakMax, cur.breakMax, 0, 240),
       ping: cur.ping,
       locEvery: cur.locEvery,
     };
@@ -644,7 +653,7 @@ router.get(
     const week = isDay(req.query.week) ? weekOf(req.query.week) : weekOf(today());
     const [people, list] = await Promise.all([employees({ active: true }), WeeklyReport.find({ week }).lean()]);
     const byUser = new Map(list.map((r) => [String(r.user), r]));
-    res.json({ week, people: people.map((u) => ({ _id: u._id, name: u.name, report: byUser.get(String(u._id)) || null })) });
+    res.json({ week, people: people.map((u) => ({ _id: u._id, name: u.name, photo: u.photo || '', report: byUser.get(String(u._id)) || null })) });
   })
 );
 router.get(
@@ -769,7 +778,7 @@ router.get(
       const s = saved.get(String(u._id));
       if (!s && !u.active) continue;
       const reg = await registerFor(u, month);
-      out.push({ _id: u._id, name: u.name, title: u.title, code: u.employee?.code || '', calc: payroll({ month, summary: reg.summary, salary: u.salary || {} }), summary: reg.summary, slip: s || null });
+      out.push({ _id: u._id, name: u.name, photo: u.photo || '', title: u.title, code: u.employee?.code || '', calc: payroll({ month, summary: reg.summary, salary: u.salary || {} }), summary: reg.summary, slip: s || null });
     }
     res.json({ month, people: out });
   })
