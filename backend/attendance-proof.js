@@ -75,6 +75,40 @@ export async function ipInfo(ip) {
   return v;
 }
 
+/** the street address of a GPS point (OpenStreetMap), cached; '' when it can't be found */
+const addrCache = new Map();
+export async function placeName(loc) {
+  if (!loc || loc.lat == null) return '';
+  const key = `${loc.lat.toFixed(4)},${loc.lng.toFixed(4)}`;
+  if (addrCache.has(key)) return addrCache.get(key);
+  let name = '';
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${loc.lat}&lon=${loc.lng}`, {
+      headers: { 'User-Agent': 'GeekCRM/1.0 (crm.geekcreativeagency.com)', 'Accept-Language': 'en' },
+      signal: AbortSignal.timeout(5000),
+    });
+    const j = await r.json();
+    const a = j?.address || {};
+    const parts = [a.house_number && a.road ? `${a.house_number} ${a.road}` : a.road, a.neighbourhood || a.suburb || a.quarter, a.city || a.town || a.village || a.county, a.state, a.postcode];
+    name = [...new Set(parts.filter(Boolean))].join(', ') || String(j?.display_name || '').slice(0, 200);
+  } catch {
+    /* try the next service */
+  }
+  if (!name) {
+    try {
+      const r = await fetch(`https://photon.komoot.io/reverse?lat=${loc.lat}&lon=${loc.lng}&lang=en`, { signal: AbortSignal.timeout(5000) });
+      const p = (await r.json())?.features?.[0]?.properties || {};
+      name = [...new Set([p.housenumber && p.street ? `${p.housenumber} ${p.street}` : p.street || p.name, p.district || p.locality, p.city || p.county, p.state, p.postcode].filter(Boolean))].join(', ');
+    } catch {
+      /* no address: the GPS point alone is kept */
+    }
+  }
+  if (!name) return ''; // not cached, so it is tried again next time
+  addrCache.set(key, name);
+  if (addrCache.size > 5000) addrCache.clear();
+  return name;
+}
+
 const km = (m) => (m >= 1000 ? `${Math.round(m / 100) / 10} km` : `${m} m`);
 const flag = (code, text) => ({ code, text, at: new Date(), status: 'open' });
 

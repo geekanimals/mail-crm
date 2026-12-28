@@ -25,6 +25,7 @@ function Side({ label, p, home, at }) {
       <span>{label} · {time(at)}</span>
       <b>{p.usual === false ? `Another place: ${p.place || '—'}` : label === 'Check-in' ? 'Usual location' : ''}</b>
       {p.usual === false && p.reason && <small>Why: {p.reason}</small>}
+      {p.addr && <small>Address: {p.addr}</small>}
       <small>
         {p.loc ? <a href={map(p.loc)} target="_blank" rel="noreferrer"><LuMapPin /> Map (±{p.loc.acc || '?'} m)</a> : <em>No location ({p.locError || 'not shared'})</em>}
         {d != null && ` · ${km(d)} from usual`}

@@ -9,7 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot, placeName } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -102,6 +102,7 @@ async function proofFrom(req) {
     locError: point(b.loc) ? '' : str(b.locError, 200) || 'not shared',
     ip,
     net: await ipInfo(ip),
+    addr: await placeName(point(b.loc)),
     device: /^[a-z0-9-]{8,64}$/i.test(String(b.device || '')) ? String(b.device) : '',
     deviceLabel: str(b.deviceLabel, 120),
     selfie,
@@ -308,14 +309,20 @@ router.post(
   })
 );
 
+// the address of the employee's live GPS point (shown in the form before saving)
+router.post(
+  '/address',
+  ah(async (req, res) => res.json({ address: await placeName(point(req.body?.loc)) }))
+);
+
 // the usual work location (home): saved by the employee, approved by HR
 router.put(
   '/work-place',
   ah(async (req, res) => {
     const loc = point(req.body?.loc);
     if (!loc) throw fail(400, 'Allow location in the browser, then try again');
-    const label = str(req.body?.label, 200);
-    if (!label) throw fail(400, 'Write the address / area of your usual work location');
+    // the address comes from the GPS point itself; a typed name is only used when no address is found
+    const label = (await placeName(loc)) || str(req.body?.label, 200) || `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
     const u = await User.findById(me(req)._id);
     const wp = { ...(u.workProof || {}) };
     const before = wp.place;

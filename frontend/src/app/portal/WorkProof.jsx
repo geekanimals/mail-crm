@@ -219,19 +219,32 @@ export function CheckOut({ again, onDone, onCancel, report: before = '' }) {
 /** the usual work location: saved once by the employee, approved by HR */
 export function WorkPlace({ place, onSaved }) {
   const [open, setOpen] = useState(false);
-  const [label, setLabel] = useState(place?.label || '');
+  const [label] = useState(place?.label || '');
   const [where, setWhere] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [addr, setAddr] = useState('');
   const locate = () => {
     setWhere(null);
-    liveLocation().then(setWhere);
+    setAddr('');
+    liveLocation().then((w) => {
+      setWhere(w);
+      if (!w.loc) return;
+      api('/api/me/address', { method: 'POST', body: { loc: w.loc } })
+        .then(async (r) => {
+          if (r.address) return setAddr(r.address);
+          // the server could not find it: ask a free address service from the browser
+          const j = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${w.loc.lat}&longitude=${w.loc.lng}&localityLanguage=en`).then((x) => x.json());
+          setAddr([...new Set([j.locality, j.city, j.principalSubdivision, j.postcode].filter(Boolean))].join(', ') || `${w.loc.lat.toFixed(5)}, ${w.loc.lng.toFixed(5)}`);
+        })
+        .catch(() => setAddr(`${w.loc.lat.toFixed(5)}, ${w.loc.lng.toFixed(5)}`));
+    });
   };
   const save = async (e) => {
     e.preventDefault();
     if (!where?.loc) return notify('Allow location first', 'error');
     setBusy(true);
     try {
-      await api('/api/me/work-place', { method: 'PUT', body: { label, loc: where.loc } });
+      await api('/api/me/work-place', { method: 'PUT', body: { label: addr || label, loc: where.loc } });
       notify('Saved — HR will approve it');
       setOpen(false);
       onSaved();
@@ -255,8 +268,14 @@ export function WorkPlace({ place, onSaved }) {
       </div>
       {open && (
         <form className="em-form" onSubmit={save}>
-          <label className="em-wide">Address / area<input required value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. HSR Layout, Bengaluru" /></label>
           <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
+          {where?.loc && (
+            <div className="em-wide wp-addr">
+              <span>Address from your live location</span>
+              <b>{addr || 'Finding the address…'}</b>
+              <a href={`https://www.google.com/maps?q=${where.loc.lat},${where.loc.lng}`} target="_blank" rel="noreferrer">See it on the map</a>
+            </div>
+          )}
           <p className="pt-muted em-wide">Save this only while you are at that place — your live location now is what gets saved.</p>
           <div className="em-row em-wide"><button className="pt-btn solid" disabled={busy || !where?.loc}>Save</button><button type="button" className="pt-btn" onClick={() => setOpen(false)}>Cancel</button></div>
         </form>
@@ -553,6 +572,8 @@ export function Tracker() {
 }
 
 export const wpCss = `
+.wp-addr { display: grid; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgba(16,185,129,.08); border: 1px solid rgba(16,185,129,.2); }
+.wp-addr span { font-size: 12px; color: #6b7280; } .wp-addr a { font-size: 13px; }
 .wp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 18px; margin-bottom: 18px; border-radius: 16px; background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.25); }
 .wp-bar.brk { background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.3); }
 .wp-bar small { color: #6b7280; }
