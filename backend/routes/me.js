@@ -193,9 +193,19 @@ const onFreshRow = async (fn) => {
   }
 };
 
+// one employee's reports run one after another (two tabs ping together) — the retry above stays for a
+// ping that meets a break / check save
+const chains = new Map();
+const oneAtATime = (key, fn) => {
+  const run = (chains.get(key) || Promise.resolve()).catch(() => {}).then(fn);
+  chains.set(key, run);
+  run.finally(() => chains.get(key) === run && chains.delete(key)).catch(() => {});
+  return run;
+};
+
 router.post(
   '/ping',
-  ah(async (req, res) => res.json(await onFreshRow(async () => {
+  ah(async (req, res) => res.json(await oneAtATime(String(me(req)._id), () => onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
     if (!a?.checkIn || a.checkOut) return tracking(a, rule);
@@ -224,7 +234,7 @@ router.post(
     a.markModified('checks');
     await a.save();
     return tracking(a, rule);
-  })))
+  }))))
 );
 
 // answer a "show your face" check: selfie + live location
