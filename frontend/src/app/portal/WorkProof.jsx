@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LuActivity, LuBell, LuCamera, LuCoffee, LuMapPin, LuRefreshCw } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
+import { reportProblem } from '@/components/ReportErrors';
 import { uploadFile } from '@/lib/hr';
 
 /** this laptop / browser: an id kept in the browser (registered on the first check-in) */
@@ -42,14 +43,18 @@ export async function liveLocation() {
   } catch {
     /* not supported */
   }
-  if (perm === 'denied') return { error: 'location is blocked for this site — click the icon at the left of the address bar, set Location to Allow, then Try again' };
+  if (perm === 'denied') {
+    reportProblem('work-tracking', 'Location problem: location is blocked for the site in the browser', { permission: 'denied' });
+    return { error: 'location is blocked for this site — click the icon at the left of the address bar, set Location to Allow, then Try again' };
+  }
   // precise first; laptops without GPS can be slow, so then a quicker Wi-Fi based one
   let r = await askOnce({ enableHighAccuracy: true, timeout: perm === 'prompt' ? 60000 : 15000, maximumAge: 0 });
   if (r.code === 3 || r.code === 2) r = await askOnce({ enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 });
   if (r.loc) return r;
-  if (r.code === 1) return { error: 'location was not allowed — click the icon at the left of the address bar, set Location to Allow, then Try again' };
-  if (perm === 'prompt') return { error: 'the browser is waiting for you to allow location — click Allow on its popup (or the icon at the left of the address bar)' };
-  return { error: r.code === 3 ? 'location took too long (check that Location Services are on for the browser)' : 'location not available' };
+  const out = (e) => (reportProblem('work-tracking', `Location problem: ${e}`, { permission: perm || 'unknown', code: r.code ?? '' }), { error: e });
+  if (r.code === 1) return out('location was not allowed — click the icon at the left of the address bar, set Location to Allow, then Try again');
+  if (perm === 'prompt') return out('the browser is waiting for you to allow location — click Allow on its popup (or the icon at the left of the address bar)');
+  return out(r.code === 3 ? 'location took too long (check that Location Services are on for the browser)' : 'location not available');
 }
 
 function LocationLine({ state, onRetry }) {
@@ -92,6 +97,7 @@ function Selfie({ value, onChange }) {
       }, 50);
     } catch (e) {
       setStarting(false);
+      reportProblem('work-tracking', `Camera problem: ${e?.name === 'Timeout' ? 'camera busy (no answer in 12 s)' : e?.name || 'error'}${e?.message && e.name !== 'Timeout' ? ` — ${e.message}` : ''}`, { step: 'open camera' });
       setErr(
         e?.name === 'Timeout' || e?.name === 'NotReadableError'
           ? 'The camera is busy — close other apps or tabs using it (Zoom, Meet, FaceTime…), then try again.'
@@ -127,6 +133,7 @@ function Selfie({ value, onChange }) {
     if (Math.sqrt(Math.max(0, sq / n - mean * mean)) < 12 || mean < 25) {
       setBusy(false);
       setErr("The photo didn't come out (blank or one colour) — look at the camera and take it again.");
+      reportProblem('work-tracking', 'Camera problem: blank / one-colour selfie frame (refused, asked to take again)', { step: 'take photo', brightness: Math.round(mean) });
       return;
     }
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
@@ -137,6 +144,7 @@ function Selfie({ value, onChange }) {
       onChange(up.id);
     } catch (e) {
       setErr(e.message);
+      reportProblem('work-tracking', `Selfie upload failed: ${e.message}`, { step: 'upload selfie' });
     }
     setBusy(false);
   };
@@ -412,9 +420,13 @@ function useIdle(threshold) {
   const ask = async () => {
     try {
       if ((await window.IdleDetector.requestPermission()) === 'granted') start();
-      else notify('Activity check was not allowed — allow it in the browser’s site settings', 'error');
+      else {
+        notify('Activity check was not allowed — allow it in the browser’s site settings', 'error');
+        reportProblem('work-tracking', 'Activity check (idle detection) was not allowed in the browser', {});
+      }
     } catch {
       notify('This browser cannot check activity — use Google Chrome', 'error');
+      reportProblem('work-tracking', 'Activity check is not supported in this browser (not Chrome / Edge)', {});
     }
   };
   return { state, allowed, supported: typeof window !== 'undefined' && 'IdleDetector' in window, ask };
@@ -593,6 +605,10 @@ export function Tracker() {
       if (Date.now() - from >= (t.rule.idleAsk || 15) * 60000) setAwayAsk({ from, to: Date.now() });
     }
   }, [idle.state, live, t?.onBreak, t?.rule?.idleAsk]);
+  // a browser that cannot report activity (not Chrome / Edge): tell the software team once
+  useEffect(() => {
+    if (live && !idle.supported) reportProblem('work-tracking', 'Activity check is not supported in this browser (not Chrome / Edge) — only location is tracked', {});
+  }, [live, idle.supported]);
   // a check to answer: alert once
   useEffect(() => {
     if (t?.check && alerted.current !== t.check._id) {

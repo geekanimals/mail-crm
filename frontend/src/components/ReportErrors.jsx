@@ -17,6 +17,16 @@ function send(message, stack) {
   }).catch(() => {});
 }
 
+/** a problem someone faced that the page handled itself (camera busy, location blocked …): sent to System health the same way as page errors */
+export function reportProblem(area, message, details = {}) {
+  try {
+    const more = Object.entries(details).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}: ${v}`).join(', ');
+    send(`${area === 'work-tracking' ? 'Work tracking' : area} — ${message}${more ? ` (${more})` : ''}`, '');
+  } catch {
+    /* never */
+  }
+}
+
 export default function ReportErrors() {
   useEffect(() => {
     const onErr = (e) => send(e?.error?.message || e?.message, e?.error?.stack || e?.filename);
