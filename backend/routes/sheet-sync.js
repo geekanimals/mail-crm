@@ -25,7 +25,7 @@ import { HrFile } from '../hr-models.js';
 import { UPLOAD_DIR } from './files.js';
 import { ah, fail, str, validEmail } from '../utils.js';
 import { FFU_STATUSES, LEAD_STATUSES, OPPORTUNITY_STATUSES, setLeadStatus, statusContext, statusOf } from '../lead-status.js';
-import { reportError } from '../ops.js';
+import { closeAllSheetDataIssues, looksLikeBug, reportDataIssue, reportError } from '../ops.js';
 import { ACCOUNT_DATES, ACCOUNT_HEADERS, ACCOUNT_NUMBERS, accountRows, applyAccountLine, companyOfRow, useParseDay } from '../sheet-accounts.js';
 
 const ACCOUNT = ['account', 'old_client'];
@@ -565,8 +565,14 @@ router.post(
     for (const l of stops) reportError('crm-sheet', `Team Sheet: ${l}`, { kind: 'sync stopped' });
     if (req.body?.error) reportError('crm-sheet', `Team Sheet: ${str(req.body.error, 500)}`, { kind: 'script error' });
     for (const x of Array.isArray(req.body?.issues) ? req.body.issues.slice(0, 50) : []) {
-      reportError('crm-sheet', `Team Sheet "${str(x?.tab, 40)}" ${str(x?.row, 120)} · ${str(x?.col, 60)}: ${str(x?.why, 400)}`, { tab: str(x?.tab, 40), row: str(x?.row, 120), column: str(x?.col, 60), typed: str(x?.typed, 300), crm: str(x?.crm, 300), kind: 'seen in the sheet' });
+      const text = `Team Sheet "${str(x?.tab, 40)}" ${str(x?.row, 120)} · ${str(x?.col, 60)}: ${str(x?.why, 400)}`;
+      const det = { tab: str(x?.tab, 40), row: str(x?.row, 120), column: str(x?.col, 60), typed: str(x?.typed, 300), crm: str(x?.crm, 300), kind: 'seen in the sheet' };
+      // a cell kept / changed on both sides is data for HR; an error is a bug for System health
+      if (looksLikeBug(x?.why)) reportError('crm-sheet', text, det);
+      else reportDataIssue(`sheet:${det.tab}:${det.row}:${det.column}`, `Team Sheet — ${det.tab} ${det.row} · ${det.column}`, text, det);
     }
+    // nothing waits in the sheet's "Not saved" tab any more → every sheet data issue is done
+    if (req.body?.notSaved !== undefined && Math.round(Number(req.body.notSaved) || 0) === 0 && !(Array.isArray(req.body?.issues) && req.body.issues.length)) closeAllSheetDataIssues();
     res.json({ ok: true });
   })
 );

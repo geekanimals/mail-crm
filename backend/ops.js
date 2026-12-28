@@ -37,8 +37,45 @@ export function reportError(source, error, details = {}) {
   }
 }
 
-export const opsFeed = (q = {}) => link('issues_feed', { project: q.project || null, status: q.status || 'open', limit: Math.min(Math.max(Number(q.limit) || 50, 1), 200), q: q.q || null });
-export const opsResolve = (id, note, by) => link('issues_resolve', { id: Number(id), note: note || null, by: by || null });
+// A data problem (not a software bug): a Team Sheet row the CRM could not take because of what was typed (e.g. a wrong
+// GST number). It goes to the HR portal, not System health, and closes itself once the row saves / the sheet is clean.
+// A refusal that is really an error (server error, crash, timeout …) still goes to System health as a bug.
+const REAL_ERROR = /server error|internal error|exception|TypeError|ReferenceError|is not a function|Cannot read|E11000|duplicate key|timed? ?out|ECONN|ETIMEDOUT/i;
+export const looksLikeBug = (text) => REAL_ERROR.test(String(text || ''));
+const dataOpen = new Set(); // keys reported open from this server (so a clean save only calls the feed when needed)
+export function reportDataIssue(key, title, message, details = {}) {
+  try {
+    if (!opsReady() || !key) return;
+    dataOpen.add(key);
+    if (dataOpen.size > 2000) dataOpen.clear();
+    link('issues_report', { audience: 'hr', key, source: 'crm-sheet', message: String(message).slice(0, 1500), title: String(title).slice(0, 280),
+      details: { ...details, server: process.env.NODE_ENV || 'development', at: new Date().toISOString() } }, { timeout: 10000 }).catch(() => {});
+  } catch {
+    /* never */
+  }
+}
+export function closeDataIssue(key, note) {
+  try {
+    if (!opsReady() || !key || !dataOpen.has(key)) return;
+    dataOpen.delete(key);
+    link('issues_close', { key, note: note || 'the row saved — closed by itself' }, { timeout: 10000 }).catch(() => {});
+  } catch {
+    /* never */
+  }
+}
+// the sheet says nothing waits in its "Not saved" tab → every open sheet data issue is done
+export function closeAllSheetDataIssues() {
+  try {
+    if (!opsReady()) return;
+    dataOpen.clear();
+    link('issues_close', { source: 'crm-sheet', audience: 'hr', note: 'nothing waits in the sheet any more — closed by itself' }, { timeout: 10000 }).catch(() => {});
+  } catch {
+    /* never */
+  }
+}
+
+export const opsFeed = (q = {}) => link('issues_feed', { audience: q.audience === 'hr' ? 'hr' : 'dev', project: q.project || null, status: q.status || 'open', limit: Math.min(Math.max(Number(q.limit) || 50, 1), 200), q: q.q || null });
+export const opsResolve = (id, note, by, audience) => link('issues_resolve', { id: Number(id), note: note || null, by: by || null, ...(audience ? { audience } : {}) });
 export const opsHistory = (id) => link('issues_history', { id: Number(id), limit: 300 });
 
 // every console.error in the CRM (mail server down, sheet sync, Bounty sync, Insights fetch …) is an issue too

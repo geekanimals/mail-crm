@@ -119,6 +119,7 @@ export default function PortalPage() {
           {tab === 'needs' && <NeedsYou admin={false} onCount={setNeeds} />}
           {tab === 'hr_onboarding' && me.hr && <Checklists portal />}
           {tab === 'health' && me.dev && <SystemHealth />}
+          {tab === 'data_issues' && me.hr && <SystemHealth audience="hr" />}
           {tab === 'campaign_tasks' && <CampaignTasks mode="mine" />}
           {tab === 'complaints' && (me.dev || me.hr) && <CampaignTasks mode="complaints" />}
           {tab === 'profile' && <Profile onPhoto={(photo) => setData((d) => ({ ...d, me: { ...d.me, photo } }))} />}

@@ -15,7 +15,8 @@ const LABEL = { campaign: 'Campaign', sheet: 'Sheet', creator: 'Creator', column
   route: 'API call', who: 'Who', role: 'Role', status: 'Status', browser: 'Browser', server: 'Server', job: 'Job', times: 'Times', kind: 'Kind', link: 'Link' };
 const show = (v) => (v == null || v === '' ? '—' : typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v));
 
-export default function SystemHealth() {
+export default function SystemHealth({ audience = 'dev' }) {
+  const hr = audience === 'hr';
   const [status, setStatus] = useState('open');
   const [project, setProject] = useState('');
   const [q, setQ] = useState('');
@@ -27,10 +28,10 @@ export default function SystemHealth() {
   const [hist, setHist] = useState({}); // issue id → every time it happened
 
   const load = useCallback(() => {
-    api('/api/health', { query: { status, project, q, limit } })
+    api('/api/health', { query: { status, project, q, limit, ...(hr ? { audience: 'hr' } : {}) } })
       .then((d) => { setData(d); setErr(''); })
       .catch((e) => setErr(e.message));
-  }, [status, project, q, limit]);
+  }, [status, project, q, limit, hr]);
   useEffect(() => {
     load();
     const t = setInterval(() => document.visibilityState === 'visible' && load(), 60000);
@@ -40,7 +41,7 @@ export default function SystemHealth() {
   const fix = async (id) => {
     setBusy(id);
     try {
-      await api(`/api/health/${id}/resolve`, { method: 'POST', body: {} });
+      await api(`/api/health/${id}/resolve`, { method: 'POST', body: hr ? { audience: 'hr' } : {} });
       notify('Marked as fixed ✓');
       load();
     } catch (e) {
@@ -55,14 +56,14 @@ export default function SystemHealth() {
     <section className="pt-card sh">
       <div className="em-row em-between">
         <div>
-          <h2>System health</h2>
-          <p className="pt-muted">Every bug in every Geek software — what broke, where, when and how many times.</p>
+          <h2>{hr ? 'Data issues' : 'System health'}</h2>
+          <p className="pt-muted">{hr ? 'Team Sheet rows the CRM could not save because of what was typed (e.g. a wrong GST number). Fix the row in the sheet — it closes by itself once it saves.' : 'Every bug in every Geek software — what broke, where, when and how many times.'}</p>
         </div>
         <span className={`sh-total ${data?.open ? 'bad' : ''}`}>{data ? (data.open ? `${data.open} open` : 'All good ✓') : '…'}</span>
       </div>
 
       <div className="sh-tiles">
-        <button className={!project ? 'on' : ''} onClick={() => { setProject(''); setLimit(50); }}><b>{data?.open ?? '…'}</b><span>All software</span></button>
+        <button className={!project ? 'on' : ''} onClick={() => { setProject(''); setLimit(50); }}><b>{data?.open ?? '…'}</b><span>{hr ? 'All' : 'All software'}</span></button>
         {projects.map(([p, n]) => (
           <button key={p} className={project === p ? 'on' : ''} onClick={() => { setProject(p); setLimit(50); }}><b>{n}</b><span>{pName(p)}</span></button>
         ))}
@@ -88,7 +89,7 @@ export default function SystemHealth() {
               <div key={a.id} className={`sh-item ${a.resolved_at ? 'done' : ''}`}>
                 <button className="sh-head" onClick={() => {
                   setOpen(isOpen ? null : a.id);
-                  if (!isOpen && !hist[a.id]) api(`/api/health/${a.id}/history`).then((h) => setHist((x) => ({ ...x, [a.id]: h || [] }))).catch(() => {});
+                  if (!isOpen && !hist[a.id]) api(`/api/health/${a.id}/history`, hr ? { query: { audience: 'hr' } } : undefined).then((h) => setHist((x) => ({ ...x, [a.id]: h || [] }))).catch(() => {});
                 }} aria-expanded={isOpen}>
                   <div className="sh-title">
                     <b>{a.title}</b>

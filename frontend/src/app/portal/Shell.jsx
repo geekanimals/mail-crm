@@ -37,17 +37,18 @@ export const NAV = [
   },
 ];
 // HR pages that open inside the portal (the others open the CRM's Employees page)
-export const HR_TABS = [['hr_onboarding', 'Joining & Exit', LuListChecks, 'Start joinings and exits and tick their checklists'], ['complaints', 'Complaints', LuShieldAlert, 'Campaign tasks not done 2 days after the deadline']];
+export const HR_TABS = [['hr_onboarding', 'Joining & Exit', LuListChecks, 'Start joinings and exits and tick their checklists'], ['data_issues', 'Data issues', LuSheet, 'Team Sheet rows the CRM could not save — fix them in the sheet'], ['complaints', 'Complaints', LuShieldAlert, 'Campaign tasks not done 2 days after the deadline']];
 // software admin (Software Developer / Super Admin): every Geek software's bugs
 export const DEV_TABS = [['health', 'System health', LuActivity, 'Every bug in Bounty, Geek CRM and the other software'], ['complaints', 'Complaints', LuShieldAlert, 'Campaign tasks not done 2 days after the deadline']];
 const ALL = [...NAV.flatMap((g) => g.items), ...HR_TABS, ...DEV_TABS];
-const COUNT = { health: 'devOpen', complaints: 'compOpen', campaign_tasks: 'campMine' };
+const COUNT = { health: 'devOpen', data_issues: 'dataOpen', complaints: 'compOpen', campaign_tasks: 'campMine' };
 const BOTTOM = ['home', 'tasks', 'attendance', 'leaves'];
 
 // HR only: everyone's attendance, requests and records (the CRM's Employees page). [tab, label, icon, what waits]
 const HR_LINKS = [
   ['people', 'All employees', LuUsers],
   ['hr_onboarding', 'Joining & Exit', LuListChecks, 'checklistsLate'],
+  ['data_issues', 'Data issues', LuSheet, 'dataOpen'],
   ['complaints', 'Complaints', LuShieldAlert, 'compOpen'],
   ['attendance', 'Team attendance', LuClock, 'pendingFixes'],
   ['leaves', 'Leave requests', LuCalendarDays, 'pendingLeaves'],
@@ -61,8 +62,9 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
   useEffect(() => {
     if (me.hr) api('/api/hr/overview').then((d) => setWaiting((w) => ({ ...w, ...d, checklistsLate: d.checklists?.late || 0 }))).catch(() => {});
     if (me.dev) api('/api/health', { query: { limit: 1 } }).then((d) => setWaiting((w) => ({ ...w, devOpen: d.open || 0 }))).catch(() => {});
+    if (me.hr) api('/api/health', { query: { limit: 1, audience: 'hr' } }).then((d) => setWaiting((w) => ({ ...w, dataOpen: d.open || 0 }))).catch(() => {});
     // Bounty autopilot: my campaign steps for today (only the campaign team — Bounty managers / executives); HR / software admin: open complaints
-    api('/api/campaign-tasks/mine').then((d) => setWaiting((w) => ({ ...w, campMine: d.mine || 0, campStaff: ['manager', 'own'].includes(d.scope) }))).catch(() => {});
+    api('/api/campaign-tasks/mine').then((d) => setWaiting((w) => ({ ...w, campMine: (d.mine || 0) + (d.sheet_open || 0), campStaff: ['manager', 'own'].includes(d.scope) }))).catch(() => {});
     if (me.dev || me.hr) api('/api/campaign-tasks/complaints').then((d) => setWaiting((w) => ({ ...w, compOpen: d.open || 0 }))).catch(() => {});
   }, [me.hr, me.dev]);
   const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0) && (k !== 'campaign_tasks' || waiting.campStaff));

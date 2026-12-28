@@ -70,6 +70,28 @@ export default function CampaignTasks({ mode = 'mine' }) {
         ))}
       </div>
 
+      {mode === 'mine' && state === 'open' && (data?.sheet_issues || []).length > 0 && (
+        <div className="ct-sheet">
+          <h4>📄 Sheet changes not saved — fix them in the sheet</h4>
+          {data.sheet_issues.map((a) => {
+            const x = a.details || {};
+            return (
+              <div key={a.id} className="ct-item bad">
+                <div className="ct-head ct-static">
+                  <div>
+                    <span className="ct-camp">{a.campaign || x.campaign}{x.sheet ? ` · ${x.sheet}` : ''}</span>
+                    <b>{x.creator || 'A creator'} · {x.column || 'a column'}</b>
+                    <small className="ct-why">{a.body}</small>
+                    {(x.typed || x.was) && <small>{[x.typed ? `Typed: ${x.typed}` : '', x.was ? `Bounty has: ${x.was}` : ''].filter(Boolean).join(' · ')}</small>}
+                  </div>
+                  <span className="ct-chip bad">{when(a.last_at)}</span>
+                </div>
+              </div>
+            );
+          })}
+          <p className="pt-muted ct-note">Each one closes by itself once the sheet is fixed — saved, or put back to what Bounty has.</p>
+        </div>
+      )}
       {err ? <p className="ct-err">{err}</p> : !data ? <p className="pt-muted">Loading…</p> : items.length === 0 ? (
         <p className="ct-ok">{mode === 'complaints' ? (state === 'open' ? 'No complaints — everyone is on time ✓' : 'Nothing here.') : state === 'open' ? 'Nothing due today — your campaigns are on track ✓' : 'No finished tasks yet.'}</p>
       ) : mode === 'complaints' ? (
@@ -138,6 +160,13 @@ export default function CampaignTasks({ mode = 'mine' }) {
 }
 
 const css = `
+.ct-sheet { margin: 0 0 22px; }
+.ct-sheet h4 { margin: 0 0 12px; font-size: 14.5px; }
+.ct-sheet .em-col, .ct-sheet .ct-item { margin-bottom: 10px; }
+.ct-static { cursor: default; }
+.ct-why { color: #b42318 !important; }
+.ct-note { font-size: 12.5px; margin: 6px 0 0; }
+
 .ct-tabs { margin: 14px 0 16px; }
 .ct-sum { font-size: 13px; font-weight: 700; color: #7a5a3a; }
 .ct-err { color: #a3262b; }

@@ -7,7 +7,7 @@ process.on('unhandledRejection', (e) => {
   reportError('background', e instanceof Error ? e : String(e?.code || e?.message || e), { kind: 'unhandledRejection' });
 });
 import cors from 'cors';
-import { hookConsole, reportError } from './ops.js';
+import { closeDataIssue, hookConsole, looksLikeBug, reportDataIssue, reportError } from './ops.js';
 import healthRoutes from './routes/health.js';
 import campaignTaskRoutes from './routes/campaign-tasks.js';
 import helmet from 'helmet';
@@ -110,8 +110,14 @@ app.use('/api/public/sheet-sync', (req, res, next) => {
       if (res.statusCode >= 400) reportError('crm-sheet', `Team Sheet sync failed (${res.statusCode}): ${body?.error || 'error'}`, { call: `${req.method} ${req.originalUrl.split('?')[0]}`, tab });
       for (const x of Array.isArray(body?.results) ? body.results : []) {
         const why = x.skip || (x.note && x.bad?.length ? x.note : '');
-        if (!why) continue;
-        reportError('crm-sheet', `Team Sheet "${tab}" row ${x.key || x.id || '?'} not saved: ${why}`, { tab, row: x.key || x.id || null, columns: x.bad || null, kind: x.skip ? 'refused' : 'partly saved' });
+        const row = x.key || x.id || null;
+        const key = row ? `sheet:${tab}:${row}` : '';
+        if (!why) { closeDataIssue(key); continue; } // the row saved fine → its data issue (if any) is done
+        const text = `Team Sheet "${tab}" row ${row || '?'} not saved: ${why}`;
+        const det = { tab, row, columns: x.bad || null, kind: x.skip ? 'refused' : 'partly saved' };
+        // a real error is a bug (System health); something typed wrong / missing is data (HR portal)
+        if (looksLikeBug(why) || !key) reportError('crm-sheet', text, det);
+        else reportDataIssue(key, `Team Sheet — ${tab} row ${row} not saved`, text, det);
       }
     } catch {
       /* never block the sheet */
