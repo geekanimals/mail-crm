@@ -57,7 +57,7 @@ function Live({ onCheck }) {
   const ask = async (user) => {
     try {
       const r = await api('/api/hr/presence', { method: 'POST', body: { user } });
-      notify(r.asked ? `Asked ${r.asked === 1 && user !== 'all' ? 'them' : `${r.asked} people`} to show their face (answer within ${d.rules.answerIn} min)` : 'Nobody is checked in');
+      notify(r.asked ? `Asked ${r.asked === 1 && user !== 'all' ? 'them' : `${r.asked} people`} to show their face (answer within ${d.rules.answerIn} min)${r.open ? ` · ${r.open} already have one open` : ''}` : r.open ? 'A check is already open — wait for the answer' : 'Nobody is checked in');
       onCheck?.();
     } catch (e) {
       notify(e.message, 'error');
@@ -285,7 +285,7 @@ export default function WorkProof() {
                           {['full', 'half', 'absent'].map((k) => <button key={k} className={`btn sm ${a.result?.final === k ? '' : 'ghost'}`} onClick={() => call(`/api/hr/attendance/${a._id}/result`, 'POST', { final: a.result?.final === k ? '' : k }, a.result?.final === k ? 'Back to normal' : `Marked ${RESULT[k]} — payroll follows it`)}>{RESULT[k]}</button>)}
                         </div>
                       </div>
-                      {(a.route?.length > 0 || a.checks?.length > 0 || a.moves?.length > 0 || a.away?.length > 0) && (
+                      {(a.route?.length > 0 || a.checks?.length > 0 || a.moves?.length > 0 || a.away?.length > 0 || a.in?.selfie || a.out?.selfie) && (
                         <div className="wpa-more">
                           {(a.in?.selfie || a.out?.selfie || a.checks?.some((c) => c.selfie)) && (
                             <button className="btn ghost sm wpa-del" onClick={() => window.confirm(`Delete all selfie photos of ${p.name} for this day? This cannot be undone.`) && call(`/api/hr/attendance/${a._id}/delete-photos`, 'POST', {}, 'Photos deleted')}>Delete this day's photos</button>

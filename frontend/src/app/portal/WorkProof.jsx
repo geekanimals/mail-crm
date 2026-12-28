@@ -374,9 +374,18 @@ export function MyFlags({ attendanceId, flags, onChanged }) {
       notify(e.message, 'error');
     }
   };
+  // needs-action first (open), then waiting for HR, then decided — newest first inside each
+  const order = { open: 0, explained: 1, rejected: 2, accepted: 3 };
+  const list = [...flags].sort((x, y) => (order[x.status] ?? 9) - (order[y.status] ?? 9) || new Date(y.at) - new Date(x.at));
+  const toExplain = flags.filter((f) => f.status === 'open').length;
   return (
-    <div className="wp-flags">
-      {flags.map((f) => (
+    <div className="wp-flagbox">
+      <div className="wp-flaghead">
+        <b>Flags ({flags.length})</b>
+        <small>{toExplain ? `${toExplain} to explain` : 'Nothing to explain'}</small>
+      </div>
+      <div className="wp-flags">
+      {list.map((f) => (
         <div key={f._id} className={`wp-flag ${f.status}`}>
           <span>{f.text}</span>
           {f.status === 'open' ? <button className="em-link" onClick={() => (setOpen(f._id), setWhy(''))}>Explain</button> : <small>{FLAG_STATUS[f.status]}</small>}
@@ -388,6 +397,7 @@ export function MyFlags({ attendanceId, flags, onChanged }) {
           )}
         </div>
       ))}
+      </div>
     </div>
   );
 }
@@ -460,6 +470,12 @@ function PresenceCheck({ check, answerIn, onDone }) {
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, []);
+  // time over: close a few seconds later (the next look at the server no longer shows this check)
+  useEffect(() => {
+    if (left > 0 || busy) return undefined;
+    const t = setTimeout(onDone, 8000);
+    return () => clearTimeout(t);
+  }, [left === 0, busy]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = async () => {
     setBusy(true);
     const where = await liveLocation();
@@ -478,7 +494,8 @@ function PresenceCheck({ check, answerIn, onDone }) {
         <h2><LuCamera /> Show your face</h2>
         <p className="pt-muted">{check.by === 'manager' ? 'Your manager asked for a quick check.' : 'A random check.'} Take a selfie — {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} left.</p>
         <Selfie value={selfie} onChange={setSelfie} />
-        <div className="em-row" style={{ marginTop: 14 }}><button className="pt-btn solid" disabled={!selfie || busy} onClick={send}>{busy ? 'Sending…' : 'Send'}</button></div>
+        {left === 0 && !busy && <p className="wp-line bad">The time to answer is over — HR will see it as missed.</p>}
+        <div className="em-row" style={{ marginTop: 14 }}><button className="pt-btn solid" disabled={!selfie || busy || left === 0} onClick={send}>{busy ? 'Sending…' : 'Send'}</button></div>
       </div>
     </div>
   );
@@ -680,7 +697,10 @@ export const wpCss = `
 .wp-place { margin-bottom: 18px; }
 .em-plan { white-space: pre-wrap; margin: 12px 0 0; font-size: 13.5px; line-height: 1.5; }
 .wp-form { margin-bottom: 18px; }
-.wp-flags { display: grid; gap: 8px; margin-top: 16px; }
+.wp-flagbox { margin-top: 16px; border-radius: 14px; border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.12); }
+.wp-flaghead { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 13px; }
+.wp-flaghead small { opacity: .7; }
+.wp-flags { display: grid; gap: 8px; padding: 10px; max-height: 232px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .wp-flag { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 14px; border-radius: 12px; background: rgba(239,68,68,.14); font-size: 13px; }
 .wp-flag.explained { background: rgba(245,158,11,.16); } .wp-flag.accepted { background: rgba(16,185,129,.14); } .wp-flag.rejected { background: rgba(239,68,68,.2); }
 .wp-flag .em-row { width: 100%; } .wp-flag input { flex: 1; min-width: 180px; }

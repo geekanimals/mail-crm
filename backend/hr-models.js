@@ -50,6 +50,7 @@ const attendanceSchema = new Schema(
     checks: [{ ask: Date, by: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean }],
     away: [{ from: Date, to: Date, kind: String, note: String, flagId: String }],
     awayOpen: Boolean, // is "moved away" already flagged for the current time away
+    locOffOpen: Boolean, // is "location off" already flagged for the current time it is off
     // the day's result: suggested from active time, decided by HR (payroll follows HR's decision)
     result: { suggested: String, final: String, by: String, at: Date },
     plan: { type: String, default: '' }, // the day's tasks, written at check-in or within 1 hour after it
@@ -65,6 +66,7 @@ const attendanceSchema = new Schema(
         why: String, // the employee's explanation
         decidedBy: String,
         decidedAt: Date,
+        check: String, // a missed "show your face" check: which one
       },
     ],
   },

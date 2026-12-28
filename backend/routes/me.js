@@ -88,6 +88,22 @@ router.put(
 );
 
 /* ---------------- attendance ---------------- */
+// the open portal reports activity every few minutes (from one or more tabs), so the day's row can change while a
+// break, a check answer, tasks or a check-out is being saved → the day's row
+// changes under us and mongoose throws VersionError; read the row again and redo the step (a few tries)
+const VERSION_TRIES = 4;
+const onFreshRow = async (fn) => {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e?.name !== 'VersionError' || i >= VERSION_TRIES) throw e;
+      await new Promise((r) => setTimeout(r, 40 * i));
+    }
+  }
+};
+
+
 // what the portal sends with a check-in / check-out: live location (or why there is none), the laptop's id, a selfie
 async function proofFrom(req) {
   const b = req.body || {};
@@ -132,11 +148,18 @@ router.post(
     if (existing?.checkIn) return res.json(existing); // checked in already: the first check-in stays
     const proof = await proofFrom(req);
     const flags = checkInFlags({ proof, workProof: me(req).workProof || {}, day, when: proof.at, rule: await rules() });
-    const a = await Attendance.findOneAndUpdate(
-      { user: me(req)._id, day },
-      { $set: { checkIn: proof.at, plan, 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, await rules()) }, $setOnInsert: { user: me(req)._id, day } },
-      { upsert: true, new: true }
-    );
+    let a;
+    try {
+      // only a row without a check-in is filled: a second click at the same moment keeps the first check-in
+      a = await Attendance.findOneAndUpdate(
+        { user: me(req)._id, day, checkIn: null },
+        { $set: { checkIn: proof.at, plan, 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, await rules()) }, $setOnInsert: { user: me(req)._id, day } },
+        { upsert: true, new: true }
+      );
+    } catch (e) {
+      if (e?.code !== 11000) throw e;
+      return res.json(await Attendance.findOne({ user: me(req)._id, day }).lean());
+    }
     await registerDevice({ ...proof, userId: me(req)._id });
     res.json(a.toObject());
   })
@@ -144,7 +167,7 @@ router.post(
 
 router.post(
   '/check-out',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await Attendance.findOne({ user: me(req)._id, day: today() });
     if (!a?.checkIn) throw fail(400, 'Check in first');
     const report = str(req.body?.report, 5000);
@@ -159,8 +182,8 @@ router.post(
     a.flags = [...a.flags.filter((f) => !outCodes.includes(f.code) || f.status !== 'open'), ...flags.filter((f) => !a.flags.some((o) => o.code === f.code && o.status !== 'open'))];
     a.markModified('proof');
     await a.save();
-    res.json(a.toObject());
-  })
+    return res.json(a.toObject());
+  }))
 );
 
 /* ---- during the day: the open portal reports activity; breaks, moves, "show your face" checks ---- */
@@ -178,20 +201,6 @@ router.get(
   '/tracking',
   ah(async (req, res) => res.json(tracking(await todayRow(req), await rules())))
 );
-
-// the open portal can report from two tabs at once (or right as a break/check saves) → the day's row
-// changes under us and mongoose throws VersionError; read the row again and redo the step (a few tries)
-const VERSION_TRIES = 4;
-const onFreshRow = async (fn) => {
-  for (let i = 1; ; i++) {
-    try {
-      return await fn();
-    } catch (e) {
-      if (e?.name !== 'VersionError' || i >= VERSION_TRIES) throw e;
-      await new Promise((r) => setTimeout(r, 40 * i));
-    }
-  }
-};
 
 // one employee's reports run one after another (two tabs ping together) — the retry above stays for a
 // ping that meets a break / check save
@@ -211,12 +220,13 @@ router.post(
     if (!a?.checkIn || a.checkOut) return tracking(a, rule);
     const last = a.pings[a.pings.length - 1];
     const wantLoc = req.body?.wantLoc === true;
-    // one report a minute at most (a location check always counts)
-    if (!last || Date.now() - new Date(last.at).getTime() > 55000 || wantLoc) {
+    const state = ['active', 'idle', 'locked'].includes(req.body?.state) ? req.body.state : 'unknown';
+    // one report a minute at most — a location check, or a change (working → idle / locked), always counts
+    if (!last || Date.now() - new Date(last.at).getTime() > 55000 || wantLoc || last.s !== state) {
       const ip = clientIp(req);
       const ping = {
         at: new Date(),
-        s: ['active', 'idle', 'locked'].includes(req.body?.state) ? req.body.state : 'unknown',
+        s: state,
         ip,
         ...(wantLoc ? { wantLoc: true, loc: point(req.body?.loc), locError: point(req.body?.loc) ? '' : str(req.body?.locError, 120) || 'not shared' } : {}),
       };
@@ -240,7 +250,7 @@ router.post(
 // answer a "show your face" check: selfie + live location
 router.post(
   '/presence',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
     const c = a?.checks.id(req.body?.check);
@@ -252,6 +262,11 @@ router.post(
     const loc = point(req.body?.loc);
     c.answered = new Date();
     c.selfie = selfie;
+    if (c.missedFlag) {
+      // answered in the last seconds after it was already marked missed: not missed after all
+      a.flags = a.flags.filter((f) => !(f.code === 'missed_check' && f.check === String(c._id) && f.status === 'open'));
+      c.missedFlag = false;
+    }
     if (loc) {
       c.loc = loc;
       if (workSpot(a)) c.d = distance(workSpot(a), loc);
@@ -259,14 +274,14 @@ router.post(
     if (loc && c.d > rule.radius + Math.min(loc.acc || 0, 1000)) a.flags.push({ code: 'check_far', text: `Answered a "show your face" check ${c.d >= 1000 ? `${Math.round(c.d / 100) / 10} km` : `${c.d} m`} away from today's work location`, at: new Date(), status: 'open' });
     if (!loc) a.flags.push({ code: 'check_no_location', text: 'Answered a "show your face" check without location', at: new Date(), status: 'open' });
     await a.save();
-    res.json(tracking(a, rule));
-  })
+    return res.json(tracking(a, rule));
+  }))
 );
 
 // breaks (lunch, tea): break time is not counted as idle
 router.post(
   '/break',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
     if (!a?.checkIn || a.checkOut) throw fail(400, 'Check in first');
@@ -276,14 +291,14 @@ router.post(
       if (!open) a.breaks.push({ start: new Date(), kind: 'break' });
     } else if (open) open.end = new Date();
     await a.save();
-    res.json(tracking(a, rule));
-  })
+    return res.json(tracking(a, rule));
+  }))
 );
 
 // moving to another place on purpose: the travel is a break; at the new place, its live location is today's work location
 router.post(
   '/move',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
     if (!a?.checkIn || a.checkOut) throw fail(400, 'Check in first');
@@ -302,14 +317,14 @@ router.post(
       a.flags.push({ code: 'moved', text: `Changed work location to ${place}`, at: new Date(), status: 'explained', why: reason });
     }
     await a.save();
-    res.json(tracking(a, rule));
-  })
+    return res.json(tracking(a, rule));
+  }))
 );
 
 // after a long time away the portal asks: was it a break, or work away from the laptop (a call, a meeting)?
 router.post(
   '/away',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
     if (!a?.checkIn) throw fail(400, 'Check in first');
@@ -329,14 +344,14 @@ router.post(
       a.away.push({ from, to, kind, note, flagId: String(a.flags[a.flags.length - 1]._id) });
     }
     await a.save();
-    res.json(tracking(a, rule));
-  })
+    return res.json(tracking(a, rule));
+  }))
 );
 
 // today's tasks: written at check-in, or within 1 hour after it (later is still saved, and HR sees it was late)
 router.post(
   '/plan',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await todayRow(req);
     if (!a?.checkIn) throw fail(400, 'Check in first');
     if (a.checkOut) throw fail(400, 'You have already checked out today');
@@ -346,8 +361,8 @@ router.post(
     a.planAt = new Date();
     a.flags.push(...planFlags(a, await rules()));
     await a.save();
-    res.json({ plan: a.plan });
-  })
+    return res.json({ plan: a.plan });
+  }))
 );
 
 // the address of the employee's live GPS point (shown in the form before saving)
@@ -379,7 +394,7 @@ router.put(
 // the employee explains a flag of their own day (HR then accepts or rejects it)
 router.post(
   '/attendance/:id/flags/:flagId',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await Attendance.findOne({ _id: checkId(req.params.id), user: me(req)._id });
     const f = a?.flags.id(req.params.flagId);
     if (!f) throw fail(404, 'Not found');
@@ -389,8 +404,8 @@ router.post(
     f.why = why;
     f.status = 'explained';
     await a.save();
-    res.json(a.toObject());
-  })
+    return res.json(a.toObject());
+  }))
 );
 
 router.get(

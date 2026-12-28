@@ -106,7 +106,7 @@ router.get(
 
 router.post(
   '/attendance/:id/decide',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await Attendance.findOne({ _id: checkId(req.params.id), 'request.status': 'pending' });
     if (!a) throw fail(404, 'Request not found');
     if (req.body?.approve === true) {
@@ -116,11 +116,22 @@ router.post(
       a.request.status = 'approved';
     } else a.request.status = 'rejected';
     await a.save();
-    res.json(a);
-  })
+    return res.json(a);
+  }))
 );
 
 /* ---------------- work-from-home proof ---------------- */
+// the employee's open portal saves an activity report every few minutes: a decision saved at the same moment reads the row again
+const onFreshRow = async (fn) => {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e?.name !== 'VersionError' || i >= 4) throw e;
+      await new Promise((r) => setTimeout(r, 40 * i));
+    }
+  }
+};
 // one day of everyone: where they checked in / out, the laptop, the selfie, the plan and report, the flags
 router.get(
   '/proof',
@@ -177,7 +188,7 @@ router.get(
 // HR accepts or rejects a flag (with the employee's explanation, if any)
 router.post(
   '/attendance/:id/flags/:flagId',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await Attendance.findById(checkId(req.params.id));
     const f = a?.flags.id(req.params.flagId);
     if (!f) throw fail(404, 'Not found');
@@ -185,8 +196,8 @@ router.post(
     f.decidedBy = req.user;
     f.decidedAt = new Date();
     await a.save();
-    res.json(a.toObject());
-  })
+    return res.json(a.toObject());
+  }))
 );
 
 // usual work locations waiting for approval
@@ -254,7 +265,10 @@ async function settleChecks(day) {
     if (flags.length) {
       a.flags.push(...flags);
       a.markModified('checks');
-      await a.save();
+      // the portal may save at this moment: then the next look adds them (never fails the HR page)
+      await a.save().catch((e) => {
+        if (e?.name !== 'VersionError') throw e;
+      });
     }
   }
 }
@@ -324,20 +338,26 @@ router.post(
     const rule = await attendanceRules();
     const filter = { day, checkIn: { $ne: null }, checkOut: null };
     if (req.body?.user && req.body.user !== 'all') filter.user = checkId(req.body.user);
-    const rows = await Attendance.find(filter);
-    for (const a of rows) {
-      if ((a.checks || []).some((c) => !c.answered && new Date(c.ask) <= new Date() && Date.now() - new Date(c.ask).getTime() < rule.answerIn * 60000)) continue; // one is open already
-      a.checks.push({ ask: new Date(), by: 'manager' });
-      await a.save();
+    const rows = await Attendance.find(filter).select('_id checks').lean();
+    let asked = 0;
+    let open = 0;
+    for (const r of rows) {
+      if ((r.checks || []).some((c) => !c.answered && new Date(c.ask) <= new Date() && Date.now() - new Date(c.ask).getTime() < rule.answerIn * 60000)) {
+        open++; // one is open already
+        continue;
+      }
+      // added in one step on the database, so it never clashes with the portal's activity reports
+      await Attendance.updateOne({ _id: r._id }, { $push: { checks: { ask: new Date(), by: 'manager' } }, $inc: { __v: 1 } }); // __v: a ping saving at this moment reads the row again instead of overwriting it
+      asked++;
     }
-    res.json({ asked: rows.length });
+    res.json({ asked, open });
   })
 );
 
 // delete a day's selfie photos for good (e.g. test photos): the files and every link to them on that day
 router.post(
   '/attendance/:id/delete-photos',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await Attendance.findById(checkId(req.params.id));
     if (!a) throw fail(404, 'Not found');
     const ids = new Set();
@@ -356,14 +376,14 @@ router.post(
     for (const c of a.checks || []) if (c.selfie) c.selfie = '';
     a.markModified('checks');
     await a.save();
-    res.json({ deleted: files.length });
-  })
+    return res.json({ deleted: files.length });
+  }))
 );
 
 // HR decides the day: full / half / absent (payroll follows it); empty = back to normal (present when checked in)
 router.post(
   '/attendance/:id/result',
-  ah(async (req, res) => {
+  ah(async (req, res) => onFreshRow(async () => {
     const a = await Attendance.findById(checkId(req.params.id));
     if (!a) throw fail(404, 'Not found');
     const final = ['full', 'half', 'absent'].includes(req.body?.final) ? req.body.final : '';
@@ -372,8 +392,8 @@ router.post(
     const work = (await workCounts(a.day)).get(String(u?.email || '').toLowerCase()) || 0;
     a.result = { suggested: dayStats(a.toObject(), rule, new Date(), work).suggested, final, by: req.user, at: new Date() };
     await a.save();
-    res.json(a.toObject());
-  })
+    return res.json(a.toObject());
+  }))
 );
 
 // a month of everyone: hours, active time, flags, work done — the report card
@@ -446,6 +466,7 @@ router.put(
       locEvery: cur.locEvery,
     };
     if (next.end <= next.start) throw fail(400, 'Work must end after it starts');
+    if (next.halfHours >= next.fullHours) throw fail(400, 'Half-day hours must be less than full-day hours');
     await setSetting('attendanceRules', next);
     res.json({ ...RULE_DEFAULTS, ...next });
   })

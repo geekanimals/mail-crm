@@ -158,7 +158,7 @@ export function checkOutFlags({ proof, inProof = {}, day, when, rule }) {
 }
 
 /** what is kept of a check-in / check-out (the selfie is a stored file id) */
-export const keep = (p) => ({ at: p.at, usual: p.usual, place: p.place, reason: p.reason, loc: p.loc, locError: p.locError, ip: p.ip, net: p.net, device: p.device, deviceLabel: p.deviceLabel, selfie: p.selfie });
+export const keep = (p) => ({ at: p.at, usual: p.usual, place: p.place, reason: p.reason, loc: p.loc, addr: p.addr || '', locError: p.locError, ip: p.ip, net: p.net, device: p.device, deviceLabel: p.deviceLabel, selfie: p.selfie });
 
 /* ---------------- during the day ---------------- */
 
@@ -191,7 +191,7 @@ export function missedChecks(a, rule, now = new Date()) {
     if (c.answered || c.missedFlag || skipped(a, c)) continue;
     if (new Date(c.ask).getTime() + rule.answerIn * 60000 < now.getTime() && !(a.checkOut && new Date(c.ask) > new Date(a.checkOut))) {
       c.missedFlag = true;
-      out.push(flag('missed_check', `Did not answer the ${c.by === 'manager' ? "manager's" : 'random'} "show your face" check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`));
+      out.push({ ...flag('missed_check', `Did not answer the ${c.by === 'manager' ? "manager's" : 'random'} "show your face" check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`), check: String(c._id || '') });
     }
   }
   return out;
@@ -217,7 +217,6 @@ export function dueCheck(a, rule, now = new Date()) {
  */
 export function pingFlags(a, ping, rule) {
   const out = [];
-  const has = (code) => (a.flags || []).some((f) => f.code === code && f.status === 'open');
   const spot = workSpot(a);
   if (ping.loc && spot) {
     const d = distance(spot, ping.loc);
@@ -230,12 +229,17 @@ export function pingFlags(a, ping, rule) {
     }
     if (!ping.far) a.awayOpen = false;
   }
-  if (ping.wantLoc && !ping.loc && !has('location_off')) out.push(flag('location_off', `Location was off during work${ping.locError ? ` (${ping.locError})` : ''}`));
+  // location off: one flag per time it is off (not again every 15 minutes, even after it was explained)
+  if (ping.wantLoc && !ping.loc && !a.locOffOpen) {
+    a.locOffOpen = true;
+    out.push(flag('location_off', `Location was off during work${ping.locError ? ` (${ping.locError})` : ''}`));
+  }
+  if (ping.loc) a.locOffOpen = false;
   const first = a.proof?.in;
   if (first?.ip && ping.ip && ping.ip !== first.ip && (first.net?.isp || '') !== (ping.net?.isp || '') && !(a.flags || []).some((f) => f.code === 'net_changed' && f.text.includes(ping.ip))) {
     out.push(flag('net_changed', `Changed internet during work: now ${ping.net?.isp || 'another provider'}${ping.net?.city ? ` (${ping.net.city})` : ''} · ${ping.ip}`));
   }
-  if (ping.loc && ping.net?.lat != null && !has('ip_far')) {
+  if (ping.loc && ping.net?.lat != null && !(a.flags || []).some((f) => f.code === 'ip_far')) { // once a day
     const far = distance(ping.loc, { lat: ping.net.lat, lng: ping.net.lng });
     if (far > rule.ipFar * 1000) out.push(flag('ip_far', `The internet is in ${ping.net.city || 'another city'} but the location is ${km(far)} away — VPN or fake location?`));
   }
