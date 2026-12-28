@@ -8,6 +8,10 @@ export const opsReady = linkReady;
 // the same error from here is sent at most once in 10 minutes (the feed counts repeats itself)
 const sent = new Map();
 const NOISE = /ECONNRESET|socket hang up|EPIPE|aborted|Please log in again/i;
+const BLIP = /Unexpected close|Couldn't reach Meta \(network\)|Address unavailable|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|Connection timeout|Timed out while connecting/i;
+const BLIP_TIMES = 3; // the same blip 3 times …
+const BLIP_WINDOW = 60 * 60000; // … within an hour = a real problem
+const blips = new Map();
 export function reportError(source, error, details = {}) {
   try {
     if (!opsReady()) return;
@@ -15,6 +19,15 @@ export function reportError(source, error, details = {}) {
     const first = message.split('\n')[0];
     if (!first || NOISE.test(first)) return;
     const k = source + '|' + first;
+    // short network blips fix themselves on the next run (mail server closed the line, Meta not reachable for a
+    // moment, the sheet could not reach the CRM while it restarted) — an issue only when it keeps happening
+    if (BLIP.test(first)) {
+      const now = Date.now(), seen = (blips.get(k) || []).filter((t) => now - t < BLIP_WINDOW);
+      seen.push(now);
+      blips.set(k, seen);
+      if (blips.size > 500) blips.clear();
+      if (seen.length < BLIP_TIMES) return;
+    }
     if (Date.now() - (sent.get(k) || 0) < 600000) return;
     sent.set(k, Date.now());
     if (sent.size > 500) sent.clear();

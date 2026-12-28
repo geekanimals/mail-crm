@@ -179,12 +179,26 @@ router.get(
   ah(async (req, res) => res.json(tracking(await todayRow(req), await rules())))
 );
 
+// the open portal can report from two tabs at once (or right as a break/check saves) → the day's row
+// changes under us and mongoose throws VersionError; read the row again and redo the step (a few tries)
+const VERSION_TRIES = 4;
+const onFreshRow = async (fn) => {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e?.name !== 'VersionError' || i >= VERSION_TRIES) throw e;
+      await new Promise((r) => setTimeout(r, 40 * i));
+    }
+  }
+};
+
 router.post(
   '/ping',
-  ah(async (req, res) => {
+  ah(async (req, res) => res.json(await onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
-    if (!a?.checkIn || a.checkOut) return res.json(tracking(a, rule));
+    if (!a?.checkIn || a.checkOut) return tracking(a, rule);
     const last = a.pings[a.pings.length - 1];
     const wantLoc = req.body?.wantLoc === true;
     // one report a minute at most (a location check always counts)
@@ -209,8 +223,8 @@ router.post(
     a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule));
     a.markModified('checks');
     await a.save();
-    res.json(tracking(a, rule));
-  })
+    return tracking(a, rule);
+  })))
 );
 
 // answer a "show your face" check: selfie + live location
