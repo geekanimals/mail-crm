@@ -180,11 +180,15 @@ export const workSpot = (a) => {
 };
 export const onBreak = (a) => (a.breaks || []).some((b) => !b.end);
 
+/** a random check that falls in a break (or travel to a new place) is skipped: the person is away on purpose */
+const inBreakAt = (a, t) => (a.breaks || []).some((b) => new Date(b.start) <= t && (!b.end || new Date(b.end) >= t));
+const skipped = (a, c) => c.by !== 'manager' && inBreakAt(a, new Date(c.ask));
+
 /** checks whose time to answer is over: flagged once */
 export function missedChecks(a, rule, now = new Date()) {
   const out = [];
   for (const c of a.checks || []) {
-    if (c.answered || c.missedFlag) continue;
+    if (c.answered || c.missedFlag || skipped(a, c)) continue;
     if (new Date(c.ask).getTime() + rule.answerIn * 60000 < now.getTime() && !(a.checkOut && new Date(c.ask) > new Date(a.checkOut))) {
       c.missedFlag = true;
       out.push(flag('missed_check', `Did not answer the ${c.by === 'manager' ? "manager's" : 'random'} "show your face" check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`));
@@ -195,7 +199,7 @@ export function missedChecks(a, rule, now = new Date()) {
 
 /** a check that should be answered now (asked, not answered, still in time) */
 export function dueCheck(a, rule, now = new Date()) {
-  return (a.checks || []).find((c) => !c.answered && new Date(c.ask) <= now && new Date(c.ask).getTime() + rule.answerIn * 60000 >= now.getTime()) || null;
+  return (a.checks || []).find((c) => !c.answered && !skipped(a, c) && new Date(c.ask) <= now && new Date(c.ask).getTime() + rule.answerIn * 60000 >= now.getTime()) || null;
 }
 
 /**

@@ -42,6 +42,8 @@ async function ownerFor(req, wanted, deal, idea, company) {
     throw fail(403, 'You cannot upload files for this deal');
   }
   if (req.role === 'team') return req.account._id;
+  // full-access people (HR, Software Developer) are admins here but also employees: their own portal files (selfies) are theirs
+  if (!wanted && req.account?.role === 'team') return req.account._id;
   if (req.role === 'admin' && mongoose.isValidObjectId(wanted) && (await User.exists({ _id: wanted, role: 'team' }))) return wanted;
   throw fail(req.role === 'admin' ? 400 : 403, req.role === 'admin' ? 'Choose the employee this file is for' : 'You cannot upload files');
 }

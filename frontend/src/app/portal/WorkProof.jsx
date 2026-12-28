@@ -491,7 +491,7 @@ export function Tracker() {
   const [t, setT] = useState(null);
   const [moving, setMoving] = useState(false);
   const [awayAsk, setAwayAsk] = useState(null);
-  const idle = useIdle(1); // 'idle' after a minute without keyboard / mouse anywhere on the computer
+  const idle = useIdle(3); // 'idle' after 3 minutes without keyboard / mouse anywhere on the computer (reading a page is not idle)
   const idleSince = useRef(null);
   const lastLoc = useRef(0);
   const alerted = useRef('');
@@ -535,7 +535,7 @@ export function Tracker() {
   useEffect(() => {
     if (!live || t?.onBreak) return;
     if (idle.state === 'idle' || idle.state === 'locked') {
-      if (!idleSince.current) idleSince.current = Date.now() - 60000;
+      if (!idleSince.current) idleSince.current = Date.now() - 3 * 60000;
     } else if (idle.state === 'active' && idleSince.current) {
       const from = idleSince.current;
       idleSince.current = null;
@@ -596,7 +596,8 @@ export const wpCss = `
 .wp-bar.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
 .wp-warn { width: 100%; color: #b45309 !important; }
 .wp-modal { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: rgba(20,14,10,.45); }
-.wp-modal .pt-card { width: min(460px, 100%); background: #fffaf6; backdrop-filter: none; box-shadow: 0 24px 60px rgba(20,14,10,.25); }
+.wp-modal .pt-card { width: min(460px, 100%); background: #fffaf6 !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: 0 24px 60px rgba(20,14,10,.25); }
+.wp-modal .pt-card .pt-muted { color: #57534e; }
 .wp-modal h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
 
 .wp-form h2, .wp-place h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
