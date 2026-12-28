@@ -279,7 +279,7 @@ export default function WorkProof() {
                       </div>
                       <Timeline a={a} />
                       <div className="wpa-result">
-                        <span>Day: suggested <b>{RESULT[a.stats.suggested]}</b>{a.result?.final ? <> · HR decided <b>{RESULT[a.result.final]}</b></> : ''}</span>
+                        <span>Day: suggested <b>{RESULT[a.stats.suggested]}</b>{!a.checkOut ? ' (so far — the day is still going)' : ''}{a.result?.final ? <> · HR decided <b>{RESULT[a.result.final]}</b></> : ''}</span>
                         <div className="row">
                           {['full', 'half', 'absent'].map((k) => <button key={k} className={`btn sm ${a.result?.final === k ? '' : 'ghost'}`} onClick={() => call(`/api/hr/attendance/${a._id}/result`, 'POST', { final: a.result?.final === k ? '' : k }, a.result?.final === k ? 'Back to normal' : `Marked ${RESULT[k]} — payroll follows it`)}>{RESULT[k]}</button>)}
                         </div>
