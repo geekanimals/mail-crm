@@ -13,6 +13,7 @@ import { ClientDoc, claimEstimateNumber, estimateTotals } from '../documents.js'
 import { HrFile } from '../hr-models.js';
 import { UPLOAD_DIR } from './files.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
+import { deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const { Schema, model } = mongoose;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -141,13 +142,12 @@ async function ensureDeal(t, c, title) {
 async function storeFile(t, ownerId, rel) {
   const full = path.resolve(IMPORT_DIR, rel);
   if (!full.startsWith(IMPORT_DIR + path.sep)) throw new Error(`Bad file path ${rel}`);
-  const buf = await fs.readFile(full);
   const name = path.basename(full);
+  const buf = await lighterImage(await fs.readFile(full), name);
   const stored = `${crypto.randomBytes(16).toString('hex')}${path.extname(name).toLowerCase()}`;
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
-  await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
   const ext = path.extname(name).toLowerCase();
   const type = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }[ext] || 'application/octet-stream';
+  await putFile(`files/${stored}`, buf, type);
   const f = await HrFile.create({ owner: ownerId, name, type, size: buf.length, path: stored, uploadedBy: 'Import' });
   await t.created(f);
   return { id: String(f._id), name, size: buf.length, type };
@@ -630,7 +630,7 @@ async function undoRun(run, by) {
     if (ch.op === 'create') {
       if (ch.model === 'HrFile') {
         const f = await M.findById(ch.docId).lean();
-        if (f?.path) await fs.unlink(path.join(UPLOAD_DIR, path.basename(f.path))).catch(() => {});
+        if (f?.path) await deleteFile(`files/${path.basename(f.path)}`);
       }
       await M.deleteOne({ _id: ch.docId });
     } else await M.collection.replaceOne({ _id: ch.docId }, ch.before, { upsert: true });

@@ -1,19 +1,18 @@
 // Files for the employee portal (reports, target sheets, documents).
-// Upload: POST { name, type, data (base64), for? } -> saved on the server disk (UPLOAD_DIR), max 10 MB.
+// Upload: POST { name, type, data (base64), for? } -> saved in Cloudflare R2 (storage.js; the server disk when R2 is not set up), max 10 MB.
 // Read:   GET /:id -> only the admin or the employee the file belongs to.
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
+import zlib from 'node:zlib';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { HrFile, HrTask } from '../hr-models.js';
 import { User } from '../models.js';
 import { ah, checkId, fail, str } from '../utils.js';
+import { UPLOAD_DIR, deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const router = Router();
-const here = path.dirname(fileURLToPath(import.meta.url));
-export const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(here, '..', 'uploads'));
+export { UPLOAD_DIR }; // the old disk folder (files from before R2 are read from there)
 const MAX = 10 * 1024 * 1024;
 const OK_EXT = /\.(pdf|png|jpe?g|webp|gif|heic|docx?|xlsx?|csv|pptx?|txt|zip)$/i;
 
@@ -69,13 +68,14 @@ router.post(
     const name = str(req.body?.name, 200).replace(/[\\/]/g, '_') || 'file';
     if (!OK_EXT.test(name)) throw fail(400, 'This file type is not allowed (use PDF, image, Word, Excel, PowerPoint, CSV, TXT or ZIP)');
     const data = str(req.body?.data, 15 * 1024 * 1024).replace(/^data:[^,]*,/, '');
-    const buf = Buffer.from(data, 'base64');
+    let buf = Buffer.from(data, 'base64');
     if (!buf.length) throw fail(400, 'The file is empty');
     if (buf.length > MAX) throw fail(400, 'The file is bigger than 10 MB');
-    await fs.mkdir(UPLOAD_DIR, { recursive: true });
+    buf = await lighterImage(buf, name); // photos: lighter, no visible change
     const stored = `${crypto.randomBytes(16).toString('hex')}${path.extname(name).toLowerCase()}`;
-    await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
-    const f = await HrFile.create({ owner, name, type: str(req.body?.type, 100) || 'application/octet-stream', size: buf.length, path: stored, uploadedBy: req.user });
+    const type = str(req.body?.type, 100) || 'application/octet-stream';
+    await putFile(`files/${stored}`, buf, type);
+    const f = await HrFile.create({ owner, name, type, size: buf.length, path: stored, uploadedBy: req.user });
     res.status(201).json({ id: f._id, name: f.name, size: f.size, type: f.type });
   })
 );
@@ -85,22 +85,14 @@ router.get(
   ah(async (req, res) => {
     const f = await HrFile.findById(checkId(req.params.id)).lean();
     if (!f || !(await mayRead(req, f))) throw fail(404, 'File not found');
-    const full = path.join(UPLOAD_DIR, path.basename(f.path));
-    try {
-      await fs.access(full);
-    } catch {
-      throw fail(404, 'File is missing on the server');
-    }
+    let buf = await getFile(`files/${path.basename(f.path)}`);
+    if (!buf) throw fail(404, 'File is missing on the server');
+    if (f.path.endsWith('.gz')) buf = zlib.gunzipSync(buf); // kept compressed (website resumes)
     res.setHeader('Content-Type', f.type || 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(f.name)}"; filename*=UTF-8''${encodeURIComponent(f.name)}`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (full.endsWith('.gz')) {
-      // kept compressed on disk (website resumes): unpack while sending
-      const { createReadStream } = await import('node:fs');
-      const { createGunzip } = await import('node:zlib');
-      return createReadStream(full).pipe(createGunzip()).on('error', () => res.destroy()).pipe(res);
-    }
-    res.sendFile(full);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(buf);
   })
 );
 
@@ -114,11 +106,11 @@ export async function photoFor(value, owner) {
   return String(f._id);
 }
 
-/** delete a stored file (record + file on disk) */
+/** delete a stored file (record + the file in R2 / on disk) */
 export async function removeFile(idv) {
   if (!mongoose.isValidObjectId(idv)) return;
   const f = await HrFile.findByIdAndDelete(idv).lean();
-  if (f) await fs.unlink(path.join(UPLOAD_DIR, path.basename(f.path))).catch(() => {});
+  if (f) await deleteFile(`files/${path.basename(f.path)}`);
 }
 
 /** turn [{id}] / [id] from a request into stored file refs the person may use */

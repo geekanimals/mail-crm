@@ -36,6 +36,7 @@ import {
   ymdIst,
 } from '../documents.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
+import { deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const router = Router();
 const who = (req) => req.user || req.account?.name || 'admin';
@@ -302,7 +303,7 @@ router.get(
 /** keep a PDF as a file (company documents now, the deal's documents after convert) */
 export async function keepPdf(d, buf, name, owner) {
   const stored = `${crypto.randomBytes(16).toString('hex')}.pdf`;
-  await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
+  await putFile(`files/${stored}`, buf, 'application/pdf');
   const f = await HrFile.create({ owner, name, type: 'application/pdf', size: buf.length, path: stored, uploadedBy: 'CRM' });
   return { id: String(f._id), name };
 }

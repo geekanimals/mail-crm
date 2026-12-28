@@ -8,10 +8,11 @@ import { User, getSetting, setSetting } from '../models.js';
 import { Attendance, Checklist, HrDocument, HrFile, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport, WorkEvent } from '../hr-models.js';
 import { summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
-import { balanceFor, leaveDays, registerFor, timeField, today } from '../hr-util.js';
+import { balanceFor, leaveDays, registerFor, timeField, today, atTime } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
 import { RULE_DEFAULTS, dayStats, missedChecks, onBreak, planFlags, rules as attendanceRules } from '../attendance-proof.js';
+import { deleteFile } from '../storage.js';
 
 const router = Router();
 const employees = (extra = {}) => User.find({ role: 'team', ...extra }).sort({ name: 1 }).lean();
@@ -92,6 +93,11 @@ router.put(
     if (checkOut !== undefined) set.checkOut = checkOut;
     if (req.body?.note !== undefined) set.note = str(req.body.note, 500);
     const a = await Attendance.findOneAndUpdate({ user: u._id, day }, { $set: set, $setOnInsert: { user: u._id, day } }, { upsert: true, new: true });
+    // check-out removed by HR: its open flags (early check-out …) go too
+    if (checkOut === null && a.flags?.some((f) => OUT_CODES.includes(f.code) && f.status === 'open')) {
+      await Attendance.updateOne({ _id: a._id }, { $pull: { flags: { code: { $in: OUT_CODES }, status: 'open' } }, $inc: { __v: 1 } });
+      return res.json(await Attendance.findById(a._id).lean());
+    }
     res.json(a);
   })
 );
@@ -110,8 +116,21 @@ router.post(
     const a = await Attendance.findOne({ _id: checkId(req.params.id), 'request.status': 'pending' });
     if (!a) throw fail(404, 'Request not found');
     if (req.body?.approve === true) {
-      a.checkIn = a.request.checkIn;
-      a.checkOut = a.request.checkOut || a.checkOut || null;
+      if (a.request.kind !== 'resume') {
+        a.checkIn = a.request.checkIn;
+        a.checkOut = a.request.checkOut || a.checkOut || null;
+        // the fixed check-in is on time: the "late" flag is settled by this approval
+        const rule = await attendanceRules();
+        const start = atTime(a.day, rule.start);
+        if (start && a.checkIn && a.checkIn <= new Date(start.getTime() + rule.grace * 60000)) {
+          for (const f of a.flags) if (f.code === 'late' && ['open', 'explained'].includes(f.status)) Object.assign(f, { status: 'accepted', decidedBy: req.user, decidedAt: new Date(), why: f.why || `Check-in time fixed: ${a.request.note}` });
+        }
+      }
+      if (a.request.kind === 'resume' || a.request.resume) {
+        // checked out by mistake: the day goes on — check-out and its flags are removed, tracking starts again
+        a.checkOut = null;
+        a.flags = a.flags.filter((f) => !(OUT_CODES.includes(f.code) && f.status === 'open'));
+      }
       a.editedBy = req.user;
       a.request.status = 'approved';
     } else a.request.status = 'rejected';
@@ -119,6 +138,8 @@ router.post(
     return res.json(a);
   }))
 );
+
+const OUT_CODES = ['no_location_out', 'moved_out', 'net_changed_out', 'device_changed_out', 'early']; // flags that belong to a check-out
 
 /* ---------------- work-from-home proof ---------------- */
 // the employee's open portal saves an activity report every few minutes: a decision saved at the same moment reads the row again
@@ -369,7 +390,7 @@ router.post(
     const loose = await HrFile.find({ owner: a.user, name: /^selfie-\d+\.jpg$/, createdAt: { $gte: from, $lt: to } }).select('_id').lean();
     for (const f of loose) ids.add(String(f._id));
     const files = await HrFile.find({ _id: { $in: [...ids] } }).lean();
-    for (const f of files) await fs.unlink(path.join(UPLOAD_DIR, path.basename(f.path))).catch(() => {});
+    for (const f of files) await deleteFile(`files/${path.basename(f.path)}`);
     await HrFile.deleteMany({ _id: { $in: files.map((f) => f._id) } });
     for (const side of ['in', 'out']) if (a.proof?.[side]?.selfie) a.proof[side].selfie = '';
     a.markModified('proof');
@@ -462,6 +483,8 @@ router.put(
       fullHours: n(b.fullHours, cur.fullHours, 1, 12),
       halfHours: n(b.halfHours, cur.halfHours, 1, 12),
       quietHours: n(b.quietHours, cur.quietHours, 1, 8),
+      autoChecks: n(b.autoChecks, cur.autoChecks, 0, 6),
+      autoIdle: n(b.autoIdle, cur.autoIdle, 5, 120),
       ping: cur.ping,
       locEvery: cur.locEvery,
     };

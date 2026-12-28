@@ -4,12 +4,14 @@
 //  - videos: email apps do not play video, so a short moving GIF (with a play button) is made from the start
 //    of the video. The video file is kept: a click opens it when the slot has no link of its own.
 // Needs ffmpeg: the "ffmpeg-static" package (npm install), FFMPEG_PATH in .env, or ffmpeg on the server.
+// Made in a temporary folder, then saved to Cloudflare R2 (storage.js, folder newsletter/; the disk when R2 is not set up).
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { UPLOAD_DIR } from './routes/files.js';
+import { UPLOAD_DIR, deleteFile, getFile, putFile } from './storage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const MEDIA_DIR = path.join(UPLOAD_DIR, 'newsletter');
@@ -69,6 +71,7 @@ async function probe(file) {
 const size = async (f) => (await fs.stat(f)).size;
 const rnd = () => crypto.randomBytes(12).toString('hex');
 
+export const TYPES = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', m4v: 'video/mp4', mkv: 'video/x-matroska', avi: 'video/x-msvideo' };
 const IMAGE = /^(jpe?g|png|webp|gif|heic|heif|avif)$/i;
 const VIDEO = /^(mp4|mov|m4v|webm|mkv|avi)$/i;
 
@@ -79,11 +82,17 @@ export async function prepare(buffer, name, { start = 0 } = {}) {
   if (!kind) throw Object.assign(new Error('Upload a photo (JPG, PNG, WebP, GIF) or a video (MP4, MOV, WebM)'), { status: 400 });
   if (!buffer?.length) throw Object.assign(new Error('The file is empty'), { status: 400 });
   if (buffer.length > MAX_UPLOAD) throw Object.assign(new Error('The file is too big (150 MB at most)'), { status: 400 });
-  await fs.mkdir(MEDIA_DIR, { recursive: true });
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'geek-nl-'));
+  const D = (f) => path.join(work, f);
   const id = rnd();
-  const src = path.join(MEDIA_DIR, `${id}-src.${ext}`);
+  const src = D(`${id}-src.${ext}`);
   await fs.writeFile(src, buffer);
   const made = [];
+  // the finished files go to storage; the temporary folder is always removed
+  const finish = async (out) => {
+    for (const f of made) await putFile(`newsletter/${f}`, await fs.readFile(D(f)), TYPES[path.extname(f).slice(1).toLowerCase()] || 'application/octet-stream');
+    return out;
+  };
   try {
     if (kind === 'image') {
       const info = await probe(src);
@@ -92,21 +101,21 @@ export async function prepare(buffer, name, { start = 0 } = {}) {
       if (ext === 'gif') {
         // a moving GIF: kept as it is when it is small enough, else made smaller
         file = `${id}.gif`;
-        if (buffer.length <= GIF_MAX && info.width <= 1200) await fs.copyFile(src, path.join(MEDIA_DIR, file));
-        else await gif(src, path.join(MEDIA_DIR, file), { ...info, seconds: 0 });
+        if (buffer.length <= GIF_MAX && info.width <= 1200) await fs.copyFile(src, D(file));
+        else await gif(src, D(file), { ...info, seconds: 0 });
       } else if (ext === 'png') {
         file = `${id}.png`;
-        await run(['-i', src, '-vf', "scale='min(1200,iw)':-2", '-frames:v', '1', path.join(MEDIA_DIR, file)]);
+        await run(['-i', src, '-vf', "scale='min(1200,iw)':-2", '-frames:v', '1', D(file)]);
       } else {
         file = `${id}.jpg`;
-        await run(['-i', src, '-vf', "scale='min(1200,iw)':-2,format=yuvj420p", '-frames:v', '1', '-q:v', '3', path.join(MEDIA_DIR, file)]);
+        await run(['-i', src, '-vf', "scale='min(1200,iw)':-2,format=yuvj420p", '-frames:v', '1', '-q:v', '3', D(file)]);
       }
       made.push(file);
-      const boxes = await makeBoxes(src, id, ext, 'image');
+      const boxes = await makeBoxes(src, id, ext, 'image', 0, work);
       made.push(boxes.h, boxes.s);
-      const out = await probe(path.join(MEDIA_DIR, file));
+      const out = await probe(D(file));
       await fs.rm(src, { force: true });
-      return { kind, file, variants: boxes, width: out.width, height: out.height, bytes: await size(path.join(MEDIA_DIR, file)) };
+      return await finish({ kind, file, variants: boxes, width: out.width, height: out.height, bytes: await size(D(file)) });
     }
 
     // a video
@@ -114,32 +123,33 @@ export async function prepare(buffer, name, { start = 0 } = {}) {
     if (!info.width) throw Object.assign(new Error('This video could not be read. Please upload an MP4.'), { status: 400 });
     const from = Math.max(0, Math.min(Number(start) || 0, Math.max(0, info.seconds - 1)));
     const poster = `${id}-poster.jpg`;
-    await run(['-ss', String(Math.min(from + 0.5, Math.max(0, info.seconds - 0.1))), '-i', src, '-frames:v', '1', '-vf', "scale='min(800,iw)':-2,format=yuvj420p", '-q:v', '4', path.join(MEDIA_DIR, poster)]);
+    await run(['-ss', String(Math.min(from + 0.5, Math.max(0, info.seconds - 0.1))), '-i', src, '-frames:v', '1', '-vf', "scale='min(800,iw)':-2,format=yuvj420p", '-q:v', '4', D(poster)]);
     made.push(poster);
     const file = `${id}.gif`; // its own shape, nothing cut
-    await gif(src, path.join(MEDIA_DIR, file), { from, play: true, width: info.width, height: info.height });
+    await gif(src, D(file), { from, play: true, width: info.width, height: info.height });
     made.push(file);
-    const boxes = await makeBoxes(src, id, ext, 'video', from);
+    const boxes = await makeBoxes(src, id, ext, 'video', from, work);
     made.push(boxes.h, boxes.s);
     // the video itself, opened by a click: MP4 is kept as it is, other types become MP4 so every browser plays it
     let video = `${id}.mp4`;
-    if (ext === 'mp4' || ext === 'm4v') await fs.rename(src, path.join(MEDIA_DIR, video));
+    if (ext === 'mp4' || ext === 'm4v') await fs.rename(src, D(video));
     else {
       try {
-        await run(['-i', src, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-movflags', '+faststart', '-vf', "scale='min(1280,iw)':-2", path.join(MEDIA_DIR, video)], 600000);
+        await run(['-i', src, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-movflags', '+faststart', '-vf', "scale='min(1280,iw)':-2", D(video)], 600000);
       } catch {
         video = `${id}.${ext}`; // could not convert: the original is kept
-        await fs.rename(src, path.join(MEDIA_DIR, video));
+        await fs.rename(src, D(video));
       }
       await fs.rm(src, { force: true });
     }
     made.push(video);
-    const out = await probe(path.join(MEDIA_DIR, file));
-    return { kind, file, variants: boxes, video, poster, width: out.width, height: out.height, bytes: await size(path.join(MEDIA_DIR, file)) };
+    const out = await probe(D(file));
+    return await finish({ kind, file, variants: boxes, video, poster, width: out.width, height: out.height, bytes: await size(D(file)) });
   } catch (e) {
-    await fs.rm(src, { force: true }).catch(() => {});
-    for (const f of made) await fs.rm(path.join(MEDIA_DIR, f), { force: true }).catch(() => {});
+    for (const f of made) await deleteFile(`newsletter/${f}`).catch(() => {}); // a half-saved set is removed
     throw e;
+  } finally {
+    await fs.rm(work, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -175,15 +185,15 @@ async function gif(src, out, { from = 0, play = false, seconds = 4, width = 0, h
 }
 
 /** the box copies (a photo, a moving GIF, or a video's moving picture): { h, s, v } */
-async function makeBoxes(src, id, ext, kind, from = 0) {
+async function makeBoxes(src, id, ext, kind, from = 0, dir) {
   const out = { v: BOX_V };
   for (const [k, b] of Object.entries(BOXES)) {
     if (kind === 'video' || ext === 'gif') {
       out[k] = `${id}-${k}${BOX_V}.gif`;
-      await gif(src, path.join(MEDIA_DIR, out[k]), { from, play: kind === 'video', seconds: kind === 'video' ? 4 : 0, box: b });
+      await gif(src, path.join(dir, out[k]), { from, play: kind === 'video', seconds: kind === 'video' ? 4 : 0, box: b });
     } else {
       out[k] = `${id}-${k}${BOX_V}.${ext === 'png' ? 'png' : 'jpg'}`;
-      await run(['-i', src, '-vf', ext === 'png' ? fill(b.w, b.h) : `${fill(b.w, b.h)},format=yuvj420p`, '-frames:v', '1', ...(ext === 'png' ? [] : ['-q:v', '3']), path.join(MEDIA_DIR, out[k])]);
+      await run(['-i', src, '-vf', ext === 'png' ? fill(b.w, b.h) : `${fill(b.w, b.h)},format=yuvj420p`, '-frames:v', '1', ...(ext === 'png' ? [] : ['-q:v', '3']), path.join(dir, out[k])]);
     }
   }
   return out;
@@ -193,13 +203,26 @@ async function makeBoxes(src, id, ext, kind, from = 0) {
 export async function ensureBox(m) {
   if (m.variants?.h && m.variants?.s && m.variants?.v === BOX_V) return null;
   const id = path.basename(m.file).replace(/\.[a-z0-9]+$/i, '');
-  const src = path.join(MEDIA_DIR, path.basename(m.kind === 'video' ? m.video || m.file : m.file));
-  const ext = path.extname(src).slice(1).toLowerCase();
-  const made = await makeBoxes(src, id, ext, m.kind);
-  for (const old of [m.variants?.h, m.variants?.s]) if (old && old !== made.h && old !== made.s) await fs.rm(path.join(MEDIA_DIR, path.basename(old)), { force: true }).catch(() => {});
-  return made;
+  const name = path.basename(m.kind === 'video' ? m.video || m.file : m.file);
+  const buf = await getFile(`newsletter/${name}`);
+  if (!buf) return null; // the saved file is gone: nothing to make the copies from
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'geek-nl-'));
+  try {
+    const src = path.join(work, name);
+    await fs.writeFile(src, buf);
+    const ext = path.extname(src).slice(1).toLowerCase();
+    const made = await makeBoxes(src, id, ext, m.kind, 0, work);
+    for (const k of ['h', 's']) await putFile(`newsletter/${made[k]}`, await fs.readFile(path.join(work, made[k])), TYPES[path.extname(made[k]).slice(1).toLowerCase()] || 'application/octet-stream');
+    for (const old of [m.variants?.h, m.variants?.s]) if (old && old !== made.h && old !== made.s) await deleteFile(`newsletter/${path.basename(old)}`);
+    return made;
+  } finally {
+    await fs.rm(work, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export async function removeFiles(m) {
-  for (const f of [m.file, m.video, m.poster, m.variants?.h, m.variants?.s] /* variants: cut copies from an earlier version */.filter(Boolean)) await fs.rm(path.join(MEDIA_DIR, path.basename(f)), { force: true }).catch(() => {});
+  for (const f of [m.file, m.video, m.poster, m.variants?.h, m.variants?.s] /* variants: cut copies from an earlier version */.filter(Boolean)) await deleteFile(`newsletter/${path.basename(f)}`);
 }
+
+/** one saved file for the email links (or null) */
+export const mediaFile = (name) => getFile(`newsletter/${path.basename(name)}`);

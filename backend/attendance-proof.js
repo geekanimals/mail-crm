@@ -18,6 +18,8 @@ export const RULE_DEFAULTS = {
   fullHours: 6, // active hours for a full day (suggested; HR decides)
   halfHours: 3, // active hours for a half day
   quietHours: 2, // checked in this long with no work at all: alert
+  autoChecks: 3, // automatic "show your face" checks a day when someone seems away (0 = off)
+  autoIdle: 20, // minutes idle / screen locked (not on a break) before an automatic check
 };
 export async function rules() {
   const saved = (await getSetting('attendanceRules', null)) || {};
@@ -191,7 +193,7 @@ export function missedChecks(a, rule, now = new Date()) {
     if (c.answered || c.missedFlag || skipped(a, c)) continue;
     if (new Date(c.ask).getTime() + rule.answerIn * 60000 < now.getTime() && !(a.checkOut && new Date(c.ask) > new Date(a.checkOut))) {
       c.missedFlag = true;
-      out.push({ ...flag('missed_check', `Did not answer the ${c.by === 'manager' ? "manager's" : 'random'} "show your face" check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`), check: String(c._id || '') });
+      out.push({ ...flag('missed_check', `Did not answer the ${c.by === 'manager' ? "manager's" : c.by === 'auto' ? `automatic (${c.why === 'back' ? 'portal opened again' : 'idle'})` : 'random'} "show your face" check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`), check: String(c._id || '') });
     }
   }
   return out;
@@ -204,6 +206,29 @@ export function planFlags(a, rule, now = new Date()) {
   const lateAdd = a.plan && a.planAt && new Date(a.planAt).getTime() > due;
   if ((!a.plan && now.getTime() > due) || lateAdd) return [flag('no_plan', lateAdd ? "Today's tasks were added more than 1 hour after check-in" : "Today's tasks not added within 1 hour of check-in")];
   return [];
+}
+
+/**
+ * someone seems away (idle / screen locked for a while without a break): an automatic "show your face" check — at most rule.autoChecks a day, 45 minutes apart, never on a break or with one open
+ */
+export function autoCheck(a, prev, ping, rule, now = new Date()) {
+  const max = Number(rule.autoChecks) || 0;
+  if (!max || onBreak(a) || a.checkOut) return null;
+  const checks = a.checks || [];
+  if (checks.filter((c) => c.by === 'auto').length >= max) return null;
+  if (checks.some((c) => !c.answered && new Date(c.ask) <= now && now - new Date(c.ask) < (rule.answerIn + 1) * 60000)) return null; // one is open
+  if (checks.some((c) => Math.abs(now - new Date(c.ask)) < 45 * 60000)) return null; // one was asked lately (or comes soon)
+  // coming back (after a break, or the portal opened again) needs nothing more: End break is enough — no new check-in, no selfie
+  // idle or locked for autoIdle minutes in a row
+  if (['idle', 'locked'].includes(ping.s)) {
+    let since = now;
+    for (const p of [...(a.pings || [])].reverse()) {
+      if (!['idle', 'locked'].includes(p.s)) break;
+      since = new Date(p.at);
+    }
+    if (now - since >= (Number(rule.autoIdle) || 20) * 60000) return { ask: now, by: 'auto', why: 'idle' };
+  }
+  return null;
 }
 
 /** a check that should be answered now (asked, not answered, still in time) */
@@ -236,7 +261,8 @@ export function pingFlags(a, ping, rule) {
   }
   if (ping.loc) a.locOffOpen = false;
   const first = a.proof?.in;
-  if (first?.ip && ping.ip && ping.ip !== first.ip && (first.net?.isp || '') !== (ping.net?.isp || '') && !(a.flags || []).some((f) => f.code === 'net_changed' && f.text.includes(ping.ip))) {
+  // local / private addresses (testing on a laptop, office network inside) are not an internet change
+  if (first?.ip && ping.ip && ping.ip !== first.ip && !PRIVATE.test(first.ip) && !PRIVATE.test(ping.ip) && (first.net?.isp || '') !== (ping.net?.isp || '') && !(a.flags || []).some((f) => f.code === 'net_changed' && f.text.includes(ping.ip))) {
     out.push(flag('net_changed', `Changed internet during work: now ${ping.net?.isp || 'another provider'}${ping.net?.city ? ` (${ping.net.city})` : ''} · ${ping.ip}`));
   }
   if (ping.loc && ping.net?.lat != null && !(a.flags || []).some((f) => f.code === 'ip_far')) { // once a day

@@ -9,7 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot, placeName, planFlags } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot, placeName, planFlags, autoCheck } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -37,7 +37,7 @@ router.get(
     res.json({
       me: publicEmployee(u),
       today: day,
-      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
+      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', request: att.request?.status === 'pending' ? { kind: att.request.kind || 'time', resume: att.request.kind === 'resume' || !!att.request.resume, status: 'pending', note: att.request.note } : null, place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
       workProof: { place: u.workProof?.place || null, devices: (u.workProof?.devices || []).map((d) => ({ id: d.id, label: d.label, at: d.at })) },
       rules: await rules(),
       openTasks,
@@ -239,6 +239,8 @@ router.post(
       if (d !== undefined) Object.assign(ping, { d, far: d > rule.radius + Math.min(ping.loc.acc || 0, 1000) });
       a.pings.push(ping);
       a.flags.push(...flags);
+      const auto = autoCheck(a, last, ping, rule);
+      if (auto) a.checks.push(auto);
     }
     a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule));
     a.markModified('checks');
@@ -428,13 +430,31 @@ router.post(
     if (checkOut && checkOut <= checkIn) throw fail(400, 'Check-out must be after check-in');
     const note = str(req.body?.note, 500);
     if (!note) throw fail(400, 'Write why the time needs fixing');
+    const kind = req.body?.kind === 'late' ? 'late' : 'time';
     const a = await Attendance.findOneAndUpdate(
       { user: me(req)._id, day },
-      { $set: { request: { checkIn, checkOut: checkOut || null, note, status: 'pending', at: new Date() } }, $setOnInsert: { user: me(req)._id, day } },
+      { $set: { request: { kind, checkIn, checkOut: checkOut || null, note, status: 'pending', at: new Date() } }, $setOnInsert: { user: me(req)._id, day } },
       { upsert: true, new: true }
     );
     res.status(201).json(a);
   })
+);
+
+// checked out by mistake: ask HR to start the day again (after approval the check-out is removed and tracking starts again)
+router.post(
+  '/attendance/resume',
+  ah(async (req, res) => onFreshRow(async () => {
+    const a = await todayRow(req);
+    if (!a?.checkOut) throw fail(400, 'You have not checked out today');
+    const note = str(req.body?.note, 500);
+    if (!note) throw fail(400, 'Write why you need to start again');
+    const waiting = a.request?.status === 'pending' ? a.request.toObject?.() || a.request : null;
+    if (waiting && (waiting.kind === 'resume' || waiting.resume)) throw fail(400, 'Already asked — waiting for HR');
+    // a time fix already waiting: one request, HR approves both together
+    a.request = waiting ? { ...waiting, resume: true, note: `${waiting.note} · Start again: ${note}` } : { kind: 'resume', checkIn: a.checkIn, checkOut: null, note, status: 'pending', at: new Date() };
+    await a.save();
+    return res.status(201).json({ request: a.request });
+  }))
 );
 
 /* ---------------- leaves ---------------- */

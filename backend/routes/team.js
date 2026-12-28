@@ -8,6 +8,7 @@ import { openLifecycleTasks, reassignTask } from '../lifecycle.js';
 import { Company, User, hashPassword, POSITIONS, emailsOf } from '../models.js';
 import { positionSyncStatus, sendPosition, syncPositions } from '../position-sync.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
+import { deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const router = Router();
 const EMP = ['code', 'department', 'phone', 'personalEmail', 'dob', 'gender', 'address', 'joiningDate', 'emergencyName', 'emergencyPhone', 'pan', 'bankName', 'bankAccount', 'ifsc', 'notes'];
@@ -178,7 +179,7 @@ router.delete(
     const files = await HrFile.find({ owner: u._id }).select('path').lean();
     await Promise.all([Attendance, Leave, HrTask, WeeklyReport, Target, HrDocument, Payslip].map((M) => M.deleteMany({ user: u._id })));
     await HrFile.deleteMany({ owner: u._id });
-    await Promise.all(files.map((f) => fs.unlink(path.join(UPLOAD_DIR, path.basename(f.path))).catch(() => {})));
+    await Promise.all(files.map((f) => deleteFile(`files/${path.basename(f.path)}`)));
     res.json({ ok: true, name: u.name }); // their tasks on accounts (Pipeline) stay, so you can give them to someone else
   })
 );

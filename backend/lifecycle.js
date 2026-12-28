@@ -15,6 +15,7 @@ import { addDays } from './hr-calc.js';
 import { today } from './hr-util.js';
 import { UPLOAD_DIR } from './routes/files.js';
 import { fail } from './utils.js';
+import { getFile } from './storage.js';
 
 const { Schema, model } = mongoose;
 const id = Schema.Types.ObjectId;
@@ -195,7 +196,9 @@ async function emailDocument(deal, doc, { subject, intro }) {
   const attachments = [];
   if (doc.file?.id) {
     const f = await HrFile.findById(doc.file.id).lean();
-    if (f) attachments.push({ filename: f.name, content: await fs.readFile(path.join(UPLOAD_DIR, path.basename(f.path))) });
+    const content = f ? await getFile(`files/${path.basename(f.path)}`) : null;
+    if (f && !content) throw fail(404, `The file "${f.name}" is missing in storage — upload it again`);
+    if (content) attachments.push({ filename: f.name, content: f.path.endsWith('.gz') ? (await import('node:zlib')).gunzipSync(content) : content });
   }
   const lines = [intro, doc.number && `Number: ${doc.number}`, doc.amount && `Amount: ₹${new Intl.NumberFormat('en-IN').format(doc.amount)}`, doc.link && `Link: ${doc.link}`, doc.note].filter(Boolean);
   await sendPlain({

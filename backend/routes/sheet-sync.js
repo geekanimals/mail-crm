@@ -27,6 +27,7 @@ import { ah, fail, str, validEmail } from '../utils.js';
 import { FFU_STATUSES, LEAD_STATUSES, OPPORTUNITY_STATUSES, setLeadStatus, statusContext, statusOf } from '../lead-status.js';
 import { closeAllSheetDataIssues, looksLikeBug, reportDataIssue, reportError } from '../ops.js';
 import { ACCOUNT_DATES, ACCOUNT_HEADERS, ACCOUNT_NUMBERS, accountRows, applyAccountLine, companyOfRow, useParseDay } from '../sheet-accounts.js';
+import { getFile, putFile } from '../storage.js';
 
 const ACCOUNT = ['account', 'old_client'];
 const FFU = ['FFU Date', 'FFU Subject', 'FFU Message'];
@@ -586,13 +587,12 @@ router.get(
     // only files that belong to an account (its bills, agreement, deal documents, onboarding)
     const owner = await Company.findById(f.owner).select('stage').lean() || (await mongoose.model('Deal').findById(f.owner).select('company').lean().then((d) => d && Company.findById(d.company).select('stage').lean()));
     if (!owner || !ACCOUNT.includes(owner.stage)) throw fail(404, 'File not found');
-    const full = path.join(UPLOAD_DIR, path.basename(f.path));
-    await fs.access(full).catch(() => {
-      throw fail(404, 'File is missing on the server');
-    });
+    let buf = await getFile(`files/${path.basename(f.path)}`);
+    if (!buf) throw fail(404, 'File is missing on the server');
+    if (f.path.endsWith('.gz')) buf = (await import('node:zlib')).gunzipSync(buf);
     res.setHeader('Content-Type', f.type || 'application/octet-stream');
     res.setHeader('X-File-Name', encodeURIComponent(f.name));
-    res.sendFile(full);
+    res.send(buf);
   })
 );
 
@@ -654,8 +654,7 @@ router.post(
     const owner = deal ? deal._id : c._id;
     const ext = path.extname(name).toLowerCase() || (b.mime === 'application/pdf' ? '.pdf' : '');
     const stored = `${crypto.randomBytes(16).toString('hex')}${ext}`;
-    await fs.mkdir(UPLOAD_DIR, { recursive: true });
-    await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
+    await putFile(`files/${stored}`, buf, str(b.mime, 100) || 'application/octet-stream');
     const f = await HrFile.create({ owner, name, type: str(b.mime, 100) || 'application/octet-stream', size: buf.length, path: stored, uploadedBy: 'Google Drive', driveId });
     const file = { id: String(f._id), name, size: buf.length, type: f.type };
     let done = '';

@@ -14,6 +14,7 @@ import { keepPdf, sendPdf } from './documents.js';
 import { fail, str, validEmail } from '../utils.js';
 import { HrFile } from '../hr-models.js';
 import { UPLOAD_DIR } from './files.js';
+import { deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const router = Router();
 const TOKEN = /^[A-Za-z0-9_-]{20,60}$/;
@@ -137,12 +138,12 @@ router.post(
     if (b.file?.data && !noGst) {
       const name = str(b.file.name, 200).replace(/[\\/]/g, '_') || 'GST certificate';
       if (!GST_FILE.test(name)) throw fail(400, 'Please upload the certificate as a PDF or a photo (JPG, PNG).');
-      const buf = Buffer.from(String(b.file.data).replace(/^data:[^,]*,/, ''), 'base64');
+      let buf = Buffer.from(String(b.file.data).replace(/^data:[^,]*,/, ''), 'base64');
       if (!buf.length) throw fail(400, 'The file is empty');
       if (buf.length > 5 * 1024 * 1024) throw fail(400, 'The file is bigger than 5 MB');
-      await fs.mkdir(UPLOAD_DIR, { recursive: true });
+      buf = await lighterImage(buf, name);
       const stored = `${crypto.randomBytes(16).toString('hex')}${path.extname(name).toLowerCase()}`;
-      await fs.writeFile(path.join(UPLOAD_DIR, stored), buf);
+      await putFile(`files/${stored}`, buf, str(b.file.type, 100) || 'application/octet-stream');
       const company = await Company.findById(d.company).select('name').lean();
       const fname = `GST certificate – ${company?.name || 'client'}${path.extname(name).toLowerCase()}`;
       const f = await HrFile.create({ owner: d.company, name: fname, type: str(b.file.type, 100) || 'application/octet-stream', size: buf.length, path: stored, uploadedBy: who || 'Client (agreement link)' });

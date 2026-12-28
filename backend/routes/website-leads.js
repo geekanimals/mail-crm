@@ -19,6 +19,7 @@ import { HrFile, HrTask } from '../hr-models.js';
 import { UPLOAD_DIR, removeFile } from './files.js';
 import { stopAll } from '../worker.js';
 import { ah, checkId, fail, str, validEmail } from '../utils.js';
+import { deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const { Schema, model } = mongoose;
 const id = Schema.Types.ObjectId;
@@ -136,9 +137,8 @@ async function saveResume(r, owner) {
   const real = ext === 'pdf' ? buf.subarray(0, 5).toString('latin1') === '%PDF-' : ext === 'docx' ? buf[0] === 0x50 && buf[1] === 0x4b : buf.subarray(0, 4).toString('hex') === 'd0cf11e0';
   if (!real) return null;
   const name = str(r.name, 120).replace(/[^\w.\- ]+/g, '').trim() || `resume.${ext}`;
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
   const stored = `${crypto.randomBytes(16).toString('hex')}.${ext}.gz`;
-  await fs.writeFile(path.join(UPLOAD_DIR, stored), zlib.gzipSync(buf, { level: 9 }));
+  await putFile(`files/${stored}`, zlib.gzipSync(buf, { level: 9 }), 'application/gzip');
   const f = await HrFile.create({ owner, name, type: RESUME[ext], size: buf.length, path: stored, uploadedBy: 'Website' });
   return { id: String(f._id), name: f.name, size: f.size, type: f.type };
 }

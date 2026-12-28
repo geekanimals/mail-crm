@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuLock, LuPencil } from 'react-icons/lu';
 import DealView from '@/lib/deal';
-import { CheckIn, CheckOut, MyFlags, WorkPlace, wpCss, AddPlan } from './WorkProof';
+import { CheckIn, CheckOut, MyFlags, WorkPlace, wpCss, AddPlan, ResumeAsk } from './WorkProof';
 import { api, date, notify } from '@/lib/api';
 import {
   AttachButton, FileList, PayslipView, PhotoPicker, STATUS, addDay, dayLabel, fullDay, hhmm, hours, monthLabel, shiftMonth, thisMonth, time, todayStr,
@@ -26,6 +26,11 @@ const useLoad = (path, query) => {
 export function Home({ go }) {
   const [d, load] = useLoad('/api/me/home');
   const [form, setForm] = useState(''); // 'in' | 'out': the check-in / check-out form is open
+  // HR approved "start again" (or another change of the day): the tracker tells us, the card refreshes
+  useEffect(() => {
+    window.addEventListener('geek-day-changed', load);
+    return () => window.removeEventListener('geek-day-changed', load);
+  }, [load]);
   if (!d) return <p className="pt-muted">Loading…</p>;
   const a = d.attendance;
   const done = () => (setForm(''), load());
@@ -50,7 +55,8 @@ export function Home({ go }) {
             : <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('out')}>{a.checkOut ? 'Check out again (update time)' : 'Check out'}</button>}
           <button className="pt-btn" onClick={() => go('attendance')}>Forgot / wrong time? Ask to fix</button>
         </div>
-        <MyFlags attendanceId={a?._id} flags={a?.flags} onChanged={load} />
+        {a?.checkOut && <ResumeAsk request={a.request} onDone={load} />}
+        <MyFlags attendanceId={a?._id} flags={a?.flags} day={d.today} request={a?.request} onChanged={load} />
       </section>
       {d.checklists?.map((c) => <MyChecklist key={c._id} c={c} onChanged={load} />)}
       <div className="em-tiles">

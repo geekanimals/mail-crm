@@ -357,11 +357,53 @@ export function AddPlan({ by, onSaved }) {
   );
 }
 
+/** checked out by mistake: ask HR to start the day again (the check-out is removed when they approve) */
+export function ResumeAsk({ request, onDone }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  if (request?.status === 'pending' && request.resume) return <p className="wp-resume wait">Asked HR to start your day again — tracking starts as soon as they approve.</p>;
+  const send = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api('/api/me/attendance/resume', { method: 'POST', body: { note } });
+      notify('Sent to HR');
+      setOpen(false);
+      onDone();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return open ? (
+    <form className="wp-resume em-row" onSubmit={send}>
+      <input required value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why? e.g. pressed check-out by mistake, still working" />
+      <button className="pt-btn solid" disabled={busy}>Send to HR</button>
+      <button type="button" className="pt-btn" onClick={() => setOpen(false)}>Cancel</button>
+    </form>
+  ) : (
+    <p className="wp-resume"><button className="em-link" onClick={() => setOpen(true)}>Checked out by mistake? Ask HR to start again</button></p>
+  );
+}
+
 const FLAG_STATUS = { open: 'Explain', explained: 'Explained — waiting for HR', accepted: 'Accepted by HR', rejected: 'Not accepted by HR' };
 /** today's flags, with a box to explain each */
-export function MyFlags({ attendanceId, flags, onChanged }) {
+export function MyFlags({ attendanceId, flags, day, request, onChanged }) {
   const [open, setOpen] = useState('');
   const [why, setWhy] = useState('');
+  const [fix, setFix] = useState(null); // late check-in by mistake: { checkIn, note }
+  const askFix = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/me/attendance/request', { method: 'POST', body: { day, checkIn: fix.checkIn, note: fix.note, kind: 'late' } });
+      notify('Sent to HR — the time is fixed when they approve');
+      setFix(null);
+      onChanged();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
   if (!flags?.length) return null;
   const send = async (f) => {
     try {
@@ -388,7 +430,20 @@ export function MyFlags({ attendanceId, flags, onChanged }) {
       {list.map((f) => (
         <div key={f._id} className={`wp-flag ${f.status}`}>
           <span>{f.text}</span>
-          {f.status === 'open' ? <button className="em-link" onClick={() => (setOpen(f._id), setWhy(''))}>Explain</button> : <small>{FLAG_STATUS[f.status]}</small>}
+          <span className="wp-flagact">
+            {f.code === 'late' && ['open', 'explained'].includes(f.status) && !fix && (request?.status === 'pending' && request.kind !== 'resume'
+              ? <small>Time fix asked — waiting for HR</small>
+              : <button className="em-link" onClick={() => setFix({ checkIn: '', note: '' })}>Checked in late by mistake? Ask HR to fix the time</button>)}
+            {f.status === 'open' ? <button className="em-link" onClick={() => (setOpen(f._id), setWhy(''))}>Explain</button> : <small>{FLAG_STATUS[f.status]}</small>}
+          </span>
+          {f.code === 'late' && fix && (
+            <form className="em-row wp-fixform" onSubmit={askFix}>
+              <label>Real start time<input type="time" required value={fix.checkIn} onChange={(e) => setFix({ ...fix, checkIn: e.target.value })} /></label>
+              <input required value={fix.note} onChange={(e) => setFix({ ...fix, note: e.target.value })} placeholder="What happened? e.g. started at 9:55, forgot to check in" />
+              <button className="pt-btn solid">Send to HR</button>
+              <button type="button" className="pt-btn" onClick={() => setFix(null)}>Cancel</button>
+            </form>
+          )}
           {open === f._id && (
             <div className="em-row">
               <input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Why did this happen?" />
@@ -492,7 +547,7 @@ function PresenceCheck({ check, answerIn, onDone }) {
     <div className="wp-modal">
       <div className="pt-card">
         <h2><LuCamera /> Show your face</h2>
-        <p className="pt-muted">{check.by === 'manager' ? 'Your manager asked for a quick check.' : 'A random check.'} Take a selfie — {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} left.</p>
+        <p className="pt-muted">{check.by === 'manager' ? 'Your manager asked for a quick check.' : check.by === 'auto' ? (check.why === 'back' ? 'Welcome back — a quick check.' : 'You seemed away for a while — a quick check.') : 'A random check.'} Take a selfie — {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} left.</p>
         <Selfie value={selfie} onChange={setSelfie} />
         {left === 0 && !busy && <p className="wp-line bad">The time to answer is over — HR will see it as missed.</p>}
         <div className="em-row" style={{ marginTop: 14 }}><button className="pt-btn solid" disabled={!selfie || busy || left === 0} onClick={send}>{busy ? 'Sending…' : 'Send'}</button></div>
@@ -576,7 +631,19 @@ export function Tracker() {
   const lastLoc = useRef(0);
   const alerted = useRef('');
   const live = t?.checkedIn && !t.checkedOut;
-  const load = useCallback(() => api('/api/me/tracking').then(setT).catch(() => {}), []);
+  const load = useCallback(
+    () =>
+      api('/api/me/tracking')
+        .then((n) => {
+          // the day started again after a check-out (HR approved): tell the page so the Today card refreshes
+          setT((old) => {
+            if (old?.checkedOut && n.checkedIn && !n.checkedOut) window.dispatchEvent(new Event('geek-day-changed'));
+            return n;
+          });
+        })
+        .catch(() => {}),
+    []
+  );
   useEffect(() => {
     load();
     const on = () => load();
@@ -697,6 +764,10 @@ export const wpCss = `
 .wp-place { margin-bottom: 18px; }
 .em-plan { white-space: pre-wrap; margin: 12px 0 0; font-size: 13.5px; line-height: 1.5; }
 .wp-form { margin-bottom: 18px; }
+.wp-flagact { display: inline-flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.wp-fixform { width: 100%; align-items: flex-end; } .wp-fixform label { display: grid; gap: 4px; font-size: 12px; } .wp-fixform input { min-width: 0; }
+.wp-fixform input:not([type=time]) { flex: 1; min-width: 220px; }
+.wp-resume { margin: 12px 0 0; font-size: 13.5px; } .wp-resume.wait { color: #f5c08a; } .wp-resume input { flex: 1; min-width: 240px; }
 .wp-flagbox { margin-top: 16px; border-radius: 14px; border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.12); }
 .wp-flaghead { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 13px; }
 .wp-flaghead small { opacity: .7; }

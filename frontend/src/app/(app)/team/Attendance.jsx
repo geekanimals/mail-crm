@@ -24,7 +24,7 @@ export default function Attendance({ reloadOverview }) {
   const decide = async (r, approve) => {
     try {
       await api(`/api/hr/attendance/${r._id}/decide`, { method: 'POST', body: { approve } });
-      notify(approve ? 'Time fixed' : 'Request rejected');
+      notify(approve ? (r.request.kind === 'resume' ? 'Approved — their day goes on' : 'Time fixed') : 'Request rejected');
       load();
       reloadOverview();
     } catch (e) {
@@ -55,7 +55,9 @@ export default function Attendance({ reloadOverview }) {
             <div key={r._id} className="hr-item">
               <div>
                 <b>{r.name} · {dayLabel(r.day)}</b>
-                <small>Asks for in {time(r.request.checkIn)}{r.request.checkOut ? `, out ${time(r.request.checkOut)}` : ''}{r.checkIn ? ` (now: in ${time(r.checkIn)}${r.checkOut ? `, out ${time(r.checkOut)}` : ''})` : ' (no check-in that day)'}</small>
+                {r.request.kind === 'resume'
+                  ? <small><b>Checked out by mistake — asks to start the day again</b> (checked out at {time(r.checkOut)}; approving removes the check-out and tracking starts again)</small>
+                  : <small>{r.request.kind === 'late' ? <b>Late check-in by mistake · </b> : null}{r.request.resume ? <b>+ checked out by mistake, start again · </b> : null}Asks for in {time(r.request.checkIn)}{r.request.checkOut ? `, out ${time(r.request.checkOut)}` : ''}{r.checkIn ? ` (now: in ${time(r.checkIn)}${r.checkOut ? `, out ${time(r.checkOut)}` : ''})` : ' (no check-in that day)'}</small>}
                 <small>“{r.request.note}”</small>
               </div>
               <div className="row"><button className="btn sm" onClick={() => decide(r, true)}>Approve</button><button className="btn ghost sm" onClick={() => decide(r, false)}>Reject</button></div>

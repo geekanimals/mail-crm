@@ -244,6 +244,8 @@ export default function WorkProof() {
             <label>Active hours for a full day<input type="number" min="1" value={rules.fullHours} onChange={(e) => setRules({ ...rules, fullHours: e.target.value })} /></label>
             <label>Active hours for a half day<input type="number" min="1" value={rules.halfHours} onChange={(e) => setRules({ ...rules, halfHours: e.target.value })} /></label>
             <label>Alert after no work (hours)<input type="number" min="1" value={rules.quietHours} onChange={(e) => setRules({ ...rules, quietHours: e.target.value })} /></label>
+            <label>Automatic selfie checks a day (0 = off)<input type="number" min="0" max="6" value={rules.autoChecks} onChange={(e) => setRules({ ...rules, autoChecks: e.target.value })} /></label>
+            <label>Automatic check after idle (minutes)<input type="number" min="5" value={rules.autoIdle} onChange={(e) => setRules({ ...rules, autoIdle: e.target.value })} /></label>
             <div className="row"><button className="btn sm">Save</button><button type="button" className="btn ghost sm" onClick={() => setRules(null)}>Cancel</button></div>
           </form>
         )}
@@ -294,7 +296,7 @@ export default function WorkProof() {
                           {a.checks?.map((c) => (
                             <span key={c._id} className={`wpa-check ${c.answered ? 'ok' : 'miss'}`}>
                               {c.selfie ? <Avatar name="" photo={c.selfie} size={36} /> : <LuCamera />}
-                              {c.by === 'manager' ? 'Manager check' : 'Random check'} {time(c.ask)} · {c.answered ? `answered ${time(c.answered)}${c.d != null ? ` · ${km(c.d)} from work location` : ''}` : 'not answered'}
+                              {c.by === 'manager' ? 'Manager check' : c.by === 'auto' ? `Automatic check (${c.why === 'back' ? 'portal opened again' : 'idle'})` : 'Random check'} {time(c.ask)} · {c.answered ? `answered ${time(c.answered)}${c.d != null ? ` · ${km(c.d)} from work location` : ''}` : 'not answered'}
                             </span>
                           ))}
                           {a.moves?.map((m, i) => <span key={`m${i}`}>Moved {time(m.at)} to {m.place} — {m.reason} · <a href={map(m.loc)} target="_blank" rel="noreferrer">map</a></span>)}

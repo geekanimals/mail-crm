@@ -32,6 +32,8 @@ const attendanceSchema = new Schema(
     checkOut: Date,
     note: { type: String, default: '' },
     request: {
+      kind: { type: String, default: 'time' }, // time = fix the times · late = checked in late by mistake · resume = checked out by mistake, start again
+      resume: Boolean, // also asks to start again after a check-out by mistake (with a time fix waiting)
       checkIn: Date,
       checkOut: Date,
       note: String,
@@ -47,7 +49,7 @@ const attendanceSchema = new Schema(
     pings: [Schema.Types.Mixed],
     breaks: [{ start: Date, end: Date, kind: { type: String, default: 'break' } }],
     moves: [{ at: Date, place: String, reason: String, loc: Schema.Types.Mixed }],
-    checks: [{ ask: Date, by: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean }],
+    checks: [{ ask: Date, by: String, why: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean }],
     away: [{ from: Date, to: Date, kind: String, note: String, flagId: String }],
     awayOpen: Boolean, // is "moved away" already flagged for the current time away
     locOffOpen: Boolean, // is "location off" already flagged for the current time it is off

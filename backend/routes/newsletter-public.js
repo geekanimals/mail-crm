@@ -3,7 +3,7 @@
 import path from 'node:path';
 import express, { Router } from 'express';
 import { NewsletterSend, verify } from '../newsletter.js';
-import { ASSET_DIR, MEDIA_DIR } from '../newsletter-media.js';
+import { ASSET_DIR, TYPES, mediaFile } from '../newsletter-media.js';
 
 const router = Router();
 const SEND = /^[a-f0-9]{24}$/;
@@ -14,7 +14,32 @@ const files = (dir) => [
   (req, res, next) => (FILE.test(path.basename(req.path)) && path.basename(req.path) === req.path.slice(1) ? next() : res.status(404).end()),
   express.static(dir, { maxAge: '365d', immutable: true, index: false, dotfiles: 'deny', fallthrough: false }),
 ];
-router.use('/m', ...files(MEDIA_DIR));
+// photos / GIFs / videos of the issues: kept in R2 (or on the disk) — a small memory cache, as every opened email asks for them
+const cache = new Map();
+let cached = 0;
+router.get('/m/:file', async (req, res) => {
+  const name = req.params.file;
+  if (!FILE.test(name)) return res.status(404).end();
+  try {
+    let buf = cache.get(name);
+    if (!buf) {
+      buf = await mediaFile(name);
+      if (!buf) return res.status(404).end();
+      if (buf.length < 3 * 1024 * 1024) {
+        cache.set(name, buf);
+        cached += buf.length;
+        while (cached > 60 * 1024 * 1024) {
+          const [k, v] = cache.entries().next().value;
+          cache.delete(k);
+          cached -= v.length;
+        }
+      }
+    }
+    res.set({ 'Content-Type': TYPES[path.extname(name).slice(1).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable' }).send(buf);
+  } catch {
+    res.status(502).end();
+  }
+});
 router.use('/a', ...files(ASSET_DIR));
 
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
