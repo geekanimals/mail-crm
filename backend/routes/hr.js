@@ -11,7 +11,7 @@ import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { RULE_DEFAULTS, dayStats, missedChecks, onBreak, rules as attendanceRules } from '../attendance-proof.js';
+import { RULE_DEFAULTS, dayStats, missedChecks, onBreak, planFlags, rules as attendanceRules } from '../attendance-proof.js';
 
 const router = Router();
 const employees = (extra = {}) => User.find({ role: 'team', ...extra }).sort({ name: 1 }).lean();
@@ -248,9 +248,9 @@ router.delete(
 /** "show your face" checks nobody answered (the portal may be closed): flagged when HR looks */
 async function settleChecks(day) {
   const rule = await attendanceRules();
-  const rows = await Attendance.find({ day, 'checks.0': { $exists: true } });
+  const rows = await Attendance.find({ day, checkIn: { $ne: null } });
   for (const a of rows) {
-    const flags = missedChecks(a, rule);
+    const flags = [...missedChecks(a, rule), ...planFlags(a, rule)];
     if (flags.length) {
       a.flags.push(...flags);
       a.markModified('checks');

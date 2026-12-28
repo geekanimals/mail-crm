@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuLock, LuPencil } from 'react-icons/lu';
 import DealView from '@/lib/deal';
-import { CheckIn, CheckOut, MyFlags, WorkPlace, wpCss } from './WorkProof';
+import { CheckIn, CheckOut, MyFlags, WorkPlace, wpCss, AddPlan } from './WorkProof';
 import { api, date, notify } from '@/lib/api';
 import {
   AttachButton, FileList, PayslipView, PhotoPicker, STATUS, addDay, dayLabel, fullDay, hhmm, hours, monthLabel, shiftMonth, thisMonth, time, todayStr,
@@ -44,6 +44,7 @@ export function Home({ go }) {
         </div>
         {a?.place && <p className="pt-muted">Working from: {a.place}</p>}
         {a?.plan && <p className="em-plan"><b>Today&apos;s tasks</b><br />{a.plan}</p>}
+        {a?.checkIn && !a.checkOut && !a.plan && <AddPlan by={a.planBy} onSaved={load} />}
         <div className="em-row">
           {!a?.checkIn ? <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('in')}>Check in</button>
             : <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('out')}>{a.checkOut ? 'Check out again (update time)' : 'Check out'}</button>}

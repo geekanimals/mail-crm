@@ -200,7 +200,7 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
           <label>Why?<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. power cut at home" /></label>
         </>
       )}
-      <label className="em-wide">Today&apos;s tasks (2-3 lines)<textarea required rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} /></label>
+      <label className="em-wide">Today&apos;s tasks (2-3 lines) <small className="pt-muted">— or add them within 1 hour after check-in</small><textarea rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} /></label>
       <div className="em-wide"><b>Selfie</b><Selfie value={selfie} onChange={setSelfie} /></div>
       <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
       <div className="em-row em-wide">
@@ -314,6 +314,38 @@ export function WorkPlace({ place, onSaved }) {
         </form>
       )}
     </section>
+  );
+}
+
+/** today's tasks, when they were not written at check-in: allowed within 1 hour (later is saved too, HR sees it was late) */
+export function AddPlan({ by, onSaved }) {
+  const [plan, setPlan] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
+  const left = Math.round((new Date(by).getTime() - Date.now()) / 60000);
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api('/api/me/plan', { method: 'POST', body: { plan } });
+      notify("Today's tasks saved");
+      onSaved();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="wp-plan" onSubmit={save}>
+      <b>Add today&apos;s tasks</b>
+      <small className={left <= 0 ? 'late' : ''}>{left > 0 ? `${left} min left (within 1 hour of check-in)` : 'The 1 hour is over — add them now; HR sees they were late'}</small>
+      <textarea required rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} />
+      <button className="pt-btn solid" disabled={busy || !plan.trim()}>{busy ? 'Saving…' : 'Save tasks'}</button>
+    </form>
   );
 }
 
@@ -605,6 +637,10 @@ export function Tracker() {
 }
 
 export const wpCss = `
+.wp-plan { display: grid; gap: 8px; margin: 14px 0 0; padding: 14px; border-radius: 14px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); }
+.wp-plan small { color: #f5c08a; } .wp-plan small.late { color: #fca5a5; }
+.wp-plan textarea { width: 100%; border-radius: 10px; padding: 10px 12px; font: inherit; }
+.wp-plan .pt-btn { justify-self: start; }
 .wp-addr { display: grid; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgba(16,185,129,.08); border: 1px solid rgba(16,185,129,.2); }
 .wp-addr span { font-size: 12px; color: #6b7280; } .wp-addr a { font-size: 13px; }
 .wp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 18px; margin-bottom: 18px; border-radius: 16px; background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.25); }

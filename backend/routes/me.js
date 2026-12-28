@@ -9,7 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot, placeName } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot, placeName, planFlags } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -37,7 +37,7 @@ router.get(
     res.json({
       me: publicEmployee(u),
       today: day,
-      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', report: att.report || '', place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
+      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
       workProof: { place: u.workProof?.place || null, devices: (u.workProof?.devices || []).map((d) => ({ id: d.id, label: d.label, at: d.at })) },
       rules: await rules(),
       openTasks,
@@ -126,8 +126,7 @@ router.post(
   '/check-in',
   ah(async (req, res) => {
     const day = today();
-    const plan = str(req.body?.plan, 3000);
-    if (!plan) throw fail(400, "Write today's tasks (2-3 lines) to check in");
+    const plan = str(req.body?.plan, 3000); // can also be added within 1 hour after check-in (POST /plan)
     if (req.body?.usual === false && (!str(req.body?.place, 200) || !str(req.body?.reason, 500))) throw fail(400, 'Write where you are working from today and why');
     const existing = await Attendance.findOne({ user: me(req)._id, day }).lean();
     if (existing?.checkIn) return res.json(existing); // checked in already: the first check-in stays
@@ -207,7 +206,7 @@ router.post(
       a.pings.push(ping);
       a.flags.push(...flags);
     }
-    a.flags.push(...missedChecks(a, rule));
+    a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule));
     a.markModified('checks');
     await a.save();
     res.json(tracking(a, rule));
@@ -247,6 +246,7 @@ router.post(
     const rule = await rules();
     const a = await todayRow(req);
     if (!a?.checkIn || a.checkOut) throw fail(400, 'Check in first');
+    if (!['start', 'end'].includes(req.body?.action)) throw fail(400, 'Unknown break action');
     const open = a.breaks.find((b) => !b.end);
     if (req.body?.action === 'start') {
       if (!open) a.breaks.push({ start: new Date(), kind: 'break' });
@@ -306,6 +306,23 @@ router.post(
     }
     await a.save();
     res.json(tracking(a, rule));
+  })
+);
+
+// today's tasks: written at check-in, or within 1 hour after it (later is still saved, and HR sees it was late)
+router.post(
+  '/plan',
+  ah(async (req, res) => {
+    const a = await todayRow(req);
+    if (!a?.checkIn) throw fail(400, 'Check in first');
+    if (a.checkOut) throw fail(400, 'You have already checked out today');
+    const plan = str(req.body?.plan, 3000);
+    if (!plan) throw fail(400, "Write today's tasks (2-3 lines)");
+    a.plan = plan;
+    a.planAt = new Date();
+    a.flags.push(...planFlags(a, await rules()));
+    await a.save();
+    res.json({ plan: a.plan });
   })
 );
 

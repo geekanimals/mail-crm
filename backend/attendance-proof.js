@@ -197,6 +197,15 @@ export function missedChecks(a, rule, now = new Date()) {
   return out;
 }
 
+/** today's tasks not written within 1 hour of check-in: flagged once (also when they are added late) */
+export function planFlags(a, rule, now = new Date()) {
+  if (!a?.checkIn || (a.flags || []).some((f) => f.code === 'no_plan')) return [];
+  const due = new Date(a.checkIn).getTime() + 3600000;
+  const lateAdd = a.plan && a.planAt && new Date(a.planAt).getTime() > due;
+  if ((!a.plan && now.getTime() > due) || lateAdd) return [flag('no_plan', lateAdd ? "Today's tasks were added more than 1 hour after check-in" : "Today's tasks not added within 1 hour of check-in")];
+  return [];
+}
+
 /** a check that should be answered now (asked, not answered, still in time) */
 export function dueCheck(a, rule, now = new Date()) {
   return (a.checks || []).find((c) => !c.answered && !skipped(a, c) && new Date(c.ask) <= now && new Date(c.ask).getTime() + rule.answerIn * 60000 >= now.getTime()) || null;

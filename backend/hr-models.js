@@ -52,7 +52,8 @@ const attendanceSchema = new Schema(
     awayOpen: Boolean, // is "moved away" already flagged for the current time away
     // the day's result: suggested from active time, decided by HR (payroll follows HR's decision)
     result: { suggested: String, final: String, by: String, at: Date },
-    plan: { type: String, default: '' }, // the day's tasks, written at check-in
+    plan: { type: String, default: '' }, // the day's tasks, written at check-in or within 1 hour after it
+    planAt: Date, // when the tasks were added after check-in
     report: { type: String, default: '' }, // what got done, written at check-out
     // what HR should look at; the employee can explain each one, HR accepts or rejects it
     flags: [
