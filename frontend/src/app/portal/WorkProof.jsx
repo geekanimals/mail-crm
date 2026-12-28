@@ -104,12 +104,31 @@ function Selfie({ value, onChange }) {
   const snap = async () => {
     const v = video.current;
     if (!v?.videoWidth) return;
+    setErr('');
     setBusy(true);
     const c = document.createElement('canvas');
     const w = 480;
     c.width = w;
     c.height = Math.round((v.videoHeight / v.videoWidth) * w);
-    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const g = c.getContext('2d');
+    g.drawImage(v, 0, 0, c.width, c.height);
+    // a blank / one-colour frame (camera still starting, covered, or a bad frame) is not a selfie
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    let sum = 0;
+    let sq = 0;
+    let n = 0;
+    for (let i = 0; i < px.length; i += 4 * 37) {
+      const y = 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
+      sum += y;
+      sq += y * y;
+      n++;
+    }
+    const mean = sum / n;
+    if (Math.sqrt(Math.max(0, sq / n - mean * mean)) < 12 || mean < 25) {
+      setBusy(false);
+      setErr("The photo didn't come out (blank or one colour) — look at the camera and take it again.");
+      return;
+    }
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
     stop();
     try {
