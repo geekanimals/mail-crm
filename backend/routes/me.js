@@ -9,6 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, pingFlags, point, rules, workSpot } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -36,7 +37,9 @@ router.get(
     res.json({
       me: publicEmployee(u),
       today: day,
-      attendance: att ? { checkIn: att.checkIn, checkOut: att.checkOut } : null,
+      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', report: att.report || '', place: att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
+      workProof: { place: u.workProof?.place || null, devices: (u.workProof?.devices || []).map((d) => ({ id: d.id, label: d.label, at: d.at })) },
+      rules: await rules(),
       openTasks,
       balance,
       pendingLeaves,
@@ -85,17 +88,57 @@ router.put(
 );
 
 /* ---------------- attendance ---------------- */
+// what the portal sends with a check-in / check-out: live location (or why there is none), the laptop's id, a selfie
+async function proofFrom(req) {
+  const b = req.body || {};
+  const ip = clientIp(req);
+  const selfie = b.selfie ? await photoFor(b.selfie, me(req)._id).catch(() => '') : '';
+  return {
+    at: new Date(),
+    usual: b.usual !== false,
+    place: str(b.place, 200),
+    reason: str(b.reason, 500),
+    loc: point(b.loc),
+    locError: point(b.loc) ? '' : str(b.locError, 200) || 'not shared',
+    ip,
+    net: await ipInfo(ip),
+    device: /^[a-z0-9-]{8,64}$/i.test(String(b.device || '')) ? String(b.device) : '',
+    deviceLabel: str(b.deviceLabel, 120),
+    selfie,
+  };
+}
+/** a laptop seen for the first time is registered (HR sees it; HR can remove it) */
+async function registerDevice(proof) {
+  if (!proof.device) return;
+  const u = await User.findById(proof.userId);
+  const wp = { ...(u.workProof || {}) };
+  const list = Array.isArray(wp.devices) ? wp.devices : [];
+  if (list.some((d) => d.id === proof.device)) return;
+  if (list.length) return; // a second laptop is only flagged; HR registers it (or the employee asks)
+  wp.devices = [{ id: proof.device, label: proof.deviceLabel || 'Laptop', at: new Date() }];
+  u.workProof = wp;
+  u.markModified('workProof');
+  await u.save();
+}
+
 router.post(
   '/check-in',
   ah(async (req, res) => {
     const day = today();
+    const plan = str(req.body?.plan, 3000);
+    if (!plan) throw fail(400, "Write today's tasks (2-3 lines) to check in");
+    if (req.body?.usual === false && (!str(req.body?.place, 200) || !str(req.body?.reason, 500))) throw fail(400, 'Write where you are working from today and why');
+    const existing = await Attendance.findOne({ user: me(req)._id, day }).lean();
+    if (existing?.checkIn) return res.json(existing); // checked in already: the first check-in stays
+    const proof = await proofFrom(req);
+    const flags = checkInFlags({ proof, workProof: me(req).workProof || {}, day, when: proof.at, rule: await rules() });
     const a = await Attendance.findOneAndUpdate(
       { user: me(req)._id, day },
-      { $setOnInsert: { user: me(req)._id, day, checkIn: new Date() } },
+      { $set: { checkIn: proof.at, plan, 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, await rules()) }, $setOnInsert: { user: me(req)._id, day } },
       { upsert: true, new: true }
     );
-    if (!a.checkIn) await Attendance.updateOne({ _id: a._id }, { $set: { checkIn: new Date() } }); // row made by a request earlier
-    res.json(await Attendance.findById(a._id).lean());
+    await registerDevice({ ...proof, userId: me(req)._id });
+    res.json(a.toObject());
   })
 );
 
@@ -104,9 +147,201 @@ router.post(
   ah(async (req, res) => {
     const a = await Attendance.findOne({ user: me(req)._id, day: today() });
     if (!a?.checkIn) throw fail(400, 'Check in first');
-    a.checkOut = new Date(); // checking out again updates the time
+    const report = str(req.body?.report, 5000);
+    if (!report) throw fail(400, 'Write what you did today (end-of-day report) to check out');
+    const proof = await proofFrom(req);
+    const flags = checkOutFlags({ proof, inProof: a.proof?.in || {}, day: a.day, when: proof.at, rule: await rules() });
+    for (const b of a.breaks) if (!b.end) b.end = proof.at; // a break still open ends at check-out
+    a.checkOut = proof.at; // checking out again updates the time (and the check-out flags)
+    a.report = report;
+    a.proof = { ...(a.proof?.toObject?.() || a.proof || {}), out: keep(proof) };
+    const outCodes = ['no_location_out', 'moved_out', 'net_changed_out', 'device_changed_out', 'early'];
+    a.flags = [...a.flags.filter((f) => !outCodes.includes(f.code) || f.status !== 'open'), ...flags.filter((f) => !a.flags.some((o) => o.code === f.code && o.status !== 'open'))];
+    a.markModified('proof');
     await a.save();
-    res.json(a);
+    res.json(a.toObject());
+  })
+);
+
+/* ---- during the day: the open portal reports activity; breaks, moves, "show your face" checks ---- */
+const todayRow = (req) => Attendance.findOne({ user: me(req)._id, day: today() });
+const tracking = (a, rule) => ({
+  checkedIn: !!a?.checkIn,
+  checkedOut: !!a?.checkOut,
+  onBreak: a ? onBreak(a) : false,
+  breakKind: a ? (a.breaks || []).find((b) => !b.end)?.kind || '' : '',
+  check: a && !a.checkOut ? dueCheck(a, rule) : null,
+  rule: { ping: rule.ping, locEvery: rule.locEvery, answerIn: rule.answerIn, idleAsk: rule.idleAsk },
+  lastLocAt: a ? [...(a.pings || [])].reverse().find((p) => p.loc || p.wantLoc)?.at || null : null,
+});
+router.get(
+  '/tracking',
+  ah(async (req, res) => res.json(tracking(await todayRow(req), await rules())))
+);
+
+router.post(
+  '/ping',
+  ah(async (req, res) => {
+    const rule = await rules();
+    const a = await todayRow(req);
+    if (!a?.checkIn || a.checkOut) return res.json(tracking(a, rule));
+    const last = a.pings[a.pings.length - 1];
+    const wantLoc = req.body?.wantLoc === true;
+    // one report a minute at most (a location check always counts)
+    if (!last || Date.now() - new Date(last.at).getTime() > 55000 || wantLoc) {
+      const ip = clientIp(req);
+      const ping = {
+        at: new Date(),
+        s: ['active', 'idle', 'locked'].includes(req.body?.state) ? req.body.state : 'unknown',
+        ip,
+        ...(wantLoc ? { wantLoc: true, loc: point(req.body?.loc), locError: point(req.body?.loc) ? '' : str(req.body?.locError, 120) || 'not shared' } : {}),
+      };
+      if (!ping.loc) delete ping.loc;
+      const net = ip !== last?.ip || wantLoc ? await ipInfo(ip) : null;
+      const flags = pingFlags(a, { ...ping, net: net || { isp: last?.isp, city: last?.city } }, rule);
+      if (net) Object.assign(ping, { isp: net.isp || '', city: net.city || '' });
+      else Object.assign(ping, { isp: last?.isp || '', city: last?.city || '' });
+      const d = ping.loc && workSpot(a) ? distance(workSpot(a), ping.loc) : undefined;
+      if (d !== undefined) Object.assign(ping, { d, far: d > rule.radius + Math.min(ping.loc.acc || 0, 1000) });
+      a.pings.push(ping);
+      a.flags.push(...flags);
+    }
+    a.flags.push(...missedChecks(a, rule));
+    a.markModified('checks');
+    await a.save();
+    res.json(tracking(a, rule));
+  })
+);
+
+// answer a "show your face" check: selfie + live location
+router.post(
+  '/presence',
+  ah(async (req, res) => {
+    const rule = await rules();
+    const a = await todayRow(req);
+    const c = a?.checks.id(req.body?.check);
+    if (!c) throw fail(404, 'This check is not open');
+    if (c.answered) return res.json(tracking(a, rule));
+    if (new Date(c.ask).getTime() + rule.answerIn * 60000 < Date.now() - 30000) throw fail(400, 'The time to answer this check is over');
+    const selfie = req.body?.selfie ? await photoFor(req.body.selfie, me(req)._id).catch(() => '') : '';
+    if (!selfie) throw fail(400, 'Take the selfie first');
+    const loc = point(req.body?.loc);
+    c.answered = new Date();
+    c.selfie = selfie;
+    if (loc) {
+      c.loc = loc;
+      if (workSpot(a)) c.d = distance(workSpot(a), loc);
+    }
+    if (loc && c.d > rule.radius + Math.min(loc.acc || 0, 1000)) a.flags.push({ code: 'check_far', text: `Answered a "show your face" check ${c.d >= 1000 ? `${Math.round(c.d / 100) / 10} km` : `${c.d} m`} away from today's work location`, at: new Date(), status: 'open' });
+    if (!loc) a.flags.push({ code: 'check_no_location', text: 'Answered a "show your face" check without location', at: new Date(), status: 'open' });
+    await a.save();
+    res.json(tracking(a, rule));
+  })
+);
+
+// breaks (lunch, tea): break time is not counted as idle
+router.post(
+  '/break',
+  ah(async (req, res) => {
+    const rule = await rules();
+    const a = await todayRow(req);
+    if (!a?.checkIn || a.checkOut) throw fail(400, 'Check in first');
+    const open = a.breaks.find((b) => !b.end);
+    if (req.body?.action === 'start') {
+      if (!open) a.breaks.push({ start: new Date(), kind: 'break' });
+    } else if (open) open.end = new Date();
+    await a.save();
+    res.json(tracking(a, rule));
+  })
+);
+
+// moving to another place on purpose: the travel is a break; at the new place, its live location is today's work location
+router.post(
+  '/move',
+  ah(async (req, res) => {
+    const rule = await rules();
+    const a = await todayRow(req);
+    if (!a?.checkIn || a.checkOut) throw fail(400, 'Check in first');
+    const open = a.breaks.find((b) => !b.end);
+    if (req.body?.phase === 'start') {
+      if (!open) a.breaks.push({ start: new Date(), kind: 'travel' });
+    } else {
+      const place = str(req.body?.place, 200);
+      const reason = str(req.body?.reason, 500);
+      if (!place || !reason) throw fail(400, 'Write the new place and why you moved');
+      const loc = point(req.body?.loc);
+      if (!loc) throw fail(400, 'Allow location — the new place is saved from your live location');
+      if (open) open.end = new Date();
+      a.moves.push({ at: new Date(), place, reason, loc });
+      a.awayOpen = false;
+      a.flags.push({ code: 'moved', text: `Changed work location to ${place}`, at: new Date(), status: 'explained', why: reason });
+    }
+    await a.save();
+    res.json(tracking(a, rule));
+  })
+);
+
+// after a long time away the portal asks: was it a break, or work away from the laptop (a call, a meeting)?
+router.post(
+  '/away',
+  ah(async (req, res) => {
+    const rule = await rules();
+    const a = await todayRow(req);
+    if (!a?.checkIn) throw fail(400, 'Check in first');
+    const from = new Date(req.body?.from);
+    const to = new Date(req.body?.to);
+    if (!(from < to) || to - from > 12 * 3600000) throw fail(400, 'Bad time');
+    const kind = req.body?.kind === 'work' ? 'work' : 'break';
+    const note = str(req.body?.note, 500);
+    if (kind === 'work' && !note) throw fail(400, 'Write what you were doing');
+    const mins = Math.round((to - from) / 60000);
+    if (kind === 'break') {
+      a.away.push({ from, to, kind, note });
+      a.breaks.push({ start: from, end: to, kind: 'break' });
+    } else {
+      // counted as working time once HR accepts it
+      a.flags.push({ code: 'away_work', text: `Away from the laptop ${mins} min — says it was work`, at: new Date(), status: 'explained', why: note });
+      a.away.push({ from, to, kind, note, flagId: String(a.flags[a.flags.length - 1]._id) });
+    }
+    await a.save();
+    res.json(tracking(a, rule));
+  })
+);
+
+// the usual work location (home): saved by the employee, approved by HR
+router.put(
+  '/work-place',
+  ah(async (req, res) => {
+    const loc = point(req.body?.loc);
+    if (!loc) throw fail(400, 'Allow location in the browser, then try again');
+    const label = str(req.body?.label, 200);
+    if (!label) throw fail(400, 'Write the address / area of your usual work location');
+    const u = await User.findById(me(req)._id);
+    const wp = { ...(u.workProof || {}) };
+    const before = wp.place;
+    wp.place = { ...loc, label, status: 'pending', at: new Date() };
+    u.workProof = wp;
+    u.markModified('workProof');
+    u.history.push({ date: today(), text: `${before?.lat ? `Changed the usual work location (${distance(before, loc)} m away)` : 'Saved the usual work location'}: ${label} — waits for HR` });
+    await u.save();
+    res.json({ place: wp.place });
+  })
+);
+
+// the employee explains a flag of their own day (HR then accepts or rejects it)
+router.post(
+  '/attendance/:id/flags/:flagId',
+  ah(async (req, res) => {
+    const a = await Attendance.findOne({ _id: checkId(req.params.id), user: me(req)._id });
+    const f = a?.flags.id(req.params.flagId);
+    if (!f) throw fail(404, 'Not found');
+    if (['accepted', 'rejected'].includes(f.status)) throw fail(400, 'HR has already decided this one');
+    const why = str(req.body?.why, 1000);
+    if (!why) throw fail(400, 'Write the reason');
+    f.why = why;
+    f.status = 'explained';
+    await a.save();
+    res.json(a.toObject());
   })
 );
 

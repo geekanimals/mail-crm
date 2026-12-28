@@ -32,6 +32,7 @@ export const STATUS = {
   absent: ['Absent', '#e11d48'],
   leave: ['Leave', '#7c3aed'],
   'half-leave': ['Half-day leave', '#a855f7'],
+  'half-day': ['Half day (decided by HR)', '#f97316'],
   holiday: ['Holiday', '#0ea5e9'],
   off: ['Sunday', '#94a3b8'],
   today: ['Today', '#f59e0b'],

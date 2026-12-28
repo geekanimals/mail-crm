@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuLock, LuPencil } from 'react-icons/lu';
 import DealView from '@/lib/deal';
+import { CheckIn, CheckOut, MyFlags, WorkPlace, wpCss } from './WorkProof';
 import { api, date, notify } from '@/lib/api';
 import {
   AttachButton, FileList, PayslipView, PhotoPicker, STATUS, addDay, dayLabel, fullDay, hhmm, hours, monthLabel, shiftMonth, thisMonth, time, todayStr,
@@ -24,22 +25,16 @@ const useLoad = (path, query) => {
 /* ---------------- home ---------------- */
 export function Home({ go }) {
   const [d, load] = useLoad('/api/me/home');
-  const [busy, setBusy] = useState(false);
-  const punch = async (what) => {
-    setBusy(true);
-    try {
-      await api(`/api/me/${what}`, { method: 'POST' });
-      notify(what === 'check-in' ? 'Checked in ✓' : 'Checked out ✓');
-      load();
-    } catch (e) {
-      notify(e.message, 'error');
-    }
-    setBusy(false);
-  };
+  const [form, setForm] = useState(''); // 'in' | 'out': the check-in / check-out form is open
   if (!d) return <p className="pt-muted">Loading…</p>;
   const a = d.attendance;
+  const done = () => (setForm(''), load());
   return (
     <>
+      <style>{wpCss}</style>
+      <WorkPlace place={d.workProof?.place} onSaved={load} />
+      {form === 'in' && <CheckIn workPlace={d.workProof?.place} onDone={done} onCancel={() => setForm('')} />}
+      {form === 'out' && <CheckOut again={!!a?.checkOut} report={a?.report || ''} onDone={done} onCancel={() => setForm('')} />}
       <section className="pt-card em-today">
         <h2>Today · {dayLabel(d.today)}</h2>
         <div className="em-punch">
@@ -47,11 +42,14 @@ export function Home({ go }) {
           <div><span>Check-out</span><b>{time(a?.checkOut)}</b></div>
           <div><span>Hours</span><b>{hours(a?.checkIn, a?.checkOut) || '—'}</b></div>
         </div>
+        {a?.place && <p className="pt-muted">Working from: {a.place}</p>}
+        {a?.plan && <p className="em-plan"><b>Today&apos;s tasks</b><br />{a.plan}</p>}
         <div className="em-row">
-          {!a?.checkIn ? <button className="pt-btn solid" disabled={busy} onClick={() => punch('check-in')}>Check in</button>
-            : <button className="pt-btn solid" disabled={busy} onClick={() => punch('check-out')}>{a.checkOut ? 'Check out again (update time)' : 'Check out'}</button>}
+          {!a?.checkIn ? <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('in')}>Check in</button>
+            : <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('out')}>{a.checkOut ? 'Check out again (update time)' : 'Check out'}</button>}
           <button className="pt-btn" onClick={() => go('attendance')}>Forgot / wrong time? Ask to fix</button>
         </div>
+        <MyFlags attendanceId={a?._id} flags={a?.flags} onChanged={load} />
       </section>
       {d.checklists?.map((c) => <MyChecklist key={c._id} c={c} onChanged={load} />)}
       <div className="em-tiles">

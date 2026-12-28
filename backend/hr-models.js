@@ -39,6 +39,33 @@ const attendanceSchema = new Schema(
       at: Date,
     },
     editedBy: String, // set when the admin changed the times
+    // work-from-home proof (attendance-proof.js): where / how the check-in and check-out happened
+    proof: { in: Schema.Types.Mixed, out: Schema.Types.Mixed },
+    // during the day: an activity report every few minutes from the open portal (s: active / idle / locked / unknown;
+    // loc every 15 minutes, d = metres from the day's work location), breaks, moves on purpose, "show your face" checks,
+    // and what the employee said about time away
+    pings: [Schema.Types.Mixed],
+    breaks: [{ start: Date, end: Date, kind: { type: String, default: 'break' } }],
+    moves: [{ at: Date, place: String, reason: String, loc: Schema.Types.Mixed }],
+    checks: [{ ask: Date, by: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean }],
+    away: [{ from: Date, to: Date, kind: String, note: String, flagId: String }],
+    awayOpen: Boolean, // is "moved away" already flagged for the current time away
+    // the day's result: suggested from active time, decided by HR (payroll follows HR's decision)
+    result: { suggested: String, final: String, by: String, at: Date },
+    plan: { type: String, default: '' }, // the day's tasks, written at check-in
+    report: { type: String, default: '' }, // what got done, written at check-out
+    // what HR should look at; the employee can explain each one, HR accepts or rejects it
+    flags: [
+      {
+        code: String,
+        text: String,
+        at: Date,
+        status: { type: String, enum: ['open', 'explained', 'accepted', 'rejected'], default: 'open' },
+        why: String, // the employee's explanation
+        decidedBy: String,
+        decidedAt: Date,
+      },
+    ],
   },
   { timestamps: true }
 );
@@ -204,5 +231,21 @@ export const Checklist = model(
       closedAt: Date,
     },
     { timestamps: true }
+  )
+);
+
+// Work done by an employee: every change they save in the CRM or the portal (not reading, not attendance itself).
+// Counted per person per day for the work-from-home dashboard. Kept 120 days.
+export const WorkEvent = model(
+  'WorkEvent',
+  new Schema(
+    {
+      email: { type: String, index: true }, // the login's email (an employee may also have a CRM login with the same email)
+      name: String,
+      day: { type: String, index: true }, // YYYY-MM-DD (office time)
+      at: { type: Date, default: Date.now, expires: 120 * 24 * 3600 },
+      what: String, // e.g. "PUT /api/contacts/:id"
+    },
+    { versionKey: false }
   )
 );

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
 import { STATUS, dayLabel, hhmm, hours, monthLabel, shiftMonth, thisMonth, time } from '@/lib/hr';
+import WorkProof from './WorkProof';
 
 export default function Attendance({ reloadOverview }) {
   const [month, setMonth] = useState(thisMonth());
@@ -46,6 +47,7 @@ export default function Attendance({ reloadOverview }) {
   const people = (data?.people || []).filter((p) => !person || String(p._id) === person);
   return (
     <>
+      <WorkProof />
       {requests.length > 0 && (
         <div className="card">
           <h2>Time fix requests ({requests.length})</h2>

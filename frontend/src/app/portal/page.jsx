@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { LuCircleCheck, LuLogOut } from 'react-icons/lu';
 import { api, date, getToken, notify, setRole, setToken } from '@/lib/api';
 import { Attendance, Documents, Home, Leaves, PasswordForm, Payslips, Profile, Report, Targets, Tasks, emCss } from './Employee';
+import { Tracker, wpCss } from './WorkProof';
 import Shell from './Shell';
 import SystemHealth from './SystemHealth';
 import CampaignTasks from './CampaignTasks';
@@ -103,6 +104,8 @@ export default function PortalPage() {
       <div className="pt">
         <style>{css + emCss}</style>
         <Shell me={me} tab={tab} setTab={setTab} hideAccounts={!data.accounts.length} showForms={forms.length > 0} needs={needs} onLogout={logout}>
+          <style>{wpCss}</style>
+          <Tracker />
           {tab === 'home' && <Home go={setTab} />}
           {tab === 'tasks' && <Tasks me={me} />}
           {tab === 'attendance' && <Attendance />}

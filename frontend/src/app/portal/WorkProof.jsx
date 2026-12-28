@@ -1,0 +1,564 @@
+'use client';
+// Work-from-home check-in / check-out (employee portal): live location, the laptop, a selfie, today's plan and the
+// end-of-day report. Nothing is blocked: what cannot be checked is flagged for HR, and the employee can explain a flag.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LuActivity, LuBell, LuCamera, LuCoffee, LuMapPin, LuRefreshCw } from 'react-icons/lu';
+import { api, notify } from '@/lib/api';
+import { uploadFile } from '@/lib/hr';
+
+/** this laptop / browser: an id kept in the browser (registered on the first check-in) */
+export function device() {
+  let id = '';
+  try {
+    id = localStorage.getItem('geek_device') || '';
+    if (!/^[a-z0-9-]{8,64}$/i.test(id)) {
+      id = (crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`).toLowerCase();
+      localStorage.setItem('geek_device', id);
+    }
+  } catch {
+    /* private window: no id */
+  }
+  const ua = navigator.userAgent || '';
+  const os = /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android phone' : /iPhone|iPad/.test(ua) ? 'iPhone / iPad' : /Linux/.test(ua) ? 'Linux' : 'Computer';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return { id, label: `${os} · ${br}` };
+}
+
+/** live location -> { loc: { lat, lng, acc } } or { error } */
+export function liveLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve({ error: 'this browser has no location' });
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ loc: { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy || 0) } }),
+      (e) => resolve({ error: e.code === 1 ? 'location blocked in the browser' : e.code === 3 ? 'location took too long' : 'location not available' }),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  });
+}
+
+function LocationLine({ state, onRetry }) {
+  if (!state) return <p className="wp-line"><LuMapPin /> Getting your live location…</p>;
+  if (state.error) return <p className="wp-line bad"><LuMapPin /> No location: {state.error}. <button type="button" className="em-link" onClick={onRetry}>Try again</button> (allow location for this site in the browser). You can still go on — HR will see it.</p>;
+  return <p className="wp-line ok"><LuMapPin /> Live location taken (within about {state.loc.acc || '?'} m) <button type="button" className="em-link" onClick={onRetry}><LuRefreshCw /> again</button></p>;
+}
+
+/** webcam selfie -> uploaded file id */
+function Selfie({ value, onChange }) {
+  const video = useRef(null);
+  const [on, setOn] = useState(false);
+  const [err, setErr] = useState('');
+  const [preview, setPreview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const stream = useRef(null);
+  const stop = () => {
+    stream.current?.getTracks().forEach((t) => t.stop());
+    stream.current = null;
+    setOn(false);
+  };
+  useEffect(() => stop, []);
+  const start = async () => {
+    setErr('');
+    try {
+      stream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640 }, audio: false });
+      setOn(true);
+      setTimeout(() => {
+        if (video.current) {
+          video.current.srcObject = stream.current;
+          video.current.play().catch(() => {});
+        }
+      }, 50);
+    } catch {
+      setErr('The camera is blocked or not found — allow the camera for this site and try again.');
+    }
+  };
+  const snap = async () => {
+    const v = video.current;
+    if (!v?.videoWidth) return;
+    setBusy(true);
+    const c = document.createElement('canvas');
+    const w = 480;
+    c.width = w;
+    c.height = Math.round((v.videoHeight / v.videoWidth) * w);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
+    stop();
+    try {
+      const up = await uploadFile(new File([blob], `selfie-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+      setPreview(URL.createObjectURL(blob));
+      onChange(up.id);
+    } catch (e) {
+      setErr(e.message);
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="wp-selfie">
+      {preview && value ? <img src={preview} alt="Selfie" /> : on ? <video ref={video} playsInline muted /> : <div className="wp-noface"><LuCamera /></div>}
+      <div>
+        {on ? <button type="button" className="pt-btn solid" disabled={busy} onClick={snap}>Take photo</button>
+          : <button type="button" className="pt-btn" disabled={busy} onClick={start}>{value ? 'Take again' : 'Open camera'}</button>}
+        {busy && <small className="pt-muted"> Saving…</small>}
+        {err && <p className="wp-line bad">{err}</p>}
+        {!value && !on && !err && <p className="pt-muted">A selfie is needed with every check-in.</p>}
+      </div>
+    </div>
+  );
+}
+
+/** the check-in form: usual place or another place, today's tasks, selfie, live location */
+export function CheckIn({ workPlace, onDone, onCancel }) {
+  const [usual, setUsual] = useState(workPlace?.lat ? true : null);
+  const [place, setPlace] = useState('');
+  const [reason, setReason] = useState('');
+  const [plan, setPlan] = useState('');
+  const [selfie, setSelfie] = useState('');
+  const [where, setWhere] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const locate = () => {
+    setWhere(null);
+    liveLocation().then(setWhere);
+  };
+  useEffect(locate, []);
+  const send = async (e) => {
+    e.preventDefault();
+    if (usual === null) return notify('Choose where you are working from today', 'error');
+    setBusy(true);
+    try {
+      const d = device();
+      await api('/api/me/check-in', { method: 'POST', body: { usual, place, reason, plan, selfie, loc: where?.loc || null, locError: where?.error || '', device: d.id, deviceLabel: d.label } });
+      notify('Checked in ✓');
+      window.dispatchEvent(new Event('geek-attendance'));
+      onDone();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="pt-card em-form wp-form" onSubmit={send}>
+      <h2 className="em-wide">Check in</h2>
+      <div className="em-wide">
+        <b>Are you working from your usual work location today?</b>
+        {workPlace?.label && <p className="pt-muted">Usual: {workPlace.label}{workPlace.status !== 'approved' ? ' (waiting for HR approval)' : ''}</p>}
+        <div className="em-row">
+          <button type="button" className={`pt-btn ${usual === true ? 'solid' : ''}`} onClick={() => setUsual(true)}>Yes, usual location</button>
+          <button type="button" className={`pt-btn ${usual === false ? 'solid' : ''}`} onClick={() => setUsual(false)}>No, another place</button>
+        </div>
+      </div>
+      {usual === false && (
+        <>
+          <label>Where are you today?<input required value={place} onChange={(e) => setPlace(e.target.value)} placeholder="e.g. Café, Indiranagar" /></label>
+          <label>Why?<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. power cut at home" /></label>
+        </>
+      )}
+      <label className="em-wide">Today&apos;s tasks (2-3 lines)<textarea required rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} /></label>
+      <div className="em-wide"><b>Selfie</b><Selfie value={selfie} onChange={setSelfie} /></div>
+      <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
+      <div className="em-row em-wide">
+        <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking in…' : 'Check in'}</button>
+        <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
+      </div>
+      <p className="pt-muted em-wide">Your live location, internet, laptop and selfie are saved with the check-in, as the company&apos;s work-from-home policy says. Location is checked only between check-in and check-out.</p>
+    </form>
+  );
+}
+
+/** the check-out form: end-of-day report + live location */
+export function CheckOut({ again, onDone, onCancel, report: before = '' }) {
+  const [report, setReport] = useState(before);
+  const [where, setWhere] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const locate = () => {
+    setWhere(null);
+    liveLocation().then(setWhere);
+  };
+  useEffect(locate, []);
+  const send = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const d = device();
+      await api('/api/me/check-out', { method: 'POST', body: { report, loc: where?.loc || null, locError: where?.error || '', device: d.id, deviceLabel: d.label } });
+      notify('Checked out ✓');
+      window.dispatchEvent(new Event('geek-attendance'));
+      onDone();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="pt-card em-form wp-form" onSubmit={send}>
+      <h2 className="em-wide">{again ? 'Check out again (updates the time)' : 'Check out'}</h2>
+      <label className="em-wide">What did you get done today?<textarea required rows={4} value={report} onChange={(e) => setReport(e.target.value)} placeholder="Tasks finished, links, what is pending" /></label>
+      <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
+      <div className="em-row em-wide">
+        <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking out…' : 'Check out'}</button>
+        <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/** the usual work location: saved once by the employee, approved by HR */
+export function WorkPlace({ place, onSaved }) {
+  const [open, setOpen] = useState(false);
+  const [label, setLabel] = useState(place?.label || '');
+  const [where, setWhere] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const locate = () => {
+    setWhere(null);
+    liveLocation().then(setWhere);
+  };
+  const save = async (e) => {
+    e.preventDefault();
+    if (!where?.loc) return notify('Allow location first', 'error');
+    setBusy(true);
+    try {
+      await api('/api/me/work-place', { method: 'PUT', body: { label, loc: where.loc } });
+      notify('Saved — HR will approve it');
+      setOpen(false);
+      onSaved();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  if (place?.status === 'approved' && !open) return null;
+  return (
+    <section className="pt-card wp-place">
+      <div className="em-row em-between">
+        <div>
+          <h2><LuMapPin /> Your usual work location</h2>
+          <p className="pt-muted">
+            {!place?.lat ? 'Save it once from where you usually work (home). Check-ins are compared with it.'
+              : place.status === 'approved' ? `Approved: ${place.label}` : `Saved: ${place.label} — waiting for HR approval.`}
+          </p>
+        </div>
+        {!open && <button className="pt-btn solid" onClick={() => (setOpen(true), locate())}>{place?.lat ? 'Change' : 'Save it now'}</button>}
+      </div>
+      {open && (
+        <form className="em-form" onSubmit={save}>
+          <label className="em-wide">Address / area<input required value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. HSR Layout, Bengaluru" /></label>
+          <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
+          <p className="pt-muted em-wide">Save this only while you are at that place — your live location now is what gets saved.</p>
+          <div className="em-row em-wide"><button className="pt-btn solid" disabled={busy || !where?.loc}>Save</button><button type="button" className="pt-btn" onClick={() => setOpen(false)}>Cancel</button></div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+const FLAG_STATUS = { open: 'Explain', explained: 'Explained — waiting for HR', accepted: 'Accepted by HR', rejected: 'Not accepted by HR' };
+/** today's flags, with a box to explain each */
+export function MyFlags({ attendanceId, flags, onChanged }) {
+  const [open, setOpen] = useState('');
+  const [why, setWhy] = useState('');
+  if (!flags?.length) return null;
+  const send = async (f) => {
+    try {
+      await api(`/api/me/attendance/${attendanceId}/flags/${f._id}`, { method: 'POST', body: { why } });
+      notify('Sent to HR');
+      setOpen('');
+      setWhy('');
+      onChanged();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  return (
+    <div className="wp-flags">
+      {flags.map((f) => (
+        <div key={f._id} className={`wp-flag ${f.status}`}>
+          <span>{f.text}</span>
+          {f.status === 'open' ? <button className="em-link" onClick={() => (setOpen(f._id), setWhy(''))}>Explain</button> : <small>{FLAG_STATUS[f.status]}</small>}
+          {open === f._id && (
+            <div className="em-row">
+              <input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Why did this happen?" />
+              <button className="pt-btn solid" disabled={!why.trim()} onClick={() => send(f)}>Send</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ---------------- during the day: activity reports, breaks, moves, "show your face" checks ---------------- */
+const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
+
+/** the system's idle state (Chrome / Edge, after the employee allows it once): 'active' | 'idle' | 'locked' | null */
+function useIdle(threshold) {
+  const [state, setState] = useState(null);
+  const [allowed, setAllowed] = useState(false);
+  const det = useRef(null);
+  const start = useCallback(async () => {
+    if (!('IdleDetector' in window) || det.current) return;
+    try {
+      const d = new window.IdleDetector();
+      d.addEventListener('change', () => setState(d.screenState === 'locked' ? 'locked' : d.userState === 'idle' ? 'idle' : 'active'));
+      await d.start({ threshold: Math.max(60000, threshold * 60000) });
+      det.current = d;
+      setAllowed(true);
+      setState('active');
+    } catch {
+      /* not allowed */
+    }
+  }, [threshold]);
+  useEffect(() => {
+    if (!('IdleDetector' in window)) return;
+    navigator.permissions?.query({ name: 'idle-detection' }).then((p) => p.state === 'granted' && start()).catch(() => {});
+  }, [start]);
+  const ask = async () => {
+    try {
+      if ((await window.IdleDetector.requestPermission()) === 'granted') start();
+      else notify('Activity check was not allowed — allow it in the browser’s site settings', 'error');
+    } catch {
+      notify('This browser cannot check activity — use Google Chrome', 'error');
+    }
+  };
+  return { state, allowed, supported: typeof window !== 'undefined' && 'IdleDetector' in window, ask };
+}
+
+function alertMe(title, body) {
+  try {
+    if (Notification?.permission === 'granted') new Notification(title, { body, requireInteraction: true });
+  } catch {
+    /* no notifications */
+  }
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator();
+    o.frequency.value = 880;
+    o.connect(ctx.destination);
+    o.start();
+    o.stop(ctx.currentTime + 0.4);
+  } catch {
+    /* no sound */
+  }
+}
+
+/** a "show your face" check: selfie + live location, within a few minutes */
+function PresenceCheck({ check, answerIn, onDone }) {
+  const [selfie, setSelfie] = useState('');
+  const [busy, setBusy] = useState(false);
+  const left = Math.max(0, Math.round((new Date(check.ask).getTime() + answerIn * 60000 - Date.now()) / 1000));
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const send = async () => {
+    setBusy(true);
+    const where = await liveLocation();
+    try {
+      await api('/api/me/presence', { method: 'POST', body: { check: check._id, selfie, loc: where.loc || null } });
+      notify('Thanks ✓');
+      onDone();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="wp-modal">
+      <div className="pt-card">
+        <h2><LuCamera /> Show your face</h2>
+        <p className="pt-muted">{check.by === 'manager' ? 'Your manager asked for a quick check.' : 'A random check.'} Take a selfie — {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} left.</p>
+        <Selfie value={selfie} onChange={setSelfie} />
+        <div className="em-row" style={{ marginTop: 14 }}><button className="pt-btn solid" disabled={!selfie || busy} onClick={send}>{busy ? 'Sending…' : 'Send'}</button></div>
+      </div>
+    </div>
+  );
+}
+
+/** after a long time away: was it a break, or work away from the laptop? */
+function AwayAsk({ from, to, onDone }) {
+  const [kind, setKind] = useState('break');
+  const [note, setNote] = useState('');
+  const mins = Math.round((to - from) / 60000);
+  const send = async () => {
+    try {
+      await api('/api/me/away', { method: 'POST', body: { from: new Date(from).toISOString(), to: new Date(to).toISOString(), kind, note } });
+      onDone();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  return (
+    <div className="wp-modal">
+      <div className="pt-card">
+        <h2>You were away {fmtMin(mins)}</h2>
+        <p className="pt-muted">What was it? (HR sees your answer)</p>
+        <div className="em-row">
+          <button className={`pt-btn ${kind === 'break' ? 'solid' : ''}`} onClick={() => setKind('break')}>A break</button>
+          <button className={`pt-btn ${kind === 'work' ? 'solid' : ''}`} onClick={() => setKind('work')}>Work away from the laptop</button>
+        </div>
+        {kind === 'work' && <input style={{ marginTop: 12, width: '100%' }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. call with a client, meeting" />}
+        <div className="em-row" style={{ marginTop: 14 }}><button className="pt-btn solid" disabled={kind === 'work' && !note.trim()} onClick={send}>Save</button></div>
+      </div>
+    </div>
+  );
+}
+
+/** moving to another place: the travel is a break; at the new place its live location becomes today's work location */
+function MoveForm({ travelling, onDone, onCancel }) {
+  const [place, setPlace] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const arrive = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    const where = await liveLocation();
+    try {
+      await api('/api/me/move', { method: 'POST', body: { phase: 'arrive', place, reason, loc: where.loc || null } });
+      notify('New work location saved');
+      onDone();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="pt-card em-form wp-form" onSubmit={arrive}>
+      <h2 className="em-wide"><LuMapPin /> {travelling ? 'Reached the new place?' : 'Change work location'}</h2>
+      {!travelling && <p className="pt-muted em-wide">Leaving now? Press “I’m leaving” — the travel time counts as a break. When you reach, fill this in.</p>}
+      <label>New place<input required value={place} onChange={(e) => setPlace(e.target.value)} placeholder="e.g. Co-working, Koramangala" /></label>
+      <label>Why did you move?<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. internet down at home" /></label>
+      <div className="em-row em-wide">
+        <button className="pt-btn solid" disabled={busy}>{busy ? 'Saving…' : 'I’m at the new place'}</button>
+        {!travelling && <button type="button" className="pt-btn" onClick={async () => { await api('/api/me/move', { method: 'POST', body: { phase: 'start' } }).catch((e) => notify(e.message, 'error')); onDone(); }}>I’m leaving now</button>}
+        <button type="button" className="pt-btn" onClick={onCancel}>Close</button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * runs on every portal page while checked in: reports activity every few minutes (and the live location every 15),
+ * shows the "show your face" checks, asks about long time away, breaks and moves
+ */
+export function Tracker() {
+  const [t, setT] = useState(null);
+  const [moving, setMoving] = useState(false);
+  const [awayAsk, setAwayAsk] = useState(null);
+  const idle = useIdle(1); // 'idle' after a minute without keyboard / mouse anywhere on the computer
+  const idleSince = useRef(null);
+  const lastLoc = useRef(0);
+  const alerted = useRef('');
+  const live = t?.checkedIn && !t.checkedOut;
+  const load = useCallback(() => api('/api/me/tracking').then(setT).catch(() => {}), []);
+  useEffect(() => {
+    load();
+    const on = () => load();
+    window.addEventListener('geek-attendance', on);
+    return () => window.removeEventListener('geek-attendance', on);
+  }, [load]);
+  const ping = useCallback(async () => {
+    if (!live) return;
+    const wantLoc = Date.now() - lastLoc.current > (t.rule.locEvery || 15) * 60000;
+    let where = {};
+    if (wantLoc) {
+      where = await liveLocation();
+      lastLoc.current = Date.now();
+    }
+    try {
+      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '' } });
+      setT(r);
+    } catch {
+      /* offline: the next report counts */
+    }
+  }, [live, t?.rule?.locEvery, idle.state]);
+  // every few minutes, and right away on check-in and when the idle state changes
+  useEffect(() => {
+    if (!live) return undefined;
+    ping();
+    const iv = setInterval(ping, (t.rule.ping || 5) * 60000);
+    return () => clearInterval(iv);
+  }, [live, idle.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  // not checked in yet: look again now and then (a "show your face" check from the manager also comes this way)
+  useEffect(() => {
+    if (live) return undefined;
+    const iv = setInterval(load, 60000);
+    return () => clearInterval(iv);
+  }, [live, load]);
+  // time away: when they come back after the limit, ask what it was
+  useEffect(() => {
+    if (!live || t?.onBreak) return;
+    if (idle.state === 'idle' || idle.state === 'locked') {
+      if (!idleSince.current) idleSince.current = Date.now() - 60000;
+    } else if (idle.state === 'active' && idleSince.current) {
+      const from = idleSince.current;
+      idleSince.current = null;
+      if (Date.now() - from >= (t.rule.idleAsk || 15) * 60000) setAwayAsk({ from, to: Date.now() });
+    }
+  }, [idle.state, live, t?.onBreak, t?.rule?.idleAsk]);
+  // a check to answer: alert once
+  useEffect(() => {
+    if (t?.check && alerted.current !== t.check._id) {
+      alerted.current = t.check._id;
+      alertMe('Geek: show your face', 'Open the portal and take a quick selfie.');
+    }
+  }, [t?.check]);
+  // a check can come between reports: look every minute while one may be due
+  useEffect(() => {
+    if (!live) return undefined;
+    const iv = setInterval(load, 60000);
+    return () => clearInterval(iv);
+  }, [live, load]);
+  if (!t || !t.checkedIn || t.checkedOut) return null;
+  const brk = async (action) => {
+    try {
+      setT(await api('/api/me/break', { method: 'POST', body: { action } }));
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  return (
+    <>
+      <div className={`wp-bar ${t.onBreak ? 'brk' : ''}`}>
+        <span className="wp-dot" />
+        <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving to a new place' : 'On a break') : 'Work tracking on'}</b>
+        <small>Keep this portal open in a tab while you work.</small>
+        <div className="em-row">
+          {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
+          {typeof Notification !== 'undefined' && Notification.permission === 'default' && <button className="pt-btn" onClick={() => Notification.requestPermission().then(() => setT({ ...t }))}><LuBell /> Allow alerts</button>}
+          {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
+            : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Start break</button>}
+          {!moving && <button className="pt-btn" onClick={() => setMoving(true)}><LuMapPin /> {t.breakKind === 'travel' ? 'Reached new place' : 'Change location'}</button>}
+        </div>
+        {!idle.supported && <small className="wp-warn">This browser cannot check activity — please use Google Chrome for work.</small>}
+      </div>
+      {moving && <MoveForm travelling={t.breakKind === 'travel'} onDone={() => (setMoving(false), load())} onCancel={() => setMoving(false)} />}
+      {t.check && <PresenceCheck check={t.check} answerIn={t.rule.answerIn} onDone={load} />}
+      {!t.check && awayAsk && <AwayAsk {...awayAsk} onDone={() => (setAwayAsk(null), load())} />}
+    </>
+  );
+}
+
+export const wpCss = `
+.wp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 18px; margin-bottom: 18px; border-radius: 16px; background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.25); }
+.wp-bar.brk { background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.3); }
+.wp-bar small { color: #6b7280; }
+.wp-bar .em-row { margin-left: auto; }
+.wp-dot { width: 10px; height: 10px; border-radius: 50%; background: #10b981; box-shadow: 0 0 0 4px rgba(16,185,129,.2); }
+.wp-bar.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
+.wp-warn { width: 100%; color: #b45309 !important; }
+.wp-modal { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: rgba(20,14,10,.45); }
+.wp-modal .pt-card { width: min(460px, 100%); }
+.wp-modal h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
+
+.wp-form h2, .wp-place h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.wp-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 13px; }
+.wp-line.ok { color: #0f766e; } .wp-line.bad { color: #b91c1c; }
+.wp-selfie { display: flex; gap: 16px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.wp-selfie img, .wp-selfie video, .wp-noface { width: 180px; height: 135px; border-radius: 14px; object-fit: cover; background: rgba(0,0,0,.06); }
+.wp-noface { display: grid; place-items: center; font-size: 28px; color: #9a8f86; }
+.wp-place { margin-bottom: 18px; }
+.em-plan { white-space: pre-wrap; margin: 12px 0 0; font-size: 13.5px; line-height: 1.5; }
+.wp-form { margin-bottom: 18px; }
+.wp-flags { display: grid; gap: 8px; margin-top: 16px; }
+.wp-flag { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 14px; border-radius: 12px; background: rgba(239,68,68,.14); font-size: 13px; }
+.wp-flag.explained { background: rgba(245,158,11,.16); } .wp-flag.accepted { background: rgba(16,185,129,.14); } .wp-flag.rejected { background: rgba(239,68,68,.2); }
+.wp-flag .em-row { width: 100%; } .wp-flag input { flex: 1; min-width: 180px; }
+`;

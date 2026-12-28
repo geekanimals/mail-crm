@@ -1,0 +1,251 @@
+// Work-from-home attendance proof: where a check-in / check-out happened (live location + internet), from which laptop, a
+// selfie, the day's plan and end-of-day report, and the flags HR sees. Nothing is blocked: everything is recorded and
+// flagged, and an employee can explain a flag (HR accepts or rejects it).
+import { getSetting } from './models.js';
+import { atTime } from './hr-util.js';
+
+export const RULE_DEFAULTS = {
+  start: '10:00', // work starts (late after start + grace)
+  end: '19:00', // work ends (early check-out before this)
+  grace: 15, // minutes
+  radius: 500, // metres: how far from the work location still counts as "there" (laptop location is not exact)
+  ipFar: 150, // km: the internet's city this far from the live location looks like a VPN / fake location
+  ping: 5, // minutes between activity reports from the open portal
+  locEvery: 15, // minutes between location checks during the day
+  checks: 2, // random "show your face" checks a day
+  answerIn: 5, // minutes to answer a check
+  idleAsk: 15, // minutes away after which the portal asks "break or work?"
+  fullHours: 6, // active hours for a full day (suggested; HR decides)
+  halfHours: 3, // active hours for a half day
+  quietHours: 2, // checked in this long with no work at all: alert
+};
+export async function rules() {
+  const saved = (await getSetting('attendanceRules', null)) || {};
+  return { ...RULE_DEFAULTS, ...saved };
+}
+
+/** metres between two { lat, lng } */
+export function distance(a, b) {
+  if (!a || !b) return null;
+  const R = 6371000;
+  const rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(x)));
+}
+
+/** a location sent by the browser: { lat, lng, acc } (or null when it was refused / failed) */
+export function point(v) {
+  const lat = Number(v?.lat);
+  const lng = Number(v?.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
+  const acc = Math.max(0, Math.round(Number(v?.acc) || 0));
+  return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, acc };
+}
+
+const PRIVATE = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fc|fd|fe80)/i;
+/** the person's internet address (behind nginx the last address it added is the real one) */
+export function clientIp(req) {
+  const strip = (s) => String(s || '').trim().replace(/^::ffff:/, '');
+  let ip = strip(req.ip);
+  if (!ip || PRIVATE.test(ip)) {
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(strip).filter(Boolean);
+    if (xff.length) ip = xff[xff.length - 1];
+  }
+  return ip;
+}
+
+// where an internet address is (city, provider): kept for a day per address
+const ipCache = new Map();
+export async function ipInfo(ip) {
+  if (!ip || PRIVATE.test(ip)) return { ip, city: '', isp: '', local: true };
+  const hit = ipCache.get(ip);
+  if (hit && Date.now() - hit.at < 24 * 3600000) return hit.v;
+  let v = { ip, city: '', isp: '' };
+  try {
+    const r = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,city,region,country,latitude,longitude,connection`, { signal: AbortSignal.timeout(4000) });
+    const j = await r.json();
+    if (j?.success) v = { ip, city: [j.city, j.region].filter(Boolean).join(', '), country: j.country || '', isp: j.connection?.isp || j.connection?.org || '', lat: j.latitude, lng: j.longitude };
+  } catch {
+    /* no city: the address alone is kept */
+  }
+  ipCache.set(ip, { at: Date.now(), v });
+  if (ipCache.size > 2000) ipCache.clear();
+  return v;
+}
+
+const km = (m) => (m >= 1000 ? `${Math.round(m / 100) / 10} km` : `${m} m`);
+const flag = (code, text) => ({ code, text, at: new Date(), status: 'open' });
+
+/**
+ * the flags of a check-in.
+ * proof: { usual, place, reason, loc, locError, ip, net: ipInfo, device, selfie }
+ * workProof: the person's saved work location and laptops
+ */
+export function checkInFlags({ proof, workProof = {}, day, when, rule }) {
+  const out = [];
+  const home = workProof.place;
+  if (!proof.loc) out.push(flag('no_location', `Location was not shared at check-in${proof.locError ? ` (${proof.locError})` : ''}`));
+  if (proof.usual) {
+    if (!home?.lat) out.push(flag('no_home', 'Said "usual work location", but no usual location is saved yet'));
+    else {
+      if (home.status !== 'approved') out.push(flag('home_not_approved', 'The usual work location is not approved by HR yet'));
+      const d = proof.loc ? distance(home, proof.loc) : null;
+      if (d !== null && d > rule.radius + Math.min(proof.loc.acc || 0, 1000)) out.push(flag('not_at_home', `Said "usual work location", but checked in ${km(d)} away from it`));
+    }
+  } else out.push({ ...flag('outside', `Working from another place today: ${proof.place || '(no place given)'}`), status: 'explained', why: proof.reason || '' }); // the reason is given at check-in: HR accepts or rejects
+  const known = (workProof.devices || []).some((d) => d.id === proof.device);
+  if (!proof.device) out.push(flag('no_device', 'The laptop could not be identified'));
+  else if (!known && (workProof.devices || []).length) out.push(flag('new_device', 'Checked in from a laptop / browser that is not registered'));
+  if (proof.loc && proof.net?.lat != null) {
+    const far = distance(proof.loc, { lat: proof.net.lat, lng: proof.net.lng });
+    if (far !== null && far > rule.ipFar * 1000) out.push(flag('ip_far', `The internet is in ${proof.net.city || 'another city'} but the location is ${km(far)} away — VPN or fake location?`));
+  }
+  if (!proof.selfie) out.push(flag('no_selfie', 'No selfie at check-in'));
+  const late = atTime(day, rule.start);
+  if (late && when > new Date(late.getTime() + rule.grace * 60000)) out.push(flag('late', `Late check-in (work starts ${rule.start})`));
+  return out;
+}
+
+/** the flags of a check-out, against the day's check-in */
+export function checkOutFlags({ proof, inProof = {}, day, when, rule }) {
+  const out = [];
+  if (!proof.loc) out.push(flag('no_location_out', `Location was not shared at check-out${proof.locError ? ` (${proof.locError})` : ''}`));
+  else if (inProof.loc) {
+    const d = distance(inProof.loc, proof.loc);
+    if (d > rule.radius + Math.min((proof.loc.acc || 0) + (inProof.loc.acc || 0), 1500)) out.push(flag('moved_out', `Checked out ${km(d)} away from where they checked in`));
+  }
+  if (inProof.ip && proof.ip && inProof.ip !== proof.ip && (inProof.net?.isp || '') !== (proof.net?.isp || '')) out.push(flag('net_changed_out', `Checked out on another internet (${proof.net?.isp || proof.ip}) than the check-in (${inProof.net?.isp || inProof.ip})`));
+  if (inProof.device && proof.device && inProof.device !== proof.device) out.push(flag('device_changed_out', 'Checked out from another laptop / browser than the check-in'));
+  const end = atTime(day, rule.end);
+  if (end && when < end) out.push(flag('early', `Early check-out (work ends ${rule.end})`));
+  return out;
+}
+
+/** what is kept of a check-in / check-out (the selfie is a stored file id) */
+export const keep = (p) => ({ at: p.at, usual: p.usual, place: p.place, reason: p.reason, loc: p.loc, locError: p.locError, ip: p.ip, net: p.net, device: p.device, deviceLabel: p.deviceLabel, selfie: p.selfie });
+
+/* ---------------- during the day ---------------- */
+
+/** random times for the day's "show your face" checks: after the first 45 minutes, before the end of work */
+export function checkTimes(checkIn, day, rule) {
+  const from = new Date(checkIn).getTime() + 45 * 60000;
+  const endAt = atTime(day, rule.end);
+  const to = Math.min((endAt ? endAt.getTime() : from + 8 * 3600000) - 30 * 60000, from + 9 * 3600000);
+  const n = Math.max(0, Math.min(6, Number(rule.checks) || 0));
+  if (to <= from || !n) return [];
+  const slot = (to - from) / n;
+  return Array.from({ length: n }, (_, i) => ({ ask: new Date(from + slot * i + Math.random() * slot * 0.8), by: 'random' }));
+}
+
+/** today's work location: the check-in place, or the last place they moved to on purpose */
+export const workSpot = (a) => {
+  const moves = (a.moves || []).filter((m) => m.loc);
+  return moves.length ? moves[moves.length - 1].loc : a.proof?.in?.loc || null;
+};
+export const onBreak = (a) => (a.breaks || []).some((b) => !b.end);
+
+/** checks whose time to answer is over: flagged once */
+export function missedChecks(a, rule, now = new Date()) {
+  const out = [];
+  for (const c of a.checks || []) {
+    if (c.answered || c.missedFlag) continue;
+    if (new Date(c.ask).getTime() + rule.answerIn * 60000 < now.getTime() && !(a.checkOut && new Date(c.ask) > new Date(a.checkOut))) {
+      c.missedFlag = true;
+      out.push(flag('missed_check', `Did not answer the ${c.by === 'manager' ? "manager's" : 'random'} "show your face" check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`));
+    }
+  }
+  return out;
+}
+
+/** a check that should be answered now (asked, not answered, still in time) */
+export function dueCheck(a, rule, now = new Date()) {
+  return (a.checks || []).find((c) => !c.answered && new Date(c.ask) <= now && new Date(c.ask).getTime() + rule.answerIn * 60000 >= now.getTime()) || null;
+}
+
+/**
+ * one activity report from the open portal: { s: active | idle | locked | unknown, loc?, locError?, ip, net }.
+ * Returns new flags (each kind once per episode).
+ */
+export function pingFlags(a, ping, rule) {
+  const out = [];
+  const has = (code) => (a.flags || []).some((f) => f.code === code && f.status === 'open');
+  const spot = workSpot(a);
+  if (ping.loc && spot) {
+    const d = distance(spot, ping.loc);
+    ping.d = d;
+    ping.far = d > rule.radius + Math.min(ping.loc.acc || 0, 1000);
+    const lastLoc = [...(a.pings || [])].reverse().find((p) => p.loc);
+    if (ping.far && lastLoc?.far && !a.awayOpen) {
+      a.awayOpen = true;
+      out.push(flag('moved_away', `Moved ${km(d)} away from today's work location (without "Change location")`));
+    }
+    if (!ping.far) a.awayOpen = false;
+  }
+  if (ping.wantLoc && !ping.loc && !has('location_off')) out.push(flag('location_off', `Location was off during work${ping.locError ? ` (${ping.locError})` : ''}`));
+  const first = a.proof?.in;
+  if (first?.ip && ping.ip && ping.ip !== first.ip && (first.net?.isp || '') !== (ping.net?.isp || '') && !(a.flags || []).some((f) => f.code === 'net_changed' && f.text.includes(ping.ip))) {
+    out.push(flag('net_changed', `Changed internet during work: now ${ping.net?.isp || 'another provider'}${ping.net?.city ? ` (${ping.net.city})` : ''} · ${ping.ip}`));
+  }
+  if (ping.loc && ping.net?.lat != null && !has('ip_far')) {
+    const far = distance(ping.loc, { lat: ping.net.lat, lng: ping.net.lng });
+    if (far > rule.ipFar * 1000) out.push(flag('ip_far', `The internet is in ${ping.net.city || 'another city'} but the location is ${km(far)} away — VPN or fake location?`));
+  }
+  return out;
+}
+
+/** minutes of the day: active, idle, screen locked, not known, on break, portal closed; and the suggested day result */
+export function dayStats(a, rule, now = new Date(), work = 0) {
+  const stats = { checkedIn: 0, active: 0, idle: 0, locked: 0, unknown: 0, breaks: 0, offline: 0, atSpot: 0, locChecks: 0, work };
+  if (!a?.checkIn) return { ...stats, suggested: 'absent' };
+  const start = new Date(a.checkIn).getTime();
+  // never checked out: the day ends at most 14 hours after check-in
+  const end = a.checkOut ? new Date(a.checkOut).getTime() : Math.min(now.getTime(), start + 14 * 3600000);
+  // days from before tracking started (plain check-in button): nothing to judge, they stay present
+  if (!a.pings?.length && !a.proof?.in) {
+    return { ...stats, checkedIn: Math.max(0, Math.round((end - start) / 60000)), tracked: false, suggested: 'full' };
+  }
+  stats.tracked = true;
+  stats.checkedIn = Math.max(0, Math.round((end - start) / 60000));
+  const per = rule.ping;
+  const brk = (a.breaks || []).map((b) => [new Date(b.start).getTime(), b.end ? new Date(b.end).getTime() : end]);
+  stats.breaks = Math.round(brk.reduce((n, [s, e]) => n + Math.max(0, Math.min(e, end) - s), 0) / 60000);
+  const inBreak = (t) => brk.some(([s, e]) => t >= s && t <= e);
+  // each report counts until the next one, at most one report interval (so extra location checks are not counted twice)
+  const pings = (a.pings || []).filter((p) => {
+    const t = new Date(p.at).getTime();
+    return t >= start && t <= end + 60000 && !inBreak(t);
+  });
+  let covered = 0;
+  pings.forEach((p, i) => {
+    const t = new Date(p.at).getTime();
+    const next = i + 1 < pings.length ? new Date(pings[i + 1].at).getTime() : end;
+    const mins = Math.max(0, Math.min(per * 60000, next - t, end - t)) / 60000;
+    covered += mins;
+    if (p.s === 'active') stats.active += mins;
+    else if (p.s === 'idle') stats.idle += mins;
+    else if (p.s === 'locked') stats.locked += mins;
+    else stats.unknown += mins;
+    if (p.loc) {
+      stats.locChecks++;
+      if (!p.far) stats.atSpot++;
+    }
+  });
+  // "I was away for work (a call, a meeting)": counted as working once HR accepted it
+  const accepted = new Set((a.flags || []).filter((f) => f.code === 'away_work' && f.status === 'accepted').map((f) => String(f._id)));
+  let awayWork = 0;
+  for (const w of a.away || []) if (w.kind === 'work' && accepted.has(String(w.flagId))) awayWork += Math.max(0, new Date(w.to) - new Date(w.from)) / 60000;
+  const fromIdle = Math.min(awayWork, stats.idle + stats.locked);
+  const takeIdle = Math.min(fromIdle, stats.idle);
+  stats.idle -= takeIdle;
+  stats.locked -= fromIdle - takeIdle;
+  stats.active += fromIdle;
+  stats.awayWork = Math.round(fromIdle);
+  for (const k of ['active', 'idle', 'locked', 'unknown']) stats[k] = Math.round(stats[k]);
+  covered = Math.round(covered);
+  stats.offline = Math.max(0, stats.checkedIn - stats.breaks - covered);
+  const activeH = (stats.active + stats.unknown) / 60;
+  stats.suggested = activeH >= rule.fullHours ? 'full' : activeH >= rule.halfHours ? 'half' : 'absent';
+  return stats;
+}

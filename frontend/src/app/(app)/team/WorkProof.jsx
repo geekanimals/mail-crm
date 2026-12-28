@@ -1,0 +1,384 @@
+'use client';
+// Work-from-home proof (HR): one day of everyone — where they checked in and out (live location, internet, laptop),
+// the selfie, today's tasks and end-of-day report, and the flags to accept or reject. Usual work locations to approve,
+// laptops to register, working hours.
+import { useCallback, useEffect, useState } from 'react';
+import { LuCamera, LuChevronLeft, LuChevronRight, LuMapPin, LuRoute, LuSettings } from 'react-icons/lu';
+import { api, notify } from '@/lib/api';
+import { Avatar, addDay, dayLabel, monthLabel, shiftMonth, thisMonth, time, todayStr } from '@/lib/hr';
+
+const map = (l) => (l?.lat ? `https://www.google.com/maps?q=${l.lat},${l.lng}` : '');
+const metres = (a, b) => {
+  if (!a?.lat || !b?.lat) return null;
+  const r = (d) => (d * Math.PI) / 180;
+  const x = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return Math.round(2 * 6371000 * Math.asin(Math.sqrt(x)));
+};
+const km = (m) => (m == null ? '' : m >= 1000 ? `${Math.round(m / 100) / 10} km` : `${m} m`);
+const FLAG = { open: 'New', explained: 'Explained', accepted: 'Accepted', rejected: 'Rejected' };
+
+function Side({ label, p, home, at }) {
+  if (!p) return <div className="wpa-side"><span>{label}</span><b>—</b></div>;
+  const d = metres(home, p.loc);
+  return (
+    <div className="wpa-side">
+      <span>{label} · {time(at)}</span>
+      <b>{p.usual === false ? `Another place: ${p.place || '—'}` : label === 'Check-in' ? 'Usual location' : ''}</b>
+      {p.usual === false && p.reason && <small>Why: {p.reason}</small>}
+      <small>
+        {p.loc ? <a href={map(p.loc)} target="_blank" rel="noreferrer"><LuMapPin /> Map (±{p.loc.acc || '?'} m)</a> : <em>No location ({p.locError || 'not shared'})</em>}
+        {d != null && ` · ${km(d)} from usual`}
+      </small>
+      <small>Internet: {p.net?.isp || '—'}{p.net?.city ? ` · ${p.net.city}` : ''}{p.ip ? ` · ${p.ip}` : ''}</small>
+      <small>Laptop: {p.deviceLabel || '—'} {p.device ? (p.knownDevice ? '· registered' : '· not registered') : ''}</small>
+    </div>
+  );
+}
+
+const hm = (m) => (m == null ? '—' : m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`);
+const LIVE = { active: ['Working', '#10b981'], idle: ['Idle', '#f59e0b'], locked: ['Screen locked', '#f97316'], break: ['On a break', '#60a5fa'], moving: ['Moving place', '#818cf8'], offline: ['Portal closed', '#64748b'], done: ['Checked out', '#94a3b8'], out: ['Not checked in', '#cbd5e1'] };
+const RESULT = { full: 'Full day', half: 'Half day', absent: 'Absent' };
+const routeUrl = (pts) => {
+  const p = pts.filter((x, i) => i === 0 || i === pts.length - 1 || i % Math.ceil(pts.length / 8) === 0).slice(0, 10);
+  return p.length > 1 ? `https://www.google.com/maps/dir/${p.map((x) => `${x.lat},${x.lng}`).join('/')}` : p.length ? map(p[0]) : '';
+};
+
+/** who is working right now (refreshes every minute) */
+function Live({ onCheck }) {
+  const [d, setD] = useState(null);
+  const load = useCallback(() => api('/api/hr/live').then(setD).catch(() => {}), []);
+  useEffect(() => {
+    load();
+    const iv = setInterval(load, 60000);
+    return () => clearInterval(iv);
+  }, [load]);
+  if (!d) return null;
+  const ask = async (user) => {
+    try {
+      const r = await api('/api/hr/presence', { method: 'POST', body: { user } });
+      notify(r.asked ? `Asked ${r.asked === 1 && user !== 'all' ? 'them' : `${r.asked} people`} to show their face (answer within ${d.rules.answerIn} min)` : 'Nobody is checked in');
+      onCheck?.();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  return (
+    <div className="card">
+      <div className="wpa-head">
+        <h2>Live now</h2>
+        <button className="btn ghost sm" onClick={() => ask('all')}><LuCamera /> Check everyone now</button>
+      </div>
+      <div className="wpa-live">
+        {d.people.map((p) => {
+          const [label, color] = LIVE[p.status] || LIVE.out;
+          return (
+            <div key={p._id} className="wpa-chip">
+              <Avatar name={p.name} photo={p.photo} size={34} />
+              <div>
+                <b>{p.name}</b>
+                <small><i style={{ background: color }} />{label}{p.lastSeen && p.status === 'offline' ? ` since ${time(p.lastSeen)}` : ''}</small>
+                {p.stats && <small>Active {hm(p.stats.active + p.stats.unknown)} of {hm(p.stats.checkedIn)} · {p.stats.work} changes saved</small>}
+                {(p.away || p.quiet || p.openFlags > 0) && (
+                  <small className="wpa-warn">{[p.away && `Away from work location (${km(p.awayBy)})`, p.quiet && 'No work saved for 2+ hours', p.openFlags > 0 && `${p.openFlags} flags`].filter(Boolean).join(' · ')}</small>
+                )}
+              </div>
+              {['active', 'idle', 'locked', 'offline'].includes(p.status) && <button className="btn ghost sm" title="Ask for a selfie now" onClick={() => ask(p._id)}><LuCamera /></button>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** the day as a bar: working / idle / locked / not known, with breaks */
+function Timeline({ a }) {
+  const start = new Date(a.checkIn).getTime();
+  const end = a.checkOut ? new Date(a.checkOut).getTime() : Date.now();
+  const span = Math.max(1, end - start);
+  const color = { active: '#10b981', idle: '#f59e0b', locked: '#f97316', unknown: '#a3a3a3' };
+  return (
+    <div className="wpa-tl" title="Green: working · amber: idle · orange: screen locked · grey: activity not known · blue: break · empty: portal closed">
+      {(a.timeline || []).map((p, i) => {
+        const t = new Date(p.at).getTime();
+        return <span key={i} style={{ left: `${((t - start) / span) * 100}%`, width: `${Math.max(0.4, (5 * 60000 / span) * 100)}%`, background: color[p.s] || color.unknown }} />;
+      })}
+      {(a.breaks || []).map((b, i) => {
+        const s = new Date(b.start).getTime();
+        const e = b.end ? new Date(b.end).getTime() : end;
+        return <span key={`b${i}`} className="brk" style={{ left: `${((s - start) / span) * 100}%`, width: `${Math.max(0.4, ((e - s) / span) * 100)}%` }} />;
+      })}
+    </div>
+  );
+}
+
+/** a month of everyone */
+function ReportCard() {
+  const [month, setMonth] = useState(thisMonth());
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    api('/api/hr/report-card', { query: { month } }).then(setD).catch((e) => notify(e.message, 'error'));
+  }, [month]);
+  return (
+    <div className="card">
+      <div className="wpa-head">
+        <div className="row">
+          <button className="btn ghost sm" onClick={() => setMonth(shiftMonth(month, -1))}><LuChevronLeft /></button>
+          <h2>Report card · {monthLabel(month)}</h2>
+          <button className="btn ghost sm" disabled={month >= thisMonth()} onClick={() => setMonth(shiftMonth(month, 1))}><LuChevronRight /></button>
+        </div>
+      </div>
+      {!d ? <p className="muted">Loading…</p> : (
+        <div className="wpa-table">
+          <table>
+            <thead><tr><th>Employee</th><th>Days</th><th>Checked in</th><th>Active</th><th>Active %</th><th>Idle</th><th>Portal closed</th><th>Changes saved</th><th>Late</th><th>Outside</th><th>Missed checks</th><th>Flags (rejected)</th><th>Full / half / absent</th></tr></thead>
+            <tbody>
+              {d.people.map((p) => (
+                <tr key={p._id}>
+                  <td><b>{p.name}</b></td>
+                  <td>{p.days}{p.untracked ? <small className="muted" title="Days before tracking started: present, no activity data"> ({p.untracked} old)</small> : ''}</td>
+                  <td>{hm(p.checkedIn)}</td>
+                  <td>{hm(p.active)}</td>
+                  <td><b style={{ color: p.activePct >= 75 ? '#059669' : p.activePct >= 50 ? '#d97706' : '#dc2626' }}>{p.activePct}%</b></td>
+                  <td>{hm(p.idle)}</td>
+                  <td>{hm(p.offline)}</td>
+                  <td>{p.work}</td>
+                  <td>{p.late}</td>
+                  <td>{p.outside}</td>
+                  <td>{p.missedChecks}</td>
+                  <td>{p.flags} ({p.rejected})</td>
+                  <td>{p.full || 0} / {p.half || 0} / {p.absent || 0}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function WorkProof() {
+  const [day, setDay] = useState(todayStr());
+  const [data, setData] = useState(null);
+  const [places, setPlaces] = useState([]);
+  const [rules, setRules] = useState(null); // the rules form, when open
+  const [view, setView] = useState('day');
+  const load = useCallback(() => {
+    api('/api/hr/proof', { query: { day } }).then(setData).catch((e) => notify(e.message, 'error'));
+    api('/api/hr/work-places').then(setPlaces).catch(() => {});
+  }, [day]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const call = async (path, method, body, msg) => {
+    try {
+      await api(path, { method, body });
+      if (msg) notify(msg);
+      load();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  const saveRules = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/hr/attendance-rules', { method: 'PUT', body: rules });
+      notify('Saved');
+      setRules(null);
+      load();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
+  const people = data?.people || [];
+  const inCount = people.filter((p) => p.attendance?.checkIn).length;
+  const flagged = people.filter((p) => p.attendance?.flags?.some((f) => ['open', 'explained'].includes(f.status))).length;
+  return (
+    <>
+      <style>{css}</style>
+      <div className="wpa-views">
+        {[['day', 'Live & day'], ['month', 'Report card']].map(([k, l]) => <button key={k} className={`btn sm ${view === k ? '' : 'ghost'}`} onClick={() => setView(k)}>{l}</button>)}
+      </div>
+      {view === 'month' ? <ReportCard /> : <>
+      {day === todayStr() && <Live onCheck={load} />}
+      {places.length > 0 && (
+        <div className="card">
+          <h2>Usual work locations to approve ({places.length})</h2>
+          {places.map((p) => (
+            <div key={p._id} className="hr-item">
+              <div>
+                <b>{p.name}</b>
+                <small>{p.place.label} · <a href={map(p.place)} target="_blank" rel="noreferrer">See on map</a> (±{p.place.acc || '?'} m)</small>
+              </div>
+              <div className="row">
+                <button className="btn sm" onClick={() => call(`/api/hr/employees/${p._id}/work-place`, 'POST', { approve: true }, 'Approved')}>Approve</button>
+                <button className="btn ghost sm" onClick={() => call(`/api/hr/employees/${p._id}/work-place`, 'POST', { approve: false }, 'Rejected — they save it again')}>Reject</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="card">
+        <div className="wpa-head">
+          <div className="row">
+            <button className="btn ghost sm" onClick={() => setDay(addDay(day, -1))}><LuChevronLeft /></button>
+            <h2>Work from home · {dayLabel(day)}</h2>
+            <button className="btn ghost sm" disabled={day >= todayStr()} onClick={() => setDay(addDay(day, 1))}><LuChevronRight /></button>
+          </div>
+          <div className="row">
+            <span className="wpa-count">{inCount} checked in · {flagged} with flags</span>
+            <button className="btn ghost sm" onClick={() => setRules(rules ? null : data?.rules)}><LuSettings /> Working hours</button>
+          </div>
+        </div>
+        {rules && (
+          <form className="wpa-rules" onSubmit={saveRules}>
+            <label>Work starts<input type="time" value={rules.start} onChange={(e) => setRules({ ...rules, start: e.target.value })} /></label>
+            <label>Work ends<input type="time" value={rules.end} onChange={(e) => setRules({ ...rules, end: e.target.value })} /></label>
+            <label>Late after (minutes)<input type="number" min="0" value={rules.grace} onChange={(e) => setRules({ ...rules, grace: e.target.value })} /></label>
+            <label>Same place within (metres)<input type="number" min="100" value={rules.radius} onChange={(e) => setRules({ ...rules, radius: e.target.value })} /></label>
+            <label>Random selfie checks a day<input type="number" min="0" max="6" value={rules.checks} onChange={(e) => setRules({ ...rules, checks: e.target.value })} /></label>
+            <label>Minutes to answer a check<input type="number" min="2" value={rules.answerIn} onChange={(e) => setRules({ ...rules, answerIn: e.target.value })} /></label>
+            <label>Ask after away (minutes)<input type="number" min="5" value={rules.idleAsk} onChange={(e) => setRules({ ...rules, idleAsk: e.target.value })} /></label>
+            <label>Active hours for a full day<input type="number" min="1" value={rules.fullHours} onChange={(e) => setRules({ ...rules, fullHours: e.target.value })} /></label>
+            <label>Active hours for a half day<input type="number" min="1" value={rules.halfHours} onChange={(e) => setRules({ ...rules, halfHours: e.target.value })} /></label>
+            <label>Alert after no work (hours)<input type="number" min="1" value={rules.quietHours} onChange={(e) => setRules({ ...rules, quietHours: e.target.value })} /></label>
+            <div className="row"><button className="btn sm">Save</button><button type="button" className="btn ghost sm" onClick={() => setRules(null)}>Cancel</button></div>
+          </form>
+        )}
+        {!data ? <p className="muted">Loading…</p> : (
+          <div className="wpa-list">
+            {people.map((p) => {
+              const a = p.attendance;
+              const unknown = [a?.in, a?.out].find((s) => s?.device && !s.knownDevice);
+              return (
+                <div key={p._id} className="wpa-person">
+                  <div className="wpa-who">
+                    <Avatar name={p.name} photo={p.photo} size={40} />
+                    <div>
+                      <b>{p.name}</b>
+                      <small>{p.title || ''}</small>
+                      <small>{p.workPlace?.lat ? `Usual: ${p.workPlace.label}${p.workPlace.status !== 'approved' ? ' (not approved)' : ''}` : 'No usual location saved'}</small>
+                    </div>
+                    {a?.in?.selfie && <div className="wpa-selfie" title="Check-in selfie"><Avatar name={p.name} photo={a.in.selfie} size={72} /></div>}
+                  </div>
+                  {!a?.checkIn ? <p className="muted">{p.onLeave ? 'On leave' : day === todayStr() ? 'Not checked in yet' : 'No check-in'}</p> : (
+                    <>
+                      <div className="wpa-sides">
+                        <Side label="Check-in" p={a.in} home={p.workPlace} at={a.checkIn} />
+                        <Side label="Check-out" p={a.out} home={p.workPlace} at={a.checkOut} />
+                      </div>
+                      <div className="wpa-stats">
+                        <span>Checked in <b>{hm(a.stats.checkedIn)}</b></span>
+                        <span>Active <b>{hm(a.stats.active + a.stats.unknown)}</b></span>
+                        <span>Idle / locked <b>{hm(a.stats.idle + a.stats.locked)}</b></span>
+                        <span>Portal closed <b>{hm(a.stats.offline)}</b></span>
+                        <span>Breaks <b>{hm(a.stats.breaks)}</b></span>
+                        <span>At work location <b>{a.stats.locChecks ? `${a.stats.atSpot}/${a.stats.locChecks} checks` : '—'}</b></span>
+                        <span>Changes saved <b>{a.stats.work}</b></span>
+                      </div>
+                      <Timeline a={a} />
+                      <div className="wpa-result">
+                        <span>Day: suggested <b>{RESULT[a.stats.suggested]}</b>{a.result?.final ? <> · HR decided <b>{RESULT[a.result.final]}</b></> : ''}</span>
+                        <div className="row">
+                          {['full', 'half', 'absent'].map((k) => <button key={k} className={`btn sm ${a.result?.final === k ? '' : 'ghost'}`} onClick={() => call(`/api/hr/attendance/${a._id}/result`, 'POST', { final: a.result?.final === k ? '' : k }, a.result?.final === k ? 'Back to normal' : `Marked ${RESULT[k]} — payroll follows it`)}>{RESULT[k]}</button>)}
+                        </div>
+                      </div>
+                      {(a.route?.length > 0 || a.checks?.length > 0 || a.moves?.length > 0 || a.away?.length > 0) && (
+                        <div className="wpa-more">
+                          {a.route?.length > 0 && <a href={routeUrl(a.route)} target="_blank" rel="noreferrer"><LuRoute /> Location checks on the map ({a.route.length}, {a.route.filter((x) => x.far).length} away)</a>}
+                          {a.checks?.map((c) => (
+                            <span key={c._id} className={`wpa-check ${c.answered ? 'ok' : 'miss'}`}>
+                              {c.selfie ? <Avatar name="" photo={c.selfie} size={36} /> : <LuCamera />}
+                              {c.by === 'manager' ? 'Manager check' : 'Random check'} {time(c.ask)} · {c.answered ? `answered ${time(c.answered)}${c.d != null ? ` · ${km(c.d)} from work location` : ''}` : 'not answered'}
+                            </span>
+                          ))}
+                          {a.moves?.map((m, i) => <span key={`m${i}`}>Moved {time(m.at)} to {m.place} — {m.reason} · <a href={map(m.loc)} target="_blank" rel="noreferrer">map</a></span>)}
+                          {a.away?.map((w, i) => <span key={`w${i}`}>Away {time(w.from)}–{time(w.to)}: {w.kind === 'work' ? `work (${w.note})` : 'break'}</span>)}
+                        </div>
+                      )}
+                      {unknown && <button className="btn ghost sm" onClick={() => call(`/api/hr/employees/${p._id}/devices`, 'POST', { id: unknown.device, label: unknown.deviceLabel }, 'Laptop registered')}>Register this laptop ({unknown.deviceLabel || 'laptop'})</button>}
+                      <div className="wpa-texts">
+                        <div><span>Today&apos;s tasks</span><p>{a.plan || '—'}</p></div>
+                        <div><span>End-of-day report</span><p>{a.report || (a.checkOut ? '—' : 'Not checked out yet')}</p></div>
+                      </div>
+                      {a.flags?.length > 0 && (
+                        <div className="wpa-flags">
+                          {a.flags.map((f) => (
+                            <div key={f._id} className={`wpa-flag ${f.status}`}>
+                              <div>
+                                <b>{f.text}</b>
+                                {f.why && <small>Their reason: “{f.why}”</small>}
+                              </div>
+                              {['open', 'explained'].includes(f.status) ? (
+                                <div className="row">
+                                  <button className="btn sm" onClick={() => call(`/api/hr/attendance/${a._id}/flags/${f._id}`, 'POST', { accept: true })}>Accept</button>
+                                  <button className="btn ghost sm" onClick={() => call(`/api/hr/attendance/${a._id}/flags/${f._id}`, 'POST', { accept: false })}>Reject</button>
+                                </div>
+                              ) : <small>{FLAG[f.status]}{f.decidedBy ? ` by ${f.decidedBy}` : ''}</small>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {p.devices?.length > 0 && (
+                    <small className="muted">Laptops: {p.devices.map((d) => <span key={d.id} className="wpa-dev">{d.label} <button className="em-x" title="Remove" onClick={() => call(`/api/hr/employees/${p._id}/devices/${d.id}`, 'DELETE', null, 'Removed')}>×</button></span>)}</small>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      </>}
+    </>
+  );
+}
+
+const css = `
+.wpa-views { display: flex; gap: 8px; margin-bottom: 16px; }
+.wpa-live { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.wpa-chip { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(148,163,184,.25); }
+.wpa-chip > div { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.wpa-chip small { color: var(--muted, #64748b); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.wpa-chip small i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.wpa-warn { color: #dc2626 !important; }
+.wpa-stats { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 13px; color: var(--muted, #64748b); }
+.wpa-stats b { color: var(--ink, #0f172a); margin-left: 4px; }
+.wpa-tl { position: relative; height: 14px; border-radius: 7px; background: rgba(148,163,184,.15); overflow: hidden; }
+.wpa-tl span { position: absolute; top: 0; bottom: 0; }
+.wpa-tl span.brk { background: rgba(96,165,250,.7); }
+.wpa-result { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13.5px; }
+.wpa-more { display: grid; gap: 6px; font-size: 13px; }
+.wpa-more a { display: inline-flex; align-items: center; gap: 6px; }
+.wpa-check { display: inline-flex; align-items: center; gap: 8px; } .wpa-check.miss { color: #dc2626; }
+.wpa-table { overflow-x: auto; } .wpa-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.wpa-table th, .wpa-table td { padding: 10px 12px; border-bottom: 1px solid rgba(148,163,184,.2); text-align: left; white-space: nowrap; }
+.wpa-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.wpa-head h2 { margin: 0 8px; }
+.wpa-count { color: var(--muted, #64748b); font-size: 13px; margin-right: 8px; }
+.wpa-rules { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; padding: 16px; margin-bottom: 18px; border-radius: 12px; background: rgba(148,163,184,.1); }
+.wpa-rules label { display: grid; gap: 6px; font-size: 13px; }
+.wpa-list { display: grid; gap: 18px; }
+.wpa-person { display: grid; gap: 14px; padding: 18px 20px; border: 1px solid rgba(148,163,184,.25); border-radius: 14px; }
+.wpa-who { display: flex; gap: 14px; align-items: flex-start; }
+.wpa-who > div:nth-child(2) { display: grid; gap: 2px; flex: 1; }
+.wpa-who small, .wpa-side small { color: var(--muted, #64748b); font-size: 12.5px; }
+.wpa-selfie { margin-left: auto; }
+.wpa-selfie img, .wpa-selfie > * { border-radius: 12px !important; }
+.wpa-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.wpa-side { display: grid; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgba(148,163,184,.08); }
+.wpa-side > span { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #64748b); }
+.wpa-side a { display: inline-flex; align-items: center; gap: 4px; }
+.wpa-texts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.wpa-texts span { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #64748b); }
+.wpa-texts p { margin: 4px 0 0; white-space: pre-wrap; font-size: 13.5px; }
+.wpa-flags { display: grid; gap: 8px; }
+.wpa-flag { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; background: rgba(239,68,68,.1); }
+.wpa-flag > div:first-child { display: grid; gap: 2px; }
+.wpa-flag.explained { background: rgba(245,158,11,.14); } .wpa-flag.accepted { background: rgba(16,185,129,.12); } .wpa-flag.rejected { background: rgba(239,68,68,.16); }
+.wpa-dev { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.15); }
+.wpa-dev .em-x { border: 0; background: none; cursor: pointer; color: inherit; }
+@media (max-width: 800px) { .wpa-sides, .wpa-texts { grid-template-columns: 1fr; } }
+`;

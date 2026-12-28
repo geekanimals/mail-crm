@@ -74,6 +74,27 @@ const clean = (o) => {
   if (o && typeof o === 'object') for (const k of Object.keys(o)) k.startsWith('$') || k.includes('.') ? delete o[k] : clean(o[k]);
 };
 app.use('/api', (req, _res, next) => (clean(req.body), next()));
+// work done by a person (work-from-home dashboard): every change they save, counted per day; attendance itself is not work
+const NOT_WORK = /^\/api\/(me\/(ping|presence|check-in|check-out|break|move|away|work-place|attendance\/[^/]+\/flags)|auth|files|columns|health\/report|public|hr\/proof|hr\/live)/;
+const lastWork = new Map();
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'OPTIONS') return next();
+  res.on('finish', () => {
+    try {
+      const email = String(req.account?.email || '').toLowerCase();
+      if (!email || res.statusCode >= 400 || NOT_WORK.test(req.originalUrl)) return;
+      const what = `${req.method} ${req.originalUrl.split('?')[0].replace(/[a-f0-9]{24}/g, ':id')}`.slice(0, 120);
+      const k = `${email}|${what}`;
+      if (Date.now() - (lastWork.get(k) || 0) < 20000) return; // the same save repeated within 20 s counts once
+      lastWork.set(k, Date.now());
+      if (lastWork.size > 5000) lastWork.clear();
+      import('./hr-models.js').then(({ WorkEvent }) => WorkEvent.create({ email, name: req.account?.name || '', day: new Intl.DateTimeFormat('en-CA', { timeZone: config.timezone || 'Asia/Kolkata' }).format(new Date()), what }).catch(() => {}));
+    } catch {
+      /* never block a request */
+    }
+  });
+  next();
+});
 
 // stricter limits for heavy / email-sending actions
 const heavyWrites = (req, res, next) => (req.method === 'GET' ? next() : heavyLimit(req, res, next)); // checking progress is not limited

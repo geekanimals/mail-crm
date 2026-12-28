@@ -201,6 +201,9 @@ export const User = model(
       },
       // job history: joined, promoted, salary changed ...
       history: [{ date: String, text: String }],
+      // work-from-home attendance: the usual work location (HR approves it) and the registered laptops
+      // { place: { lat, lng, acc, label, status: 'pending' | 'approved', at, by }, devices: [{ id, label, at }] }
+      workProof: { type: Schema.Types.Mixed, default: {} },
     },
     { timestamps: true, toJSON: { transform: (_d, r) => (delete r.passwordHash, delete r.__v, r) } }
   )

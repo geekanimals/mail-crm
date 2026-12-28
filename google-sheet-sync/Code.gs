@@ -104,9 +104,8 @@ function layout_(sh, t) {
   var cur = sh.getLastColumn() ? sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0] : [];
   if (cur.slice(0, L.length).map(function (x) { return String(x).trim(); }).join('|') !== L.join('|')) {
     if (sh.getMaxColumns() < H.length) sh.insertColumnsAfter(sh.getMaxColumns(), H.length - sh.getMaxColumns());
-    sh.getRange(1, 1, 1, H.length).setValues([L]);
+    sh.getRange(1, 1, 1, H.length).setValues([L]).setFontWeight('bold').setWrap(true); // (colours are the team's own: never set)
   }
-  sh.getRange(1, 1, 1, H.length).setFontWeight('bold').setBackground('#fff200').setWrap(true);
   sh.setFrozenRows(1);
   HIDDEN.forEach(function (h) {
     sh.hideColumns(H.indexOf(h) + 1);
@@ -190,6 +189,8 @@ function sync() {
     } catch (e) {}
     var laid = newLayout_(ss, cfg);
     if (laid) log.push(laid);
+    plainRows_(ss, cfg);
+    editTrigger_(ss);
     props.setProperty('TABS', JSON.stringify(cfg.tabs.map(function (t) { return t.name; })));
     var startIso = new Date().toISOString();
     store = storeRead_(ss);
@@ -208,7 +209,10 @@ function sync() {
     });
     props.setProperty('LAST_PUSH', startIso);
     cfg.tabs.forEach(function (t) {
-      log.push(t.name + ': ' + pull_(ss.getSheetByName(t.name), t, store, sent[t.name]));
+      var sh = ss.getSheetByName(t.name);
+      var before = sh.getLastRow();
+      log.push(t.name + ': ' + pull_(sh, t, store, sent[t.name]));
+      if (sh.getLastRow() > before) rules_(sh, t); // new rows get the Status dropdown and the date check too
     });
     storeWrite_(ss, store);
     store = null;
@@ -531,6 +535,7 @@ function pull_(sh, t, store, sent) {
     if (Object.keys(shape).length) entry.w = shape;
     if (held && !Object.keys(red).length && held.cols.some(function (h) { return ci[h] === undefined; })) red[keyName_(t, ci)] = held.msg; // (about a cell not in this tab)
     if (known.red) entry.red = known.red;
+    if (known.c) entry.c = known.c;
     marks_(sh, t, ci, r, entry, red, x.values);
     if (entry.red) shown++;
     store.rows[key] = entry;
@@ -556,11 +561,28 @@ function pull_(sh, t, store, sent) {
       elsewhere++;
       return;
     }
+    var known = store.rows[t.name + '|' + id] || { b: {} };
+    if (sent.held[id] || known.red) {
+      // what was typed in this row did not reach the CRM and the row is not in this tab of the CRM any more: never deleted,
+      // it stays as typed, red, with the reason (the team copies it where it belongs, then deletes the row)
+      var why = (sent.held[id] && sent.held[id].msg) || Object.keys(known.red || {}).map(function (h) { return known.red[h]; })[0] || '';
+      var msg = 'This row is not in the ' + t.name + ' tab of the CRM any more' + (why ? ' (' + why + ')' : '') + '. What you typed is kept here: put it where it belongs, then delete this row.';
+      var red = {};
+      red[keyName_(t, ci)] = msg;
+      marks_(sh, t, ci, here[id], known, red, null);
+      store.rows[t.name + '|' + id] = known;
+      return;
+    }
     gone.push(here[id]);
     delete store.rows[t.name + '|' + id];
     delete here[id];
   });
-  Object.keys(store.rows).forEach(function (k) { if (k.indexOf(t.name + '|') === 0 && !crm[k.slice(t.name.length + 1)] && !here[k.slice(t.name.length + 1)]) delete store.rows[k]; });
+  Object.keys(store.rows).forEach(function (k) {
+    if (k.indexOf(t.name + '|') !== 0 || crm[k.slice(t.name.length + 1)] || here[k.slice(t.name.length + 1)]) return;
+    // a row the team deleted while it was red: its lines in the Not saved tab are closed
+    Object.keys(store.rows[k].red || {}).forEach(function (h) { LOGQ.push({ op: 'closed', key: k + '|' + h }); });
+    delete store.rows[k];
+  });
   gone.forEach(function (r) {
     // the team's own columns at the right of a row that leaves: copied to the Not saved tab first
     var extra = [];
@@ -662,7 +684,8 @@ function addRows_(sh, t, ci, first, list, store) {
   t.headers.forEach(function (h) {
     if (ci[h] !== undefined && list.some(function (x) { return text_(t, h, x.values[h]); }) && !list.some(function (x) { return /^\d{4}-\d{2}-\d{2}$/.test(String(x.values[h])); })) sh.getRange(first, ci[h] + 1, out.length, 1).setNumberFormat('@');
   });
-  sh.getRange(first, 1, out.length, width).clearNote().setValues(out);
+  // new rows look like data, not like the yellow bold header row Google copies the look from
+  sh.getRange(first, 1, out.length, width).clearNote().setValues(out).setBackground(null).setFontWeight('normal').setWrap(false);
   (t.links || []).forEach(function (h) {
     if (ci[h] === undefined) return;
     list.forEach(function (x, i) {
@@ -867,9 +890,18 @@ function onEditSync(e) {
         if (r.filled) fresh++;
         return;
       }
-      if (!sent.res[r.row]) return; // nothing changed in it
       var key = t.name + '|' + r.id;
       var entry = store.rows[key] || { b: {} };
+      if (!sent.res[r.row]) {
+        // nothing to send: a red cell put back to what the CRM has is fine again
+        if (!entry.red) return;
+        var still = {};
+        Object.keys(entry.red).forEach(function (h) { if ((r.cells[h] || '') !== (entry.b[h] || '')) still[h] = entry.red[h]; });
+        marks_(sh, t, ci, r, entry, still, null);
+        store.rows[key] = entry;
+        if (!Object.keys(still).length) saved++;
+        return;
+      }
       var held = sent.held[r.id];
       var red = {};
       Object.keys(sent.tried[r.id] || {}).forEach(function (h) {
@@ -931,20 +963,29 @@ function keyName_(t, ci) {
 /** red: { column: reason } for this row now; entry.red: what was red before. Cells that are fine now go back to normal */
 function marks_(sh, t, ci, r, entry, red, crm) {
   var was = entry.red || {};
+  var colour = entry.c || {}; // the team's own colour of a cell before it turned red (put back after)
   Object.keys(was).forEach(function (h) {
     if (red[h] || ci[h] === undefined) return;
     var cell = sh.getRange(r.row, ci[h] + 1);
-    if (isRed_(cell)) cell.setBackground(null);
+    if (isRed_(cell)) cell.setBackground(colour[h] || null);
+    delete colour[h];
     cell.clearNote();
     LOGQ.push({ op: 'saved', key: t.name + '|' + r.id + '|' + h });
   });
   Object.keys(red).forEach(function (h) {
     if (ci[h] === undefined) return;
-    if (was[h] !== red[h]) sh.getRange(r.row, ci[h] + 1).setBackground(RED).setNote('Not saved in the CRM: ' + red[h] + '\n\n(This cell keeps what you typed. Fix it and it is saved by itself; the colour then goes.)');
+    var cell = sh.getRange(r.row, ci[h] + 1);
+    if (!was[h]) {
+      var bg = String(cell.getBackground() || '').toLowerCase();
+      if (bg && bg !== '#ffffff' && bg !== RED) colour[h] = bg;
+    }
+    if (was[h] !== red[h]) cell.setBackground(RED).setNote('Not saved in the CRM: ' + red[h] + '\n\n(This cell keeps what you typed. Fix it and it is saved by itself; the colour then goes.)');
     LOGQ.push({ op: 'open', key: t.name + '|' + r.id + '|' + h, tab: t.name, row: rowLabel_(t, r), col: label_(h), typed: r.cells[h] || '', why: red[h], crm: crm ? canon_(crm[h]) : '' });
   });
   if (Object.keys(red).length) entry.red = red;
   else delete entry.red;
+  if (Object.keys(colour).length) entry.c = colour;
+  else delete entry.c;
 }
 /** writes this run's lines in the Not saved tab; returns how many changes are still not saved */
 function logFlush_(ss) {
@@ -952,7 +993,7 @@ function logFlush_(ss) {
   if (!LOGQ.length) return sh ? openCount_(ss) : 0;
   if (!sh) {
     sh = ss.insertSheet(LOG, ss.getSheets().length);
-    sh.getRange(1, 1, 1, LOG_HEAD.length).setValues([LOG_HEAD]).setFontWeight('bold').setBackground('#fff200');
+    sh.getRange(1, 1, 1, LOG_HEAD.length).setValues([LOG_HEAD]).setFontWeight('bold');
     sh.setFrozenRows(1);
     sh.hideColumns(LOG_HEAD.length);
   }
@@ -965,10 +1006,10 @@ function logFlush_(ss) {
   var touched = {};
   LOGQ.forEach(function (q) {
     var i = openAt[q.key];
-    if (q.op === 'saved') {
+    if (q.op === 'saved' || q.op === 'closed') {
       if (i === undefined) Object.keys(openAt).forEach(function (k) { if (k.indexOf(q.key + '|') === 0) i = openAt[k]; }); // (a whole row)
       if (i === undefined) return;
-      data[i][7] = 'Saved ✓ ' + Utilities.formatDate(when, zone_(), 'd MMM, h:mm a');
+      data[i][7] = (q.op === 'closed' ? 'Row deleted in the sheet ✓ ' : 'Saved ✓ ') + Utilities.formatDate(when, zone_(), 'd MMM, h:mm a');
       delete openAt[data[i][8]];
       touched[i] = true;
     } else if (q.op === 'open' && i !== undefined) {
@@ -1073,6 +1114,45 @@ function newLayout_(ss, cfg) {
   props.setProperty('LAYOUT', want);
   props.deleteProperty('RULES_AT');
   return moved.length ? 'New tabs made; the old ones are kept aside, hidden: ' + moved.join(', ') : '';
+}
+/**
+ * the "on edit" trigger that saves an edited row at once: made by the sync itself (it runs as the person who set the sheet
+ * up), so pasting a new script is enough — no Set up needed. The first version's empty "onEditStamp" trigger is removed.
+ */
+function editTrigger_(ss) {
+  try {
+    var mine = ScriptApp.getProjectTriggers();
+    var has = false;
+    mine.forEach(function (tr) {
+      var f = tr.getHandlerFunction();
+      if (f === 'onEditStamp') ScriptApp.deleteTrigger(tr);
+      else if (f === 'onEditSync') has = true;
+    });
+    if (!has) ScriptApp.newTrigger('onEditSync').forSpreadsheet(ss).onEdit().create();
+  } catch (e) {}
+}
+/**
+ * once: the tabs of the first version of this layout were yellow and bold everywhere — made plain (no colour, the header
+ * bold, red cells stay). After this the script never sets a colour except red on a cell the CRM did not take, so the team
+ * can colour anything they like.
+ */
+function plainRows_(ss, cfg) {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('PLAIN_ROWS') === '2') return;
+  cfg.tabs.forEach(function (t) {
+    var sh = ss.getSheetByName(t.name);
+    if (!sh || sh.getLastRow() < 2) return;
+    var n = sh.getLastRow() - 1;
+    var w = t.headers.length + 1;
+    var rg = sh.getRange(2, 1, n, w);
+    var bg = rg.getBackgrounds().map(function (row) { return row.map(function (c) { return String(c).toLowerCase() === RED ? RED : null; }); });
+    rg.setBackgrounds(bg).setFontWeight('normal').setWrap(false);
+    sh.getRange(1, 1, 1, w).setBackground(null).setFontWeight('bold');
+    rules_(sh, t); // the rows the first version added had no Status dropdown / date check
+  });
+  var lg = ss.getSheetByName(LOG);
+  if (lg) lg.getRange(1, 1, 1, LOG_HEAD.length).setBackground(null);
+  props.setProperty('PLAIN_ROWS', '2');
 }
 function unique_(a) {
   return a.filter(function (x, i) { return a.indexOf(x) === i; });

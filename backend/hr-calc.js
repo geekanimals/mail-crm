@@ -87,6 +87,16 @@ export function monthRegister({ month, today, joiningDate = '', attendance = {},
     if (holidays.has(day)) { sum.holidays++; return { ...row, status: a?.checkIn ? 'present' : 'holiday', holiday: holidays.get(day), extra: true }; }
     sum.workingDays++;
     if (a?.checkIn) {
+      // HR's decision from the work-from-home check (not enough active time): a half day or absent, for payroll
+      if (a.result?.final === 'absent') {
+        if (day < today || a.checkOut) sum.absent++;
+        return { ...row, status: 'absent', decided: true };
+      }
+      if (a.result?.final === 'half') {
+        sum.present += 0.5;
+        sum.absent += 0.5;
+        return { ...row, status: 'half-day', decided: true };
+      }
       sum.present++;
       if (l?.half) sum[l.paid ? 'paidLeave' : 'unpaidLeave'] += 0.5;
       return { ...row, status: 'present', leave: l || null };

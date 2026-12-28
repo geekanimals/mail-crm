@@ -3,12 +3,13 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { User, getSetting, setSetting } from '../models.js';
-import { Attendance, Checklist, HrDocument, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
+import { Attendance, Checklist, HrDocument, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport, WorkEvent } from '../hr-models.js';
 import { summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today } from '../hr-util.js';
 import { fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
+import { RULE_DEFAULTS, dayStats, missedChecks, onBreak, rules as attendanceRules } from '../attendance-proof.js';
 
 const router = Router();
 const employees = (extra = {}) => User.find({ role: 'team', ...extra }).sort({ name: 1 }).lean();
@@ -114,6 +115,311 @@ router.post(
     } else a.request.status = 'rejected';
     await a.save();
     res.json(a);
+  })
+);
+
+/* ---------------- work-from-home proof ---------------- */
+// one day of everyone: where they checked in / out, the laptop, the selfie, the plan and report, the flags
+router.get(
+  '/proof',
+  ah(async (req, res) => {
+    const day = isDay(req.query.day) ? req.query.day : today();
+    await settleChecks(day);
+    const [list, rows] = await Promise.all([employees({ active: true }), Attendance.find({ day }).lean()]);
+    const att = new Map(rows.map((a) => [String(a.user), a]));
+    const onLeave = new Set((await Leave.find({ status: 'approved', from: { $lte: day }, to: { $gte: day } }).select('user').lean()).map((l) => String(l.user)));
+    const rule = await attendanceRules();
+    const work = await workCounts(day);
+    res.json({
+      day,
+      rules: rule,
+      people: list.map((u) => {
+        const a = att.get(String(u._id));
+        const known = new Set((u.workProof?.devices || []).map((d) => d.id));
+        const side = (p) => (p ? { ...p, knownDevice: p.device ? known.has(p.device) : false } : null);
+        return {
+          _id: u._id,
+          name: u.name,
+          title: u.title,
+          photo: u.photo || '',
+          onLeave: onLeave.has(String(u._id)),
+          workPlace: u.workProof?.place || null,
+          devices: u.workProof?.devices || [],
+          attendance: a
+            ? {
+                _id: a._id,
+                checkIn: a.checkIn || null,
+                checkOut: a.checkOut || null,
+                plan: a.plan || '',
+                report: a.report || '',
+                in: side(a.proof?.in),
+                out: side(a.proof?.out),
+                flags: a.flags || [],
+                stats: dayStats(a, rule, new Date(), work.get(String(u.email || '').toLowerCase()) || 0),
+                result: a.result || null,
+                breaks: a.breaks || [],
+                moves: a.moves || [],
+                away: a.away || [],
+                checks: (a.checks || []).filter((c) => new Date(c.ask) <= new Date()),
+                route: (a.pings || []).filter((p) => p.loc).map((p) => ({ at: p.at, lat: p.loc.lat, lng: p.loc.lng, d: p.d, far: p.far })),
+                timeline: (a.pings || []).map((p) => ({ at: p.at, s: p.s })),
+              }
+            : null,
+          work: work.get(String(u.email || '').toLowerCase()) || 0,
+        };
+      }),
+    });
+  })
+);
+
+// HR accepts or rejects a flag (with the employee's explanation, if any)
+router.post(
+  '/attendance/:id/flags/:flagId',
+  ah(async (req, res) => {
+    const a = await Attendance.findById(checkId(req.params.id));
+    const f = a?.flags.id(req.params.flagId);
+    if (!f) throw fail(404, 'Not found');
+    f.status = req.body?.accept === true ? 'accepted' : 'rejected';
+    f.decidedBy = req.user;
+    f.decidedAt = new Date();
+    await a.save();
+    res.json(a.toObject());
+  })
+);
+
+// usual work locations waiting for approval
+router.get(
+  '/work-places',
+  ah(async (_req, res) => {
+    const list = await employees({ active: true, 'workProof.place.status': 'pending' });
+    res.json(list.map((u) => ({ _id: u._id, name: u.name, place: u.workProof.place })));
+  })
+);
+router.post(
+  '/employees/:id/work-place',
+  ah(async (req, res) => {
+    const u = await User.findOne({ _id: checkId(req.params.id), role: 'team' });
+    if (!u?.workProof?.place?.lat) throw fail(404, 'No work location saved');
+    const wp = { ...u.workProof };
+    if (req.body?.approve === true) wp.place = { ...wp.place, status: 'approved', by: req.user, decidedAt: new Date() };
+    else wp.place = null;
+    u.workProof = wp;
+    u.markModified('workProof');
+    u.history.push({ date: today(), text: req.body?.approve === true ? `Usual work location approved: ${u.workProof.place?.label || ''}` : 'Usual work location rejected (to be saved again)' });
+    await u.save();
+    res.json({ place: wp.place });
+  })
+);
+
+// registered laptops: HR adds one an employee checked in from, or removes one
+router.post(
+  '/employees/:id/devices',
+  ah(async (req, res) => {
+    const deviceId = String(req.body?.id || '');
+    if (!/^[a-z0-9-]{8,64}$/i.test(deviceId)) throw fail(400, 'Bad laptop id');
+    const u = await User.findOne({ _id: checkId(req.params.id), role: 'team' });
+    if (!u) throw fail(404, 'Employee not found');
+    const wp = { ...(u.workProof || {}) };
+    const list = Array.isArray(wp.devices) ? wp.devices : [];
+    if (!list.some((d) => d.id === deviceId)) list.push({ id: deviceId, label: str(req.body?.label, 120) || 'Laptop', at: new Date(), by: req.user });
+    wp.devices = list;
+    u.workProof = wp;
+    u.markModified('workProof');
+    await u.save();
+    res.json({ devices: list });
+  })
+);
+router.delete(
+  '/employees/:id/devices/:deviceId',
+  ah(async (req, res) => {
+    const u = await User.findOne({ _id: checkId(req.params.id), role: 'team' });
+    if (!u) throw fail(404, 'Employee not found');
+    const wp = { ...(u.workProof || {}) };
+    wp.devices = (wp.devices || []).filter((d) => d.id !== req.params.deviceId);
+    u.workProof = wp;
+    u.markModified('workProof');
+    await u.save();
+    res.json({ devices: wp.devices });
+  })
+);
+
+/** "show your face" checks nobody answered (the portal may be closed): flagged when HR looks */
+async function settleChecks(day) {
+  const rule = await attendanceRules();
+  const rows = await Attendance.find({ day, 'checks.0': { $exists: true } });
+  for (const a of rows) {
+    const flags = missedChecks(a, rule);
+    if (flags.length) {
+      a.flags.push(...flags);
+      a.markModified('checks');
+      await a.save();
+    }
+  }
+}
+/** changes saved per person (by login email) on a day */
+async function workCounts(day) {
+  const rows = await WorkEvent.aggregate([{ $match: { day } }, { $group: { _id: '$email', n: { $sum: 1 }, last: { $max: '$at' } } }]);
+  return new Map(rows.map((r) => [r._id, r.n]));
+}
+
+// live: who is working right now, idle, on a break, offline
+router.get(
+  '/live',
+  ah(async (_req, res) => {
+    const day = today();
+    await settleChecks(day);
+    const rule = await attendanceRules();
+    const [list, rows, work, lastWork] = await Promise.all([
+      employees({ active: true }),
+      Attendance.find({ day }).lean(),
+      workCounts(day),
+      WorkEvent.aggregate([{ $match: { day } }, { $group: { _id: '$email', last: { $max: '$at' } } }]),
+    ]);
+    const att = new Map(rows.map((a) => [String(a.user), a]));
+    const lastW = new Map(lastWork.map((r) => [r._id, r.last]));
+    const now = Date.now();
+    res.json({
+      day,
+      rules: rule,
+      people: list.map((u) => {
+        const a = att.get(String(u._id));
+        const email = String(u.email || '').toLowerCase();
+        const last = a?.pings?.length ? a.pings[a.pings.length - 1] : null;
+        const lastLoc = a ? [...(a.pings || [])].reverse().find((p) => p.loc) : null;
+        let status = 'out';
+        if (a?.checkOut) status = 'done';
+        else if (a?.checkIn) {
+          if (onBreak(a)) status = (a.breaks || []).find((b) => !b.end)?.kind === 'travel' ? 'moving' : 'break';
+          else if (!last || now - new Date(last.at).getTime() > (rule.ping * 2 + 1) * 60000) status = 'offline';
+          else status = last.s === 'idle' ? 'idle' : last.s === 'locked' ? 'locked' : 'active';
+        }
+        const stats = a ? dayStats(a, rule, new Date(), work.get(email) || 0) : null;
+        const quiet = a?.checkIn && !a.checkOut && now - Math.max(new Date(a.checkIn).getTime(), new Date(lastW.get(email) || 0).getTime()) > rule.quietHours * 3600000;
+        return {
+          _id: u._id,
+          name: u.name,
+          photo: u.photo || '',
+          status,
+          checkIn: a?.checkIn || null,
+          checkOut: a?.checkOut || null,
+          lastSeen: last?.at || null,
+          away: lastLoc ? !!lastLoc.far : null,
+          awayBy: lastLoc?.d ?? null,
+          stats,
+          quiet: !!quiet,
+          openFlags: (a?.flags || []).filter((f) => ['open', 'explained'].includes(f.status)).length,
+        };
+      }),
+    });
+  })
+);
+
+// a "show your face" check now, for one person (or everyone checked in)
+router.post(
+  '/presence',
+  ah(async (req, res) => {
+    const day = today();
+    const rule = await attendanceRules();
+    const filter = { day, checkIn: { $ne: null }, checkOut: null };
+    if (req.body?.user && req.body.user !== 'all') filter.user = checkId(req.body.user);
+    const rows = await Attendance.find(filter);
+    for (const a of rows) {
+      if ((a.checks || []).some((c) => !c.answered && new Date(c.ask) <= new Date() && Date.now() - new Date(c.ask).getTime() < rule.answerIn * 60000)) continue; // one is open already
+      a.checks.push({ ask: new Date(), by: 'manager' });
+      await a.save();
+    }
+    res.json({ asked: rows.length });
+  })
+);
+
+// HR decides the day: full / half / absent (payroll follows it); empty = back to normal (present when checked in)
+router.post(
+  '/attendance/:id/result',
+  ah(async (req, res) => {
+    const a = await Attendance.findById(checkId(req.params.id));
+    if (!a) throw fail(404, 'Not found');
+    const final = ['full', 'half', 'absent'].includes(req.body?.final) ? req.body.final : '';
+    const rule = await attendanceRules();
+    const u = await User.findById(a.user).select('email').lean();
+    const work = (await workCounts(a.day)).get(String(u?.email || '').toLowerCase()) || 0;
+    a.result = { suggested: dayStats(a.toObject(), rule, new Date(), work).suggested, final, by: req.user, at: new Date() };
+    await a.save();
+    res.json(a.toObject());
+  })
+);
+
+// a month of everyone: hours, active time, flags, work done — the report card
+router.get(
+  '/report-card',
+  ah(async (req, res) => {
+    const month = isMonth(req.query.month) ? req.query.month : today().slice(0, 7);
+    const rule = await attendanceRules();
+    const [list, rows, events] = await Promise.all([
+      employees({ active: true }),
+      Attendance.find({ day: { $gte: `${month}-01`, $lte: `${month}-31` } }).lean(),
+      WorkEvent.aggregate([{ $match: { day: { $gte: `${month}-01`, $lte: `${month}-31` } } }, { $group: { _id: { e: '$email', d: '$day' }, n: { $sum: 1 } } }]),
+    ]);
+    const work = new Map(events.map((e) => [`${e._id.e}|${e._id.d}`, e.n]));
+    res.json({
+      month,
+      people: list.map((u) => {
+        const email = String(u.email || '').toLowerCase();
+        const mine = rows.filter((a) => String(a.user) === String(u._id) && a.checkIn);
+        const t = { untracked: 0, days: mine.length, checkedIn: 0, active: 0, idle: 0, offline: 0, breaks: 0, work: 0, flags: 0, rejected: 0, missedChecks: 0, outside: 0, late: 0, full: 0, half: 0, absent: 0 };
+        for (const a of mine) {
+          const st = dayStats(a, rule, new Date(), work.get(`${email}|${a.day}`) || 0);
+          if (!st.tracked) {
+            t.untracked = (t.untracked || 0) + 1; // old check-in button days: present, no activity data
+            t[a.result?.final || 'full']++;
+            continue;
+          }
+          t.checkedIn += st.checkedIn;
+          t.active += st.active + st.unknown;
+          t.idle += st.idle + st.locked;
+          t.offline += st.offline;
+          t.breaks += st.breaks;
+          t.work += st.work;
+          t.flags += (a.flags || []).length;
+          t.rejected += (a.flags || []).filter((f) => f.status === 'rejected').length;
+          t.missedChecks += (a.flags || []).filter((f) => f.code === 'missed_check').length;
+          t.outside += a.proof?.in?.usual === false ? 1 : 0;
+          t.late += (a.flags || []).some((f) => f.code === 'late') ? 1 : 0;
+          const r = a.result?.final || st.suggested;
+          t[r] = (t[r] || 0) + 1;
+        }
+        return { _id: u._id, name: u.name, photo: u.photo || '', ...t, activePct: t.checkedIn ? Math.round((t.active / Math.max(1, t.checkedIn - t.breaks)) * 100) : 0 };
+      }),
+    });
+  })
+);
+
+// working hours and how strict the location check is
+router.get('/attendance-rules', ah(async (_req, res) => res.json(await attendanceRules())));
+router.put(
+  '/attendance-rules',
+  ah(async (req, res) => {
+    const b = req.body || {};
+    const hhmm = (v, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')) ? String(v) : d);
+    const n = (v, d, lo, hi) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : d);
+    const cur = await attendanceRules();
+    const next = {
+      start: hhmm(b.start, cur.start),
+      end: hhmm(b.end, cur.end),
+      grace: n(b.grace, cur.grace, 0, 180),
+      radius: n(b.radius, cur.radius, 100, 5000),
+      ipFar: n(b.ipFar, cur.ipFar, 20, 2000),
+      checks: n(b.checks, cur.checks, 0, 6),
+      answerIn: n(b.answerIn, cur.answerIn, 2, 30),
+      idleAsk: n(b.idleAsk, cur.idleAsk, 5, 120),
+      fullHours: n(b.fullHours, cur.fullHours, 1, 12),
+      halfHours: n(b.halfHours, cur.halfHours, 1, 12),
+      quietHours: n(b.quietHours, cur.quietHours, 1, 8),
+      ping: cur.ping,
+      locEvery: cur.locEvery,
+    };
+    if (next.end <= next.start) throw fail(400, 'Work must end after it starts');
+    await setSetting('attendanceRules', next);
+    res.json({ ...RULE_DEFAULTS, ...next });
   })
 );
 
