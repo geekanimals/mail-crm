@@ -233,11 +233,15 @@ export const workSpot = (a) => {
 };
 /** minutes of break taken on the day (travel to a new place is not a break); an open break counts up to now */
 export function breakUsed(a, now = new Date()) {
+  return Math.floor(breakUsedMs(a, now) / 60000);
+}
+/** break time so far today in ms (travel between places is not a break) */
+export function breakUsedMs(a, now = new Date()) {
   const end = a?.checkOut ? new Date(a.checkOut).getTime() : now.getTime();
   const ms = (a?.breaks || [])
     .filter((b) => b.kind !== 'travel')
     .reduce((n, b) => n + Math.max(0, Math.min(b.end ? new Date(b.end).getTime() : end, end) - new Date(b.start).getTime()), 0);
-  return Math.floor(ms / 60000);
+  return ms;
 }
 /** break over the day's limit: one flag a day, its text kept up to date while HR has not looked at it yet */
 export function breakFlags(a, rule, now = new Date()) {

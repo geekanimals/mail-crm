@@ -714,7 +714,7 @@ function unlockSound() {
     /* no sound */
   }
 }
-function beep(times = 3) {
+function beep(times = 3, loud = false) {
   try {
     const ctx = soundCtx || new (window.AudioContext || window.webkitAudioContext)();
     soundCtx = ctx;
@@ -722,47 +722,80 @@ function beep(times = 3) {
     for (let i = 0; i < times; i++) {
       const o = ctx.createOscillator();
       const g = ctx.createGain();
-      o.frequency.value = 880;
-      g.gain.value = 0.25;
+      o.type = loud ? 'square' : 'sine';
+      o.frequency.value = loud ? (i % 2 ? 1320 : 990) : 880;
+      g.gain.value = loud ? 0.9 : 0.25;
       o.connect(g).connect(ctx.destination);
-      o.start(ctx.currentTime + i * 0.5);
-      o.stop(ctx.currentTime + i * 0.5 + 0.3);
+      o.start(ctx.currentTime + i * 0.45);
+      o.stop(ctx.currentTime + i * 0.45 + 0.32);
     }
   } catch {
     /* no sound */
   }
 }
 
-/** "Break used 32 of 45 min" — counts on while a break is open; past the limit it beeps every minute until the break ends */
-function BreakUsed({ t }) {
+const mmss = (sec) => {
+  const s = Math.abs(Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+/** break time: while a break is open, a live countdown of what is left today ("Break left 12:34");
+ *  5 min before the end it beeps loudly (and shows a notification); past the limit it beeps loudly every minute until the break ends */
+function BreakUsed({ t, big = false }) {
   const [, tick] = useState(0);
-  // the server's minutes, and when they came — counted on from there
-  const since = useRef({ at: Date.now(), used: t.breakUsed, key: '' });
-  const key = `${t.breakUsed}|${t.onBreak}`;
-  if (since.current.key !== key) since.current = { at: Date.now(), used: t.breakUsed, key };
+  const base = t.breakUsedSec ?? t.breakUsed * 60;
+  // the server's seconds, and when they came — counted on from there
+  const since = useRef({ at: Date.now(), used: base, key: '' });
+  const key = `${base}|${t.onBreak}`;
+  if (since.current.key !== key) since.current = { at: Date.now(), used: base, key };
   const real = t.onBreak && t.breakKind !== 'travel';
   useEffect(() => {
     if (!real) return undefined;
-    const iv = setInterval(() => tick((n) => n + 1), 15000);
+    const iv = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(iv);
   }, [real]);
-  const used = since.current.used + (real ? Math.floor((Date.now() - since.current.at) / 60000) : 0);
+  const usedSec = since.current.used + (real ? (Date.now() - since.current.at) / 1000 : 0);
+  const used = Math.floor(usedSec / 60);
+  const leftSec = t.breakMax * 60 - usedSec;
   const over = used - t.breakMax;
   const lastBeep = useRef(0);
+  const warned = useRef(false);
   const told = useRef(false);
   useEffect(() => {
-    if (!real || over <= 0 || Date.now() - lastBeep.current < 60000) return;
-    lastBeep.current = Date.now();
-    beep(3);
-    if (!told.current) {
-      told.current = true;
+    if (!real) return;
+    const note = (title, body) => {
       try {
-        if (Notification?.permission === 'granted') new Notification('Geek: break time is over', { body: `Your break today is ${used} min — the limit is ${t.breakMax} min. End the break and get back to work.`, requireInteraction: true });
+        if (Notification?.permission === 'granted') new Notification(title, { body, requireInteraction: true });
       } catch {
         /* no notifications */
       }
+    };
+    // 5 minutes left: one loud warning
+    if (leftSec > 0 && leftSec <= 300 && !warned.current) {
+      warned.current = true;
+      beep(6, true);
+      note('Geek: 5 minutes of break left', `Your break ends in ${mmss(leftSec)}. Please get back to work on time.`);
+    }
+    // over the limit: loud beeps every minute
+    if (leftSec <= 0 && Date.now() - lastBeep.current >= 60000) {
+      lastBeep.current = Date.now();
+      beep(8, true);
+      if (!told.current) {
+        told.current = true;
+        note('Geek: break time is over', `Your break today is ${used} min — the limit is ${t.breakMax} min. End the break and get back to work.`);
+      }
     }
   });
+  const cls = leftSec <= 0 ? 'over' : leftSec <= 300 ? 'near' : '';
+  if (real) {
+    return (
+      <span className={`wp-brktimer ${big ? 'big' : ''} ${cls}`} role="timer" aria-live="off">
+        <span>{leftSec > 0 ? 'Break left' : 'Break over by'}</span>
+        <b>{mmss(leftSec)}</b>
+        <small>{leftSec > 0 ? '' : 'HR is told · '}{used} of {t.breakMax} min used today</small>
+      </span>
+    );
+  }
   return (
     <small className={`wp-brkused ${over > 0 ? 'over' : over > -5 ? 'near' : ''}`}>
       Break used <b>{used}</b> of {t.breakMax} min{over > 0 ? ` — ${over} min over, HR is told` : ''}
@@ -1153,7 +1186,7 @@ export function Tracker({ compact = false }) {
         <span className="wp-dot" />
         <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving to a new place' : 'On a break') : 'Work tracking on'}</b>
         <small>Keep this portal open in a tab while you work.</small>
-        {t.breakMax > 0 && <BreakUsed t={t} />}
+        {t.breakMax > 0 && <BreakUsed t={t} big />}
         <div className="em-row">
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {typeof Notification !== 'undefined' && Notification.permission === 'default' && <button className="pt-btn" onClick={() => Notification.requestPermission().then(() => setT({ ...t }))}><LuBell /> Allow alerts</button>}
@@ -1184,6 +1217,8 @@ body:has(.wp-float) { padding-bottom: 76px; } /* the page can scroll clear of th
 .wp-float.brk { border-color: rgba(245,158,11,.4); background: rgba(255,251,235,.95); }
 .wp-float.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
 .wp-float .wp-brkused { background: rgba(15,23,42,.05); }
+.wp-float .wp-brktimer { flex-direction: row; align-items: baseline; gap: 6px; padding: 4px 12px; }
+.wp-float .wp-brktimer b { font-size: 16px; }
 @media (max-width: 700px) { .wp-float { left: 12px; right: 12px; bottom: 12px; } }
 `;
 
@@ -1218,6 +1253,14 @@ export const wpCss = `
 .wp-brkused { padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.55); color: #44403c !important; }
 .wp-brkused.near { background: rgba(245,158,11,.18); color: #92400e !important; }
 .wp-brkused.over { background: rgba(220,38,38,.14); color: #b91c1c !important; font-weight: 600; }
+.wp-brktimer { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 14px; border-radius: 12px; background: rgba(255,255,255,.7); color: #1c1917 !important; font-size: 13px; line-height: 1.25; }
+.wp-brktimer b { font-variant-numeric: tabular-nums; font-size: 18px; letter-spacing: .5px; }
+.wp-brktimer small { font-size: 11px; opacity: .7; }
+.wp-brktimer.big { padding: 10px 18px; }
+.wp-brktimer.big b { font-size: 28px; }
+.wp-brktimer.near { background: #fef3c7; color: #92400e !important; }
+.wp-brktimer.over { background: #fee2e2; color: #b91c1c !important; animation: wp-blink 1s steps(2) infinite; }
+@keyframes wp-blink { 50% { box-shadow: 0 0 0 3px rgba(220,38,38,.35); } }
 .wp-modal { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px; background: rgba(20,14,10,.45); }
 .wp-modal .pt-card { width: min(460px, 100%); background: #fffaf6 !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: 0 24px 60px rgba(20,14,10,.25); }
 .wp-modal .pt-card .pt-muted { color: #57534e; }

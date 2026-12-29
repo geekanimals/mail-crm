@@ -10,7 +10,7 @@ import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
 import { closeDataIssue, reportDataIssue } from '../ops.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -197,6 +197,7 @@ const tracking = (a, rule) => ({
   checkedOut: !!a?.checkOut,
   onBreak: a ? onBreak(a) : false,
   breakKind: a ? (a.breaks || []).find((b) => !b.end)?.kind || '' : '',
+  breakUsedSec: a ? Math.floor(breakUsedMs(a) / 1000) : 0, // seconds, for the break countdown
   breakUsed: a ? breakUsed(a) : 0, // minutes so far today (the portal counts on from here while a break is open)
   breakMax: rule.breakMax || 0,
   check: a && !a.checkOut ? dueCheck(a, rule) : null,
