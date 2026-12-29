@@ -665,8 +665,22 @@ export async function handleMessage(client, m) {
   let log = null;
   const refs = [...ids(header(m.headers, 'in-reply-to')), ...ids(header(m.headers, 'references'))];
   if (refs.length) log = await EmailLog.findOne({ messageId: { $in: refs } }).sort({ sentAt: -1 });
-  const contact = log ? await Contact.findById(log.contact) : await Contact.findOne({ email: from });
+  let contact = log ? await Contact.findById(log.contact) : await Contact.findOne({ email: from });
   if (!contact) return newPersonOfALead(m, { from, subject, source }); // a new email from someone of a company we emailed
+  // someone else answered on this thread (a colleague they brought in): the reply, its phone number and any meeting in it
+  // are that person's, not the lead's who started the thread
+  let threadOwner = null;
+  if (log && from !== String(contact.email || '').toLowerCase()) {
+    let sender = await Contact.findOne({ email: from });
+    if (!sender) {
+      await saveReferrals(contact, referralCandidates(contact, { from, fromName: env.from?.[0]?.name }), { ccCheck: isCcAddress, quote: subject }).catch((e) => console.error('[referrals]', e.message));
+      sender = await Contact.findOne({ email: from });
+    }
+    if (sender) {
+      threadOwner = contact;
+      contact = sender;
+    }
+  }
   if (!log) {
     log = await EmailLog.findOne({ contact: contact._id, status: 'sent' }).sort({ sentAt: -1 });
     if (!log && contact.status !== 'contacted') return newPersonOfALead(m, { from, subject, source }); // we never emailed them: maybe a colleague of a lead
@@ -693,7 +707,17 @@ export async function handleMessage(client, m) {
     await markUnsubscribed(contact);
     return true;
   }
-  const enrollment = log?.enrollment ? await Enrollment.findById(log.enrollment) : null;
+  const enrollment = log?.enrollment && !threadOwner ? await Enrollment.findById(log.enrollment) : null;
+  if (threadOwner) {
+    // the lead's own follow-ups stop too: their colleague is answering now
+    if (log?.enrollment) await Enrollment.updateOne({ _id: log.enrollment, status: 'active' }, { $set: { status: 'replied', repliedAfterStep: log.step } });
+    await stopAll(threadOwner._id, 'replied');
+  }
+  // their real name, when the CRM only had one made from the address ("Community" -> "Khadeeja Zuhaira")
+  if (madeUpName(contact)) {
+    const real = [env.from?.[0]?.name, nameInSignature(parsed.text || '', contact.company)].find((x) => personLike(x, contact.company));
+    if (real) await Contact.updateOne({ _id: contact._id }, { $set: { name: String(real).trim() } });
+  }
   // read what they wrote: "not interested" / "after March" / "on leave" wait for a person in Needs you; the rest is a normal reply
   const verdict = classifyReply(said, at);
   // follow-ups stop at once (safety); the company only moves after a person decides in Needs you
@@ -799,6 +823,46 @@ async function newPersonOfALead(m, { from, subject, source }) {
   await saveReferrals(lead, people, { ccCheck: isCcAddress, quote: [subject, said].filter(Boolean).join(' · ').slice(0, 1500) }).catch((e) => console.error('[referrals]', e.message));
   return false;
 }
+/** once: a reply whose sender is another person of the same company in the CRM was saved on the lead who started the
+ *  thread. It moves to the sender (with the phone number found in it, and their real name if the CRM only had one made from
+ *  the address). Stages and Needs you are not touched. */
+export async function refileReplies() {
+  let moved = 0;
+  const phonesMod = await import('./phones.js');
+  for (const r of await Reply.find({ isAutoReply: { $ne: true }, from: { $exists: true, $ne: '' } }).lean()) {
+    const owner = await Contact.findById(r.contact);
+    const from = String(r.from || '').toLowerCase();
+    if (!owner || !from || from === String(owner.email || '').toLowerCase()) continue;
+    const sender = await Contact.findOne({ email: from });
+    if (!sender || !owner.companyId || String(sender.companyId) !== String(owner.companyId)) continue;
+    await Reply.updateOne({ _id: r._id }, { $set: { contact: sender._id } });
+    const at = r.receivedAt || r.createdAt || new Date();
+    const set = {};
+    if (!['unsubscribed', 'bounced'].includes(sender.status)) set.status = 'replied';
+    if (!sender.repliedAt || new Date(sender.repliedAt) < new Date(at)) set.repliedAt = at;
+    if (madeUpName(sender)) {
+      const real = nameInSignature(r.snippet || '', sender.company);
+      if (personLike(real, sender.company)) set.name = real;
+    }
+    if (Object.keys(set).length) await Contact.updateOne({ _id: sender._id }, { $set: set });
+    // the phone numbers of this reply: on the sender; off the lead when the lead got them from this email only
+    const nums = phonesMod.phonesIn ? phonesMod.phonesIn(r.snippet || '') : [];
+    if (nums.length) {
+      await phonesMod.addPhonesFromEmail(sender._id, r.snippet || '', { at });
+      const digits = (x) => String(x).replace(/\D/g, '').slice(-10);
+      const keep = (owner.phones || []).filter((p) => !(p.source === 'email' && nums.some((n) => digits(n) === digits(p.number))));
+      if (keep.length !== (owner.phones || []).length) {
+        const upd = { phones: keep };
+        if (owner.phone && nums.some((n) => digits(n) === digits(owner.phone))) upd.phone = keep[0]?.number || '';
+        await Contact.updateOne({ _id: owner._id }, { $set: upd });
+      }
+    }
+    // the lead keeps "replied" only if they have a reply of their own
+    if (owner.status === 'replied' && !(await Reply.exists({ contact: owner._id, isAutoReply: { $ne: true } }))) await Contact.updateOne({ _id: owner._id }, { $set: { status: 'contacted' } });
+    moved++;
+  }
+  return { moved };
+}
 /** once: replies saved before the signature fix may name people that were missed; they join their company now (Needs you asks) */
 export async function rescanReferrals() {
   let found = 0;
@@ -820,10 +884,52 @@ const nameFromEmail = (e) => {
   if (/^(support|info|hello|contact|sales|marketing|team|admin|office|hr|care)$/i.test(local)) return '';
   return local.split(/[._-]+/).map((w) => w.replace(/\d+$/, '')).filter((w) => /^[a-z]+$/i.test(w)).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
 };
+// words that are a team / inbox, never a person's name ("Community", "Partnerships", "Marketing Team")
+const NOT_A_NAME = /^(community|partnerships?|partner|collab(?:oration)?s?|brand|brands|marketing|media|social|pr|press|team|support|info|hello|contact|sales|admin|office|hr|care|growth|business|influencers?|creators?|digital|content|accounts?|finance|ops|operations|careers|jobs|enquiry|enquiries|help|founders?|ceo|management|trainee|executive|manager|head|lead|intern|director|associate|image|email|phone|website|mobile|tel|www|https?)$/i;
+/** "Khadeeja Zuhaira" yes; "Community", "Salad Days Team", "Marketing" no */
+export function personLike(name, company = '') {
+  const n = String(name || '').replace(/["'()[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!n || n.length > 60 || /[@\d/:]/.test(n)) return false;
+  const words = n.split(' ');
+  if (words.length < 1 || words.length > 4) return false;
+  if (!words.every((w) => /^[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F.'-]*$/.test(w))) return false;
+  if (words.some((w) => NOT_A_NAME.test(w.replace(/\.$/, '')))) return false;
+  const co = String(company || '').toLowerCase().replace(/[^a-z ]/g, '').trim();
+  if (co && n.toLowerCase() === co) return false;
+  return words.length >= 2 || words[0].length >= 3;
+}
+/** a name was made from the email address (or there is none): a better one may replace it */
+export const madeUpName = (c) => !c?.name || c.name.trim().toLowerCase() === nameFromEmail(String(c.email || '')).toLowerCase() || !personLike(c.name, c.company);
+const esc2 = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** the name written right before / after an address: "Khadeeja Zuhaira <k@x.com>", "@Khadeeja Zuhaira (k@x.com)", "k@x.com (Khadeeja)" */
+export function nameNear(text, email) {
+  const t = String(text || '').replace(/\r/g, '');
+  const at = t.toLowerCase().indexOf(String(email).toLowerCase());
+  if (at < 0) return '';
+  const before = t.slice(Math.max(0, at - 80), at).match(/(?:^|[\s,;:(@])@?([A-Z][A-Za-z.'-]*(?:[ \t]+[A-Z][A-Za-z.'-]*){0,3})[ \t]*[<(\[][ \t]*(?:mailto:)?$/);
+  const lead = /^(?:(?:adding|add|added|looping|loop|including|include|cc|cc'ing|ccing|copying|meet|contact|connect|please|pls|kindly|reach|write|email|mail|ask|dear|hi|hello|with|and|to|my|our|colleague|colleagues)\s+)+/i;
+  const nm = before ? before[1].replace(lead, '').trim() : '';
+  if (nm && personLike(nm)) return nm;
+  const after = t.slice(at + email.length, at + email.length + 60).match(/^[ \t]*[>)\]]?[ \t]*\(([A-Z][A-Za-z.'-]*(?:[ \t]+[A-Z][A-Za-z.'-]*){0,3})\)/);
+  if (after && personLike(after[1])) return after[1].trim();
+  return '';
+}
+/** the sender's name in their signature: after the sign-off ("Warmly,"), a name line or a Gmail picture's name ([image: Khadeeja Zuhaira]) */
+export function nameInSignature(text, company = '') {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const i = lines.findIndex((l, n) => n > 0 && SIGN_OFF.test(l));
+  if (i < 0) return '';
+  for (const l of lines.slice(i + 1, i + 5)) {
+    for (const m of l.matchAll(/\[image:\s*([^\]]+)\]/gi)) if (personLike(m[1], company)) return m[1].trim();
+    const plain = l.replace(/\[image:[^\]]*\]/gi, '').replace(/<[^>]*>/g, '').trim();
+    if (plain && personLike(plain, company)) return plain;
+  }
+  return '';
+}
 /** the reply without the sender's signature (their own other addresses live there, e.g. "E. marketing2@brand.com") */
 // only a sign-off line on its own starts the signature ("Thanks,", "Best regards", "Thanks & Regards"),
 // never a sentence like "Thanks for reaching out, please write to amit@brand.com"
-export const SIGN_OFF = /^\s*(?:-{2,}\s*$|(?:many\s+|warm(?:est)?\s+|kind\s+|best\s+)?(?:thanks|thank\s+you|thanking\s+you|regards|regds|rgds|best|cheers|sincerely|yours\s+(?:truly|sincerely|faithfully)|warm\s+wishes)(?:\s*(?:&|and)\s*(?:best\s+|warm\s+|kind\s+)?regards)?\s*[,.!]*\s*$)/i;
+export const SIGN_OFF = /^\s*(?:-{2,}\s*$|(?:many\s+|warm(?:est)?\s+|kind\s+|best\s+)?(?:thanks|thank\s+you|thanking\s+you|regards|regds|rgds|best|cheers|sincerely|yours\s+(?:truly|sincerely|faithfully)|warm\s+wishes|warmly|best\s+wishes|with\s+regards)(?:\s*(?:&|and)\s*(?:best\s+|warm\s+|kind\s+)?regards)?\s*[,.!]*\s*$)/i;
 const withoutSignature = (text = '') => {
   const lines = String(text).replace(/\r/g, '').split('\n');
   const i = lines.findIndex((l, n) => n > 0 && SIGN_OFF.test(l));
@@ -842,11 +948,13 @@ export function referralCandidates(contact, { from = '', fromName = '', cc = [],
     // the same person on another address (their first name is in it, e.g. garima -> imgarimasingh41@gmail.com)
     const first = String(contact.name || '').trim().split(/\s+/)[0].toLowerCase();
     if (first.length >= 3 && local.toLowerCase().includes(first)) return;
-    out.set(e, { email: e, name: String(name || '').replace(/["']/g, '').trim() || nameFromEmail(e), how });
+    const given = String(name || '').replace(/["']/g, '').trim();
+    out.set(e, { email: e, name: personLike(given, contact.company) ? given : nameFromEmail(e), how });
   };
   if (from) add(from, fromName, 'replied for them');
   for (const c of cc) add(c?.address || c, c?.name, 'copied into their reply');
-  for (const e of withoutSignature(text).match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []) add(e, '', 'named in their reply');
+  const body = withoutSignature(text);
+  for (const e of body.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []) add(e, nameNear(body, e), 'named in their reply');
   return [...out.values()];
 }
 /** add them to the referrer's company (or link an existing contact to it); never put in automatic emails */
@@ -861,6 +969,7 @@ export async function saveReferrals(contact, people, { ccCheck, quote = '' } = {
       if (!existing.fromReply && existing.status === 'new') set.fromReply = true; // a referral is never auto-emailed (the admin decides in Needs you)
       if (!existing.companyId && contact.companyId) Object.assign(set, { companyId: contact.companyId, company: contact.company || existing.company });
       if (!existing.referredBy) set.referredBy = by;
+      if (madeUpName(existing) && personLike(p.name, existing.company) && p.name !== nameFromEmail(p.email)) set.name = p.name;
       if (Object.keys(set).length) await Contact.updateOne({ _id: existing._id }, { $set: set });
       // already in the CRM but never emailed: the admin decides in Needs you too
       if (existing.status === 'new' && !(await EmailLog.exists({ contact: existing._id }))) {
@@ -952,6 +1061,11 @@ export function startWorker() {
       if (!(await getSetting('followup_columns_2026_12_22', false))) {
         console.log('[follow-ups] own follow-ups taken from the sheet columns:', await followUpsFromColumns());
         await setSetting('followup_columns_2026_12_22', true);
+      }
+      // replies a colleague sent on a lead's thread were saved on the lead: they (and the phone number in them) go to the sender
+      if (!(await getSetting('reply_owner_fix_2026_12_29', false))) {
+        console.log('[replies] filed under the person who sent them:', await refileReplies());
+        await setSetting('reply_owner_fix_2026_12_29', true);
       }
       if ((await getSetting('referral_actions_v', 0)) < 2) {
         console.log('[referrals] questions made for earlier referrals:', await backfillReferrals());

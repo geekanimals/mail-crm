@@ -337,6 +337,8 @@ export async function onReply(contact, verdict, { reply, quote, at }) {
       suggestion: { type: 'hot', check: Boolean(verdict.check), note: target === 'opportunity' && !parked ? 'Replied again: suggested Opportunity' : 'Suggested: Hot lead (the meeting task goes to its owner)' },
     });
     await notify('action', fresh, { text: `Replied: ${String(quote || '').slice(0, 140)}` });
+    // an interested reply moves the company forward by itself (only ever forward; Undo stays in Needs you)
+    if (!verdict.check) return decide(a, { choice: 'hot' }, AUTO_BY).catch((e) => (console.error('[reply auto]', e.message), a));
     return a;
   }
   const a = await Action.create({
@@ -353,7 +355,22 @@ export async function onReply(contact, verdict, { reply, quote, at }) {
 }
 
 /** a meeting found in an email (text or invite) or the calendar: suggest it, or update the suggestion / meeting already there */
-export async function suggestMeeting({ contact, company, at, timeKnown = true, source, quote = '', reply, calendarUid, title, cancelled = false, emailAt }) {
+/** the meeting found is set by itself when its time is clear (the team works from Gmail; Needs you keeps the record, with Undo) */
+const AUTO_BY = 'CRM (automatic)';
+async function autoSet(a, timeKnown) {
+  if (!a || a.status !== 'open' || a.kind !== 'meeting' || a.decision?.meetingId || !timeKnown || a.suggestion?.check) return a;
+  try {
+    return await decide(a, { choice: 'set' }, AUTO_BY);
+  } catch (e) {
+    console.error('[meeting auto]', e.message);
+    return a;
+  }
+}
+export async function suggestMeeting(args) {
+  const a = await suggestMeetingAsk(args);
+  return autoSet(a, args.timeKnown !== false);
+}
+async function suggestMeetingAsk({ contact, company, at, timeKnown = true, source, quote = '', reply, calendarUid, title, cancelled = false, emailAt, strong = source === 'calendar' || source === 'invite', primary = true }) {
   const companyId = company || contact?.companyId;
   if (!companyId || !at) return null;
   const near = (a, b) => Math.abs(new Date(a) - new Date(b)) <= 30 * 60000;
@@ -394,16 +411,23 @@ export async function suggestMeeting({ contact, company, at, timeKnown = true, s
     const s = open.suggestion;
     const sources = [...new Set([...(s.sources || []), source])];
     let note = s.note || '';
+    let known = timeKnown;
     if (s.date && !near(s.date, at)) {
       if (source === 'calendar') {
         note = `Email said ${fmt(s.date)}, calendar says ${fmt(at)}. Using the calendar time.`;
         s.date = at;
-      } else if (!(s.sources || []).includes('calendar')) {
-        note = `Two times found: ${fmt(s.date)} and ${fmt(at)}. Check the time.`;
+      } else if ((s.sources || []).includes('calendar') || (s.strong && !strong)) {
+        // a time that was set for sure (calendar, invite, "scheduled … link below") is not overwritten by a later passing mention
+        note = `Kept ${fmt(s.date)}; a later email mentioned ${fmt(at)}.`;
+        known = !s.check;
+      } else {
+        note = `Two times found: ${fmt(s.date)} and ${fmt(at)}. Using the newer one.`;
         s.date = at;
       }
     } else if (s.date && near(s.date, at) && sources.length > 1) note = 'Email and calendar agree.';
-    open.suggestion = { ...(s.toObject ? s.toObject() : s), sources, note, check: sources.length === 1 && sources[0] === 'email' && !timeKnown, date: s.date || at };
+    open.suggestion = { ...(s.toObject ? s.toObject() : s), sources, note, strong: Boolean(s.strong || strong), check: !known && !(s.strong || strong), date: s.date || at };
+    // the meeting is with the person it was set with (the one the email was written to)
+    if (contact?._id && primary && (strong || !s.strong)) open.contact = contact._id;
     if (calendarUid) open.decision = { ...(open.decision || {}), calendarUid };
     if (quote && !open.quote) open.quote = quote;
     await open.save();
@@ -417,7 +441,7 @@ export async function suggestMeeting({ contact, company, at, timeKnown = true, s
     reply: reply?._id,
     emailAt: emailAt || reply?.receivedAt || undefined,
     quote: String(quote || title || '').slice(0, 2000),
-    suggestion: { type: 'meeting', date: at, sources: [source], check: source === 'email' && !timeKnown, note: source === 'email' && !timeKnown ? 'No time in the email: check the time.' : '' },
+    suggestion: { type: 'meeting', date: at, sources: [source], strong: Boolean(strong), check: source === 'email' && !timeKnown, note: source === 'email' && !timeKnown ? 'No time in the email: check the time.' : '' },
     assignees: owner ? [owner] : [],
     decision: calendarUid ? { calendarUid } : undefined,
   });
@@ -805,11 +829,55 @@ async function closeNoReply() {
 }
 
 /* ---------------- after a meeting: "How was the meeting?" ---------------- */
+/** a meeting is over: the company is an Opportunity (only ever forward), and the meeting is marked done */
+export async function toOpportunity(companyId, by = AUTO_BY) {
+  const c = companyId ? await Company.findById(companyId) : null;
+  if (!c || ['opportunity', 'account', 'old_client'].includes(c.stage)) return null;
+  const from = c.stage;
+  c.stage = 'opportunity';
+  await c.save();
+  await stageChanged(c, from, 'opportunity');
+  await notify('action', null, { text: `${c.name}: meeting done, moved to Opportunity (${by})` }).catch(() => {});
+  return { from, to: 'opportunity' };
+}
+/** an email says the meeting took place ("thanks for the call today"): that meeting is done, the company is an Opportunity */
+export async function meetingHappened(contact, at, quote = '') {
+  const companyId = contact?.companyId;
+  if (!companyId) return null;
+  const DAYMS = 86400000;
+  let m = await Meeting.findOne({ company: companyId, status: { $in: ['set', 'done'] }, at: { $gte: new Date(at - 3 * DAYMS), $lte: new Date(+at + 3600000) } }).sort({ at: -1 });
+  if (!m) {
+    // not set yet: the meeting found earlier (open in Needs you) is set now, for the time it was found, else today
+    const open = await Action.findOne({ kind: 'meeting', company: companyId, status: 'open', 'decision.meetingId': { $exists: false } }).sort({ createdAt: -1 });
+    const when = open?.suggestion?.date && new Date(open.suggestion.date) <= at && new Date(open.suggestion.date) >= new Date(at - 3 * DAYMS) ? new Date(open.suggestion.date) : at;
+    if (open) await decide(open, { choice: 'set', at: when }, AUTO_BY).catch(() => {});
+    m = (await Meeting.findOne({ company: companyId, status: 'set' }).sort({ createdAt: -1 })) || (await Meeting.create({ company: companyId, contact: contact._id, at: when, sources: ['email'], title: String(quote).slice(0, 200), by: AUTO_BY }));
+  }
+  const ask = !m.outcomeAsked;
+  if (m.status !== 'done' || ask) {
+    m.status = 'done';
+    m.outcomeAsked = true;
+    await m.save();
+  }
+  await toOpportunity(companyId); // after the meeting is saved: the Opportunity is the newer step
+  // "How was the meeting?" is still asked (deal / later / not interested), once
+  if (ask) {
+    if (!(await Action.exists({ kind: 'meeting_outcome', meeting: m._id, status: 'open' }))) {
+      const owner = await meetingOwner();
+      await Action.create({ kind: 'meeting_outcome', meeting: m._id, company: companyId, contact: m.contact || contact._id, quote: m.title || '', suggestion: { type: 'outcome', date: m.at }, assignees: owner ? [owner] : [] });
+    }
+  }
+  return m;
+}
+
 export async function askMeetingOutcomes() {
   const over = await Meeting.find({ status: 'set', outcomeAsked: false, at: { $lte: new Date(Date.now() - 2 * 3600000) } }).limit(50);
   for (const m of over) {
     m.outcomeAsked = true;
+    // the meeting time is over: done, and the company shows in Opportunity (if it did not happen, "How was the meeting?" puts it back)
+    m.status = 'done';
     await m.save();
+    await toOpportunity(m.company).catch((e) => console.error('[opportunity]', e.message));
     if (await Action.exists({ kind: 'meeting_outcome', meeting: m._id, status: 'open' })) continue;
     const owner = await meetingOwner();
     const contact = m.contact ? await Contact.findById(m.contact).lean() : null;
@@ -883,13 +951,17 @@ export async function checkSentFolder(client) {
       } catch {
         /* no text: the subject is enough */
       }
+      const firstTo = (env.to || []).map((a) => String(a.address || '').toLowerCase()).find((e) => people.some((p) => p.email === e)) || people[0].email;
       for (const p of people) {
         const twin = await EmailLog.exists({ contact: p._id, subject: env.subject || '', sentAt: { $gte: new Date(at - 10 * 60000), $lte: new Date(+at + 10 * 60000) } });
         if (twin) continue;
         try {
           const me = await ManualEmail.create({ contact: p._id, company: p.companyId, messageId: messageId || `uid-${m.uid}`, subject: env.subject || '', snippet, to: p.email, sentAt: at });
           await onManualEmail(p, me);
-          await readManualEmail(p, me, files);
+          await readManualEmail(p, me, files, { primary: p.email === firstTo });
+          // a referred person the team has now emailed by hand: the "Email them?" question is answered
+          const ref = await Action.findOne({ kind: 'referral', contact: p._id, status: 'open' });
+          if (ref) await decide(ref, { choice: 'by_hand' }, AUTO_BY).catch((e) => console.error('[referral by hand]', e.message));
           found++;
         } catch (e) {
           if (e?.code !== 11000) console.error('[sent]', e.message);
@@ -906,11 +978,20 @@ export async function checkSentFolder(client) {
 /** what a hand-written email says: a meeting (time / link) or an estimate / proposal -> a question in Needs you */
 const ESTIMATE_RX = /\b(estimates?|quotations?|quotes?|proposals?|pricing|rate ?cards?|commercials|costing|invoice)\b/i;
 const MEET_LINK = /(meet\.google\.com|zoom\.us\/j|teams\.microsoft\.com|teams\.live\.com)/i;
-export async function readManualEmail(contact, me, files = []) {
+// "Thank you for your time on the call today", "Great speaking with you", "As discussed on the call": the meeting happened
+export const MEETING_DONE_RX = /\b(thank(?:s| you)(?: so much| again)? for (?:your time|the (?:call|meeting|time|discussion)|(?:taking|joining) the (?:call|meeting)|connecting (?:today|earlier))|(?:great|nice|good|lovely|wonderful) (?:speaking|talking|connecting|meeting|chatting) (?:with|to) you|pleasure (?:speaking|talking|connecting|meeting) (?:with|to)? ?you|as discussed (?:on|in|during|over) (?:the|our|today'?s) (?:call|meeting)|(?:on|after) (?:the|our) call today|post our (?:call|meeting))/i;
+const SET_RX = /\b(scheduled|have set up|has been set|set up the (?:call|meeting)|calendar invite|invite (?:sent|shared)|meeting link|link below|joining link|booked|confirmed for)\b/i;
+export async function readManualEmail(contact, me, files = [], { primary = true } = {}) {
   const text = `${me.subject || ''}\n${me.snippet || ''}`;
-  const t = findMeetingTime(text, new Date(me.sentAt));
-  if (t && (MEET_LINK.test(text) || /\b(meeting|call|meet|zoom|discuss|connect|catch up)\b/i.test(text))) {
-    await suggestMeeting({ contact, at: t.at, timeKnown: t.timeKnown, source: 'email', quote: `Sent by hand: ${text}`.slice(0, 1500), emailAt: me.sentAt });
+  const fresh = String(me.snippet || '');
+  if (MEETING_DONE_RX.test(fresh)) {
+    if (primary) await meetingHappened(contact, new Date(me.sentAt), `Sent by hand: ${text}`.slice(0, 1500)).catch((e) => console.error('[meeting done]', e.message));
+  } else {
+    const t = findMeetingTime(text, new Date(me.sentAt));
+    if (primary && t && (MEET_LINK.test(text) || /\b(meeting|call|meet|zoom|discuss|connect|catch up)\b/i.test(text))) {
+      const strong = MEET_LINK.test(text) || SET_RX.test(fresh);
+      await suggestMeeting({ contact, at: t.at, timeKnown: t.timeKnown, source: 'email', quote: `Sent by hand: ${text}`.slice(0, 1500), emailAt: me.sentAt, strong, primary });
+    }
   }
   const estimateFile = files.find((f) => ESTIMATE_RX.test(f));
   if ((ESTIMATE_RX.test(me.subject || '') || estimateFile) && contact.companyId) {

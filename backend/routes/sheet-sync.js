@@ -273,7 +273,7 @@ async function tabRows(name) {
   if (name === 'Opportunity') {
     const rows = people.filter(isOpp).map((p) => {
       const c = co(p);
-      const m = ctx.meet.get(`p:${p._id}`) || ctx.meet.get(`c:${p.companyId}`) || null;
+      const m = ctx.meet.get(`p:${p._id}`) || ctx.meet.get(`c:${p.companyId}`) || ctx.meet.get(`any:${p.companyId}`) || null;
       return {
         id: `p:${p._id}`,
         sortKey: (m?.at && dayOf(m.at)) || leadDay(p) || '9',
@@ -297,7 +297,16 @@ async function steadyRows(rows, typed) {
   // new ones: by date, then the ones typed in the sheet in the order they were typed
   const rank = (r) => (typed.get(r.id) ? `1${typed.get(r.id)}` : `0${r.sortKey || '9'}`);
   const fresh = rows.filter((r) => !at.has(r.id)).sort((a, b) => rank(a).localeCompare(rank(b)) || a.id.localeCompare(b.id));
-  const all = [...old, ...fresh];
+  // someone new from a company already in the tab (a referral, a colleague) goes right under that company's people
+  const all = [...old];
+  const co = (r) => String(r.values?.Company || '').trim().toLowerCase();
+  for (const r of fresh) {
+    const k = co(r);
+    let i = -1;
+    if (k) for (let j = all.length - 1; j >= 0; j--) if (co(all[j]) === k) { i = j; break; }
+    if (i >= 0) all.splice(i + 1, 0, r);
+    else all.push(r);
+  }
   const ids = all.map((r) => r.id);
   if (!saved || ids.join() !== saved.join()) await setSetting(key, ids);
   return all.map((r, i) => ({ id: r.id, order: (i + 1) * 1000, values: { 'Sr. No': String(i + 1), ...r.values }, updatedAt: r.updatedAt }));

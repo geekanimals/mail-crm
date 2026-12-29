@@ -54,6 +54,7 @@ export async function statusContext(people) {
   for (const m of meetings) {
     const k = m.contact ? `p:${m.contact}` : `c:${m.company}`;
     if (!meet.has(k)) meet.set(k, m); // newest first
+    if (m.company && m.status !== 'cancelled' && !meet.has(`any:${m.company}`)) meet.set(`any:${m.company}`, m); // the company's newest meeting, whoever it is with
   }
   return {
     companies: new Map(companies.map((c) => [String(c._id), c])),
