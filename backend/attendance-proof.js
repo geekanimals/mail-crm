@@ -323,7 +323,13 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
   pings.forEach((p, i) => {
     const t = new Date(p.at).getTime();
     const next = i + 1 < pings.length ? new Date(pings[i + 1].at).getTime() : end;
-    const mins = Math.max(0, Math.min(per * 60000, next - t, end - t)) / 60000;
+    // one missed report between two Active reports (Chrome paused the background tab for a few minutes): still active.
+    // Longer gaps stay "portal closed".
+    const working = (x) => x && (x.s === 'active' || x.s === 'unknown'); // "unknown" = activity not readable, counted as working
+    const shortGap = working(p) && working(pings[i + 1]) && next - t <= (2 * per + 1) * 60000;
+    // the latest report keeps counting for one interval + 1 minute (a report can arrive a little late)
+    const cover = shortGap ? next - t : (per + (i + 1 === pings.length ? 1 : 0)) * 60000;
+    const mins = Math.max(0, Math.min(cover, next - t, end - t)) / 60000;
     covered += mins;
     if (p.s === 'active') stats.active += mins;
     else if (p.s === 'idle') stats.idle += mins;
