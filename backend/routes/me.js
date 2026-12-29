@@ -9,6 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
+import { closeDataIssue, reportDataIssue } from '../ops.js';
 import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck } from '../attendance-proof.js';
 
 const router = Router();
@@ -275,6 +276,32 @@ function silentGaps(list, a) {
   }
   return out;
 }
+
+// something on the employee's computer stops work tracking (camera / location / activity check blocked, or a browser that
+// cannot check activity): not a software bug, so it goes to HR's portal (Data issues) with how to fix it, and closes by
+// itself as soon as that thing works again on their computer
+const SETUP = {
+  activity: ['Activity check blocked in Chrome', 'Their activity shows as "not readable". Ask them to click the icon at the left of the address bar, set "Your device use" (idle detection) to Allow, then refresh the portal.'],
+  camera: ['Camera not working for the portal', 'Selfies (check-in and checks) cannot be taken. Ask them to allow the camera (icon at the left of the address bar → Camera → Allow) and close other apps using it (Zoom, Meet …).'],
+  location: ['Location blocked or switched off', 'Check-ins and location checks have no location. Ask them to allow Location for the site (icon at the left of the address bar), and turn on Location for Chrome in Windows (Settings › Privacy & security › Location) or Mac (System Settings › Privacy & Security › Location Services).'],
+  browser: ['Not using Chrome / Edge', 'Their browser cannot check activity — ask them to use Google Chrome for work.'],
+};
+router.post(
+  '/blocked',
+  ah(async (req, res) => {
+    const kind = Object.keys(SETUP).includes(req.body?.kind) ? req.body.kind : null;
+    if (!kind || !me(req)) return res.json({ ok: true });
+    const key = `setup:${me(req)._id}:${kind}`;
+    if (req.body?.ok === true) {
+      closeDataIssue(key, 'works again on their computer — closed by itself', true);
+      return res.json({ ok: true });
+    }
+    const [title, fix] = SETUP[kind];
+    const detail = str(req.body?.detail, 300);
+    reportDataIssue(key, `${me(req).name} — ${title}`, `${me(req).name}: ${title.toLowerCase()}${detail ? ` (${detail})` : ''}. ${fix}`, { who: me(req).name, kind: `work tracking — ${kind}`, detail });
+    res.json({ ok: true });
+  })
+);
 
 // the portal is going away: the tab is closing, or they signed out (sent as the page closes, so it must be quick)
 router.post(

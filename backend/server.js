@@ -75,7 +75,7 @@ const clean = (o) => {
 };
 app.use('/api', (req, _res, next) => (clean(req.body), next()));
 // work done by a person (work-from-home dashboard): every change they save, counted per day; attendance itself is not work
-const NOT_WORK = /^\/api\/(me\/(ping|bye|presence|check-in|check-out|break|move|away|plan|address|tracking|work-place|attendance\/(request|resume|[^/]+\/flags))|auth|files|columns|health\/report|public|hr\/proof|hr\/live)/;
+const NOT_WORK = /^\/api\/(me\/(ping|bye|blocked|presence|check-in|check-out|break|move|away|plan|address|tracking|work-place|attendance\/(request|resume|[^/]+\/flags))|auth|files|columns|health\/report|public|hr\/proof|hr\/live)/;
 const lastWork = new Map();
 app.use('/api', (req, res, next) => {
   if (req.method === 'GET' || req.method === 'OPTIONS') return next();

@@ -8,7 +8,7 @@ export const opsReady = linkReady;
 // the same error from here is sent at most once in 10 minutes (the feed counts repeats itself)
 const sent = new Map();
 const NOISE = /ECONNRESET|socket hang up|EPIPE|aborted|Please log in again/i;
-const BLIP = /Unexpected close|Couldn't reach Meta \(network\)|Address unavailable|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|Connection timeout|Timed out while connecting/i;
+const BLIP = /Service Spreadsheets timed out|Service [\w ]+ timed out|Service error: Spreadsheets|server error occurred\. Please wait|Service invoked too many times|Unexpected close|Couldn't reach Meta \(network\)|Address unavailable|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|Connection timeout|Timed out while connecting/i;
 const BLIP_TIMES = 3; // the same blip 3 times …
 const BLIP_WINDOW = 60 * 60000; // … within an hour = a real problem
 const blips = new Map();
@@ -54,9 +54,9 @@ export function reportDataIssue(key, title, message, details = {}) {
     /* never */
   }
 }
-export function closeDataIssue(key, note) {
+export function closeDataIssue(key, note, force = false) {
   try {
-    if (!opsReady() || !key || !dataOpen.has(key)) return;
+    if (!opsReady() || !key || (!force && !dataOpen.has(key))) return; // force: it may have been opened before this server started
     dataOpen.delete(key);
     link('issues_close', { key, note: note || 'the row saved — closed by itself' }, { timeout: 10000 }).catch(() => {});
   } catch {

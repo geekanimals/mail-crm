@@ -35,6 +35,32 @@ const askOnce = (opts) =>
     );
   });
 
+// a blocked camera / location / activity check is not a software bug: HR's portal gets a note with how to fix it,
+// and the note closes by itself once it works again on this computer (told once per 30 min per kind)
+function setupProblem(kind, detail) {
+  try {
+    const k = `geek-setup-${kind}`;
+    const last = Number(localStorage.getItem(k) || 0);
+    if (Date.now() - last < 30 * 60000) return;
+    localStorage.setItem(k, String(Date.now()));
+  } catch {
+    /* private mode */
+  }
+  api('/api/me/blocked', { method: 'POST', body: { kind, detail } }).catch(() => {});
+}
+function setupOk(kind) {
+  try {
+    const k = `geek-setup-${kind}`;
+    if (!localStorage.getItem(k)) return; // nothing was told for this one
+    localStorage.removeItem(k);
+  } catch {
+    return;
+  }
+  api('/api/me/blocked', { method: 'POST', body: { kind, ok: true } }).catch(() => {});
+}
+// location switched off for the browser in the computer's own settings (Chrome then refuses without asking)
+const OS_LOCATION = 'If you clicked Allow and still see this, location is switched off for Chrome on this computer — Windows: Settings › Privacy & security › Location (turn on, and "Let desktop apps access your location"); Mac: System Settings › Privacy & Security › Location Services › Google Chrome on';
+
 export async function liveLocation() {
   if (typeof navigator === 'undefined' || !navigator.geolocation) return { error: 'this browser has no location' };
   let perm = '';
@@ -44,17 +70,30 @@ export async function liveLocation() {
     /* not supported */
   }
   if (perm === 'denied') {
-    reportProblem('work-tracking', 'Location problem: location is blocked for the site in the browser', { permission: 'denied' });
+    setupProblem('location', 'blocked for the site in Chrome');
     return { error: 'location is blocked for this site — click the icon at the left of the address bar, set Location to Allow, then Try again' };
   }
   // precise first; laptops without GPS can be slow, so then a quicker Wi-Fi based one
   let r = await askOnce({ enableHighAccuracy: true, timeout: perm === 'prompt' ? 60000 : 15000, maximumAge: 0 });
   if (r.code === 3 || r.code === 2) r = await askOnce({ enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 });
-  if (r.loc) return r;
-  const out = (e) => (reportProblem('work-tracking', `Location problem: ${e}`, { permission: perm || 'unknown', code: r.code ?? '' }), { error: e });
-  if (r.code === 1) return out('location was not allowed — click the icon at the left of the address bar, set Location to Allow, then Try again');
-  if (perm === 'prompt') return out('the browser is waiting for you to allow location — click Allow on its popup (or the icon at the left of the address bar)');
-  return out(r.code === 3 ? 'location took too long (check that Location Services are on for the browser)' : 'location not available');
+  if (r.loc) {
+    setupOk('location');
+    return r;
+  }
+  const out = (e, why) => (setupProblem('location', why), { error: e });
+  if (r.code === 1) {
+    let now = perm;
+    try {
+      now = (await navigator.permissions.query({ name: 'geolocation' })).state;
+    } catch {
+      /* not supported */
+    }
+    if (now === 'denied') return out('location was blocked — click the icon at the left of the address bar, set Location to Allow, then Try again', 'blocked for the site in Chrome');
+    // still "ask" after a refusal: the popup was closed, or the computer itself has location off for Chrome
+    return out(`location was not allowed. Click Try again and choose Allow on the popup. ${OS_LOCATION}`, 'refused without a choice — popup closed, or location off for Chrome in the computer settings');
+  }
+  if (perm === 'prompt') return out('the browser is waiting for you to allow location — click Allow on its popup (or the icon at the left of the address bar)', 'Chrome is still waiting for Allow');
+  return out(r.code === 3 ? `location took too long. ${OS_LOCATION}` : 'location not available', r.code === 3 ? 'took too long (location services off?)' : 'not available');
 }
 
 function LocationLine({ state, onRetry }) {
@@ -119,6 +158,7 @@ function Selfie({ value, onChange }) {
       ]);
       setStarting(false);
       setOn(true);
+      setupOk('camera');
       setTimeout(() => {
         if (video.current) {
           video.current.srcObject = stream.current;
@@ -127,13 +167,21 @@ function Selfie({ value, onChange }) {
       }, 50);
     } catch (e) {
       setStarting(false);
-      reportProblem('work-tracking', `Camera problem: ${e?.name === 'Timeout' ? 'camera busy (no answer in 12 s)' : e?.name || 'error'}${e?.message && e.name !== 'Timeout' ? ` — ${e.message}` : ''}`, { step: 'open camera' });
+      const dismissed = e?.name === 'NotAllowedError' && /dismiss/i.test(e?.message || '');
+      const known = ['Timeout', 'NotReadableError', 'NotFoundError', 'NotAllowedError', 'SecurityError'].includes(e?.name);
+      // the person's own camera settings → HR's note (closes itself when the camera works); anything else is a software problem
+      if (dismissed) {
+        /* they just closed the question — nothing to tell anyone, the message below says what to do */
+      } else if (known) setupProblem('camera', e?.name === 'Timeout' || e?.name === 'NotReadableError' ? 'camera busy — another app is using it' : e?.name === 'NotFoundError' ? 'no camera found' : 'camera blocked for the site');
+      else reportProblem('work-tracking', `Camera problem: ${e?.name || 'error'}${e?.message ? ` — ${e.message}` : ''}`, { step: 'open camera' });
       setErr(
-        e?.name === 'Timeout' || e?.name === 'NotReadableError'
-          ? 'The camera is busy — close other apps or tabs using it (Zoom, Meet, FaceTime…), then try again.'
-          : e?.name === 'NotFoundError'
-            ? 'No camera found on this computer.'
-            : 'The camera is blocked — click the icon at the left of the address bar, set Camera to Allow, then try again.'
+        dismissed
+          ? 'You closed the camera question — click Open camera again and choose Allow.'
+          : e?.name === 'Timeout' || e?.name === 'NotReadableError'
+            ? 'The camera is busy — close other apps or tabs using it (Zoom, Meet, FaceTime…), then try again.'
+            : e?.name === 'NotFoundError'
+              ? 'No camera found on this computer.'
+              : 'The camera is blocked — click the icon at the left of the address bar, set Camera to Allow, then try again.'
       );
     }
   };
@@ -631,6 +679,7 @@ function useIdle(threshold) {
       await d.start({ threshold: Math.max(60000, threshold * 60000) });
       det.current = d;
       setAllowed(true);
+      setupOk('activity');
       setState('active');
     } catch {
       /* not allowed */
@@ -644,12 +693,12 @@ function useIdle(threshold) {
     try {
       if ((await window.IdleDetector.requestPermission()) === 'granted') start();
       else {
-        notify('Activity check was not allowed — allow it in the browser’s site settings', 'error');
-        reportProblem('work-tracking', 'Activity check (idle detection) was not allowed in the browser', {});
+        notify('Activity check was blocked — click the icon at the left of the address bar, set “Your device use” to Allow, then refresh the page', 'error');
+        setupProblem('activity', 'blocked in Chrome');
       }
     } catch {
       notify('This browser cannot check activity — use Google Chrome', 'error');
-      reportProblem('work-tracking', 'Activity check is not supported in this browser (not Chrome / Edge)', {});
+      setupProblem('browser', navigator.userAgent.slice(0, 120));
     }
   };
   return { state, allowed, supported: typeof window !== 'undefined' && 'IdleDetector' in window, ask };
@@ -996,7 +1045,7 @@ export function Tracker({ compact = false }) {
   }, [idle.state, live, t?.onBreak, t?.rule?.idleAsk]);
   // a browser that cannot report activity (not Chrome / Edge): tell the software team once
   useEffect(() => {
-    if (live && !idle.supported) reportProblem('work-tracking', 'Activity check is not supported in this browser (not Chrome / Edge) — only location is tracked', {});
+    if (live && !idle.supported) setupProblem('browser', navigator.userAgent.slice(0, 120));
   }, [live, idle.supported]);
   // a check to answer: alert once
   useEffect(() => {
