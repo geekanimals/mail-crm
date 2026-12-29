@@ -391,6 +391,8 @@ export function silentNow(a) {
   const bye = (a.byes || []).filter((b) => new Date(b.at).getTime() >= lastAt).pop();
   if (bye) return { why: bye.why, since: bye.at };
   if (last?.s === 'locked') return { why: 'locked', since: last.at };
+  // nothing heard, but Chrome already paused this person's tab today: most likely the same again
+  if ((a.gaps || []).some((g) => g.why === 'background')) return { why: 'paused_likely', since: last?.at || a.checkIn };
   return { why: 'nosignal', since: last?.at || a.checkIn };
 }
 

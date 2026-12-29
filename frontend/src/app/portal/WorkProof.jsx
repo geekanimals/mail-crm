@@ -741,7 +741,7 @@ const mmss = (sec) => {
 
 /** break time: while a break is open, a live countdown of what is left today ("Break left 12:34");
  *  5 min before the end it beeps loudly (and shows a notification); past the limit it beeps loudly every minute until the break ends */
-function BreakUsed({ t, big = false }) {
+function BreakUsed({ t, big = false, quiet = false }) {
   const [, tick] = useState(0);
   const base = t.breakUsedSec ?? t.breakUsed * 60;
   // the server's seconds, and when they came — counted on from there
@@ -762,7 +762,7 @@ function BreakUsed({ t, big = false }) {
   const warned = useRef(false);
   const told = useRef(false);
   useEffect(() => {
-    if (!real) return;
+    if (!real || quiet) return; // only the tracking tab beeps (no double beeps from the portal and the CRM together)
     const note = (title, body) => {
       try {
         if (Notification?.permission === 'granted') new Notification(title, { body, requireInteraction: true });
@@ -965,6 +965,30 @@ export function Tracker({ compact = false }) {
   const lastLoc = useRef(0);
   const alerted = useRef('');
   const live = t?.checkedIn && !t.checkedOut;
+  // one tab reports for all the open Geek tabs (portal, CRM, Insights): it holds a browser lock the others wait for.
+  // Chrome does not freeze a background tab whose lock another tab is waiting for (Energy Saver), and if that tab is
+  // closed or thrown away the next open tab gets the lock and reports at once.
+  const [leader, setLeader] = useState(() => typeof navigator === 'undefined' || !navigator.locks);
+  useEffect(() => {
+    if (!navigator.locks) return undefined;
+    let release = null;
+    let gone = false;
+    const ctl = new AbortController();
+    navigator.locks
+      .request('geek-tracker', { signal: ctl.signal }, () => new Promise((res) => {
+        if (gone) return res();
+        release = res;
+        setLeader(true);
+      }))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      ctl.abort();
+      release?.();
+      setLeader(false);
+    };
+  }, []);
+  const tracking = live && leader;
   // why the portal goes quiet: noticed here, sent with the next report (HR sees "No internet 10:39–10:52" instead of "portal closed")
   const silence = useRef({ tick: Date.now(), vis: 'visible', offSince: null, queue: [] });
   const idleNow = useRef(null);
@@ -1015,7 +1039,7 @@ export function Tracker({ compact = false }) {
   const pingNow = useRef(ping);
   pingNow.current = ping;
   useEffect(() => {
-    if (!live) return undefined;
+    if (!tracking) return undefined;
     const go = () => ((lastPing.current = Date.now()), pingNow.current());
     go();
     const iv = setInterval(go, (t.rule.ping || 5) * 60000);
@@ -1035,11 +1059,11 @@ export function Tracker({ compact = false }) {
       window.removeEventListener('online', wakeSoon);
       window.removeEventListener('pageshow', wake);
     };
-  }, [live, idle.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tracking, idle.state]); // eslint-disable-line react-hooks/exhaustive-deps
   idleNow.current = idle.state;
   // a clock that jumps = this page was not running: laptop asleep, screen locked, a background tab Chrome paused, or no internet
   useEffect(() => {
-    if (!live) return undefined;
+    if (!tracking) return undefined;
     try {
       localStorage.setItem('geek_tracking', '1'); // signing out says goodbye (lib/api)
     } catch {
@@ -1111,7 +1135,7 @@ export function Tracker({ compact = false }) {
       window.removeEventListener('online', on);
       window.removeEventListener('pagehide', bye);
     };
-  }, [live]);
+  }, [tracking]);
   // not checked in yet: look again now and then (a "show your face" check from the manager also comes this way)
   useEffect(() => {
     if (live) return undefined;
@@ -1135,17 +1159,29 @@ export function Tracker({ compact = false }) {
   }, [live, idle.supported]);
   // a check to answer: alert once
   useEffect(() => {
-    if (t?.check && alerted.current !== t.check._id) {
+    if (leader && t?.check && alerted.current !== t.check._id) {
       alerted.current = t.check._id;
       alertMe('Geek: show your face', 'Open the portal and take a quick selfie.');
     }
-  }, [t?.check]);
-  // a check can come between reports: look every minute while one may be due
+  }, [t?.check, leader]);
+  // a check can come between reports: look every minute while one may be due. A tab that is not the tracking one and is
+  // on screen reports itself when nothing came for longer than the report gap (the tracking tab is paused somewhere)
+  const lastPingAt = t?.lastPingAt;
   useEffect(() => {
     if (!live) return undefined;
-    const iv = setInterval(load, 60000);
-    return () => clearInterval(iv);
-  }, [live, load]);
+    const look = () => {
+      load();
+      const gap = ((t?.rule?.ping || 5) + 2) * 60000;
+      if (!leader && document.visibilityState === 'visible' && (!lastPingAt || Date.now() - new Date(lastPingAt).getTime() > gap)) pingNow.current();
+    };
+    const iv = setInterval(look, 60000);
+    const vis = () => document.visibilityState === 'visible' && look();
+    document.addEventListener('visibilitychange', vis);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', vis);
+    };
+  }, [live, load, leader, lastPingAt, t?.rule?.ping]);
   if (!t || !t.checkedIn || t.checkedOut) return null;
   const brk = async (action) => {
     if (action === 'start') unlockSound(); // the click lets the portal beep later, even from a background tab
@@ -1171,7 +1207,7 @@ export function Tracker({ compact = false }) {
         <div className={`wp-float ${t.onBreak ? 'brk' : ''}`}>
           <span className="wp-dot" />
           <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving' : 'On a break') : 'Work tracking on'}</b>
-          {t.breakMax > 0 && <BreakUsed t={t} />}
+          {t.breakMax > 0 && <BreakUsed t={t} quiet={!leader} />}
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
             : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Break</button>}
@@ -1186,7 +1222,7 @@ export function Tracker({ compact = false }) {
         <span className="wp-dot" />
         <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving to a new place' : 'On a break') : 'Work tracking on'}</b>
         <small>Keep this portal open in a tab while you work.</small>
-        {t.breakMax > 0 && <BreakUsed t={t} big />}
+        {t.breakMax > 0 && <BreakUsed t={t} big quiet={!leader} />}
         <div className="em-row">
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {typeof Notification !== 'undefined' && Notification.permission === 'default' && <button className="pt-btn" onClick={() => Notification.requestPermission().then(() => setT({ ...t }))}><LuBell /> Allow alerts</button>}

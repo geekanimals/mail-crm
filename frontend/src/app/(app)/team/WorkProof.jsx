@@ -38,8 +38,8 @@ function Side({ label, p, home, at }) {
 
 const hm = (m) => (m == null ? '—' : m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`);
 // why a portal was silent (the portal tells it when it can)
-const WHY = { closed: 'Tab closed', signed_out: 'Signed out', offline: 'No internet', asleep: 'Laptop asleep', background: 'Tab paused in background', locked: 'Locked, no reports', nosignal: 'No signal' };
-const WHY_HELP = { locked: 'The screen was locked and the portal then sent nothing (often the laptop went to sleep after locking)', nosignal: 'Chrome closed, laptop off or asleep, or no internet — the portal could not say which' };
+const WHY = { closed: 'Tab closed', signed_out: 'Signed out', offline: 'No internet', asleep: 'Laptop asleep', background: 'Tab paused in background', locked: 'Locked, no reports', nosignal: 'No signal', paused_likely: 'Probably paused by Chrome' };
+const WHY_HELP = { locked: 'The screen was locked and the portal then sent nothing (often the laptop went to sleep after locking)', nosignal: 'Chrome closed, laptop off or asleep, or no internet — the portal could not say which', paused_likely: 'Nothing heard yet. Chrome already paused this person\'s tab earlier today (Energy / Memory Saver), so most likely the same again — it is told for sure when the tab wakes up' };
 /** "Tab closed 20m · No internet 10m" (biggest first) */
 const whySplit = (c) => Object.entries(c || {}).filter(([, m]) => m > 0).sort((x, y) => y[1] - x[1]).map(([k, m]) => `${WHY[k] || k} ${hm(m)}`).join(' · ');
 const LIVE = { active: ['Working', '#10b981'], idle: ['Idle', '#f59e0b'], locked: ['Screen locked', '#f97316'], break: ['On a break', '#60a5fa'], moving: ['Moving place', '#818cf8'], offline: ['Portal closed', '#64748b'], done: ['Checked out', '#94a3b8'], out: ['Not checked in', '#cbd5e1'] };

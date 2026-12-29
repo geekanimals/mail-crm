@@ -203,6 +203,7 @@ const tracking = (a, rule) => ({
   check: a && !a.checkOut ? dueCheck(a, rule) : null,
   rule: { ping: rule.ping, locEvery: rule.locEvery, answerIn: rule.answerIn, idleAsk: rule.idleAsk },
   lastLocAt: a ? [...(a.pings || [])].reverse().find((p) => p.loc || p.wantLoc)?.at || null : null,
+  lastPingAt: a?.pings?.length ? a.pings[a.pings.length - 1].at : null, // another open tab reports when this is too old
 });
 router.get(
   '/tracking',

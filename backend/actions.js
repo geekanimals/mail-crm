@@ -631,6 +631,7 @@ export async function decide(action, body = {}, by = 'admin') {
   }
 
   if (action.kind === 'meeting_outcome') {
+    if (action.meeting) await Action.updateMany({ _id: { $ne: action._id }, kind: 'meeting_outcome', meeting: action.meeting, status: 'open' }, { $set: { status: 'dismissed', decidedBy: 'CRM', decidedAt: new Date(), decision: { note: 'The same question was answered' } } });
     const m = action.meeting ? await Meeting.findById(action.meeting) : null;
     if (m) {
       undo.meeting = { id: String(m._id), status: m.status, outcome: m.outcome || null, notes: m.notes || null, at: m.at };
@@ -853,12 +854,8 @@ export async function meetingHappened(contact, at, quote = '') {
     if (open) await decide(open, { choice: 'set', at: when }, AUTO_BY).catch(() => {});
     m = (await Meeting.findOne({ company: companyId, status: 'set' }).sort({ createdAt: -1 })) || (await Meeting.create({ company: companyId, contact: contact._id, at: when, sources: ['email'], title: String(quote).slice(0, 200), by: AUTO_BY }));
   }
-  const ask = !m.outcomeAsked;
-  if (m.status !== 'done' || ask) {
-    m.status = 'done';
-    m.outcomeAsked = true;
-    await m.save();
-  }
+  const ask = Boolean(await Meeting.findOneAndUpdate({ _id: m._id, outcomeAsked: { $ne: true } }, { $set: { outcomeAsked: true, status: 'done' } }));
+  if (m.status !== 'done') await Meeting.updateOne({ _id: m._id }, { $set: { status: 'done' } });
   await toOpportunity(companyId); // after the meeting is saved: the Opportunity is the newer step
   // "How was the meeting?" is still asked (deal / later / not interested), once
   if (ask) {
@@ -872,11 +869,11 @@ export async function meetingHappened(contact, at, quote = '') {
 
 export async function askMeetingOutcomes() {
   const over = await Meeting.find({ status: 'set', outcomeAsked: false, at: { $lte: new Date(Date.now() - 2 * 3600000) } }).limit(50);
-  for (const m of over) {
-    m.outcomeAsked = true;
+  for (const one of over) {
+    // claimed in one step: two servers on the same database never ask twice
+    const m = await Meeting.findOneAndUpdate({ _id: one._id, outcomeAsked: false }, { $set: { outcomeAsked: true, status: 'done' } }, { new: true });
+    if (!m) continue;
     // the meeting time is over: done, and the company shows in Opportunity (if it did not happen, "How was the meeting?" puts it back)
-    m.status = 'done';
-    await m.save();
     await toOpportunity(m.company).catch((e) => console.error('[opportunity]', e.message));
     if (await Action.exists({ kind: 'meeting_outcome', meeting: m._id, status: 'open' })) continue;
     const owner = await meetingOwner();
