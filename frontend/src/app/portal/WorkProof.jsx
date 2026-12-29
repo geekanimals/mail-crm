@@ -3,7 +3,7 @@
 // end-of-day report. Nothing is blocked: what cannot be checked is flagged for HR, and the employee can explain a flag.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LuActivity, LuBell, LuCamera, LuCoffee, LuMapPin, LuRefreshCw } from 'react-icons/lu';
-import { api, notify } from '@/lib/api';
+import { API_URL, api, getToken, notify } from '@/lib/api';
 import { reportProblem } from '@/components/ReportErrors';
 import { uploadFile } from '@/lib/hr';
 
@@ -63,7 +63,34 @@ function LocationLine({ state, onRetry }) {
   return <p className="wp-line ok"><LuMapPin /> Live location taken (within about {state.loc.acc || '?'} m) <button type="button" className="em-link" onClick={onRetry}><LuRefreshCw /> again</button></p>;
 }
 
-/** webcam selfie -> uploaded file id */
+// face check for selfies: a small face-detection model served from our own site (/face), loaded once on first use
+let faceLib = null;
+function loadFace() {
+  if (!faceLib) {
+    faceLib = (async () => {
+      const fa = await new Function('u', 'return import(u)')('/face/face-api.esm.js'); // a plain browser module, not bundled
+      await fa.nets.tinyFaceDetector.loadFromUri('/face');
+      return fa;
+    })().catch((e) => {
+      faceLib = null;
+      throw e;
+    });
+  }
+  return faceLib;
+}
+/** true: a face is in the picture · false: none · null: the check could not run (the photo is then accepted) */
+async function hasFace(canvas) {
+  try {
+    const fa = await loadFace();
+    const found = await fa.detectAllFaces(canvas, new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 }));
+    return found.length > 0;
+  } catch (e) {
+    reportProblem('work-tracking', `Face check could not run: ${e?.message || e}`, { step: 'face check' });
+    return null;
+  }
+}
+
+/** webcam selfie -> uploaded file id (onChange(id, { noFace }) — noFace: sent anyway after the face check failed twice) */
 function Selfie({ value, onChange }) {
   const video = useRef(null);
   const [on, setOn] = useState(false);
@@ -71,6 +98,8 @@ function Selfie({ value, onChange }) {
   const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [noFaceTries, setNoFaceTries] = useState(0);
+  const lastShot = useRef(null);
   const stream = useRef(null);
   const stop = () => {
     stream.current?.getTracks().forEach((t) => t.stop());
@@ -81,6 +110,7 @@ function Selfie({ value, onChange }) {
   const start = async () => {
     setErr('');
     setStarting(true);
+    loadFace().catch(() => {}); // get the face check ready while the camera starts
     try {
       // a camera that another app or tab is holding never answers: give up after 12 seconds with a clear message
       stream.current = await Promise.race([
@@ -136,12 +166,28 @@ function Selfie({ value, onChange }) {
       reportProblem('work-tracking', 'Camera problem: blank / one-colour selfie frame (refused, asked to take again)', { step: 'take photo', brightness: Math.round(mean) });
       return;
     }
+    // a face has to be in it (an empty chair, the ceiling or a hand is not a selfie)
+    const face = await hasFace(c);
+    if (face === false) {
+      setBusy(false);
+      lastShot.current = c;
+      setNoFaceTries((n) => n + 1);
+      setErr('No face found in the photo — sit in front of the camera, face it in good light, and take it again.');
+      return;
+    }
+    await sendShot(c, false);
+  };
+  // upload the photo (noFace: sent anyway after the face check failed twice — HR gets a flag and looks at it)
+  const sendShot = async (c, noFace) => {
+    setBusy(true);
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
     stop();
     try {
       const up = await uploadFile(new File([blob], `selfie-${Date.now()}.jpg`, { type: 'image/jpeg' }));
       setPreview(URL.createObjectURL(blob));
-      onChange(up.id);
+      setErr('');
+      setNoFaceTries(0);
+      onChange(up.id, { noFace });
     } catch (e) {
       setErr(e.message);
       reportProblem('work-tracking', `Selfie upload failed: ${e.message}`, { step: 'upload selfie' });
@@ -156,6 +202,9 @@ function Selfie({ value, onChange }) {
           : <button type="button" className="pt-btn" disabled={busy || starting} onClick={start}>{starting ? 'Starting camera…' : value ? 'Take again' : 'Open camera'}</button>}
         {busy && <small className="pt-muted"> Saving…</small>}
         {err && <p className="wp-line bad">{err}</p>}
+        {on && noFaceTries >= 2 && lastShot.current && !busy && (
+          <button type="button" className="em-link wp-anyway" onClick={() => sendShot(lastShot.current, true)}>The face is in the photo — send it anyway (HR checks it)</button>
+        )}
         {!value && !on && !err && <p className="pt-muted">A selfie is needed with every check-in.</p>}
       </div>
     </div>
@@ -169,6 +218,7 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
   const [reason, setReason] = useState('');
   const [plan, setPlan] = useState('');
   const [selfie, setSelfie] = useState('');
+  const [noFace, setNoFace] = useState(false);
   const [where, setWhere] = useState(null);
   const [busy, setBusy] = useState(false);
   const locate = () => {
@@ -182,7 +232,7 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
     setBusy(true);
     try {
       const d = device();
-      await api('/api/me/check-in', { method: 'POST', body: { usual, place, reason, plan, selfie, loc: where?.loc || null, locError: where?.error || '', device: d.id, deviceLabel: d.label } });
+      await api('/api/me/check-in', { method: 'POST', body: { usual, place, reason, plan, selfie, noFace, loc: where?.loc || null, locError: where?.error || '', device: d.id, deviceLabel: d.label } });
       notify('Checked in ✓');
       window.dispatchEvent(new Event('geek-attendance'));
       onDone();
@@ -209,7 +259,7 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
         </>
       )}
       <label className="em-wide">Today&apos;s tasks (2-3 lines) <small className="pt-muted">— or add them within 1 hour after check-in</small><textarea rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} /></label>
-      <div className="em-wide"><b>Selfie</b><Selfie value={selfie} onChange={setSelfie} /></div>
+      <div className="em-wide"><b>Selfie</b><Selfie value={selfie} onChange={(id, m) => (setSelfie(id), setNoFace(!!m?.noFace))} /></div>
       <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
       <div className="em-row em-wide">
         <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking in…' : 'Check in'}</button>
@@ -267,6 +317,9 @@ export function WorkPlace({ place, onSaved }) {
   const locate = () => {
     setWhere(null);
     setAddr('');
+    setTyping(false);
+    setFound(null);
+    setPick(null);
     liveLocation().then((w) => {
       setWhere(w);
       if (!w.loc) return;
@@ -280,8 +333,39 @@ export function WorkPlace({ place, onSaved }) {
         .catch(() => setAddr(`${w.loc.lat.toFixed(5)}, ${w.loc.lng.toFixed(5)}`));
     });
   };
+  // a computer without GPS guesses its place from the network (often km away): then the address can be typed and picked on the map
+  const rough = where && (!where.loc || (where.loc.acc || 0) > 500);
+  const [typing, setTyping] = useState(false);
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState(null);
+  const [pick, setPick] = useState(null);
+  const typedOn = typing || rough;
+  const find = async () => {
+    setFound(null);
+    setPick(null);
+    try {
+      const r = await api('/api/me/find-address', { method: 'POST', body: { q } });
+      setFound(r.results || []);
+      if (r.results?.length === 1) setPick(r.results[0]);
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
   const save = async (e) => {
     e.preventDefault();
+    if (typedOn && pick) {
+      setBusy(true);
+      try {
+        await api('/api/me/work-place', { method: 'PUT', body: { typed: true, label: q.trim() || pick.label, loc: { lat: pick.lat, lng: pick.lng, acc: 0 }, liveAcc: where?.loc?.acc || null } });
+        notify('Saved — HR will approve it');
+        setOpen(false);
+        onSaved();
+      } catch (err) {
+        notify(err.message, 'error');
+      }
+      setBusy(false);
+      return;
+    }
     if (!where?.loc) return notify('Allow location first', 'error');
     setBusy(true);
     try {
@@ -310,18 +394,89 @@ export function WorkPlace({ place, onSaved }) {
       {open && (
         <form className="em-form" onSubmit={save}>
           <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
-          {where?.loc && (
+          {where?.loc && !typedOn && (
             <div className="em-wide wp-addr">
               <span>Address from your live location</span>
               <b>{addr || 'Finding the address…'}</b>
               <a href={`https://www.google.com/maps?q=${where.loc.lat},${where.loc.lng}`} target="_blank" rel="noreferrer">See it on the map</a>
             </div>
           )}
-          <p className="pt-muted em-wide">Save this only while you are at that place — your live location now is what gets saved.</p>
-          <div className="em-row em-wide"><button className="pt-btn solid" disabled={busy || !where?.loc}>Save</button><button type="button" className="pt-btn" onClick={() => setOpen(false)}>Cancel</button></div>
+          {rough && (
+            <p className="wp-line bad em-wide">
+              {where.loc ? `This computer could only find your place roughly (about ${(where.loc.acc / 1000).toFixed(where.loc.acc >= 10000 ? 0 : 1)} km off) — it has no GPS.` : 'Your live location could not be found.'} Type your full address below instead.
+            </p>
+          )}
+          {typedOn && (
+            <div className="em-wide wp-typed">
+              <label>Your full address (house / building, area, city, PIN code)
+                <div className="em-row">
+                  <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), find())} placeholder="e.g. B-12, Kidwai Nagar East, New Delhi 110023" />
+                  <button type="button" className="pt-btn" disabled={q.trim().length < 5} onClick={find}>Find on map</button>
+                </div>
+              </label>
+              {found && !found.length && <p className="wp-line bad">Not found — add the area and PIN code, or try a nearby landmark.</p>}
+              {found?.length > 0 && (
+                <div className="wp-found">
+                  <small>Pick the right one:</small>
+                  {found.map((r, i) => (
+                    <label key={i} className={pick === r ? 'on' : ''}>
+                      <input type="radio" name="wp-pick" checked={pick === r} onChange={() => setPick(r)} />
+                      <span>{r.label}</span>
+                      <a href={`https://www.google.com/maps?q=${r.lat},${r.lng}`} target="_blank" rel="noreferrer">map</a>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {!rough && where?.loc && !typing && <button type="button" className="em-link em-wide wp-typelink" onClick={() => setTyping(true)}>Wrong place? Type the address instead</button>}
+          {!typedOn && <p className="pt-muted em-wide">Save this only while you are at that place — your live location now is what gets saved.</p>}
+          {typedOn && <p className="pt-muted em-wide">HR sees that the address was typed and checks it before approving.</p>}
+          <div className="em-row em-wide"><button className="pt-btn solid" disabled={busy || (typedOn ? !pick : !where?.loc)}>Save</button><button type="button" className="pt-btn" onClick={() => setOpen(false)}>Cancel</button></div>
         </form>
       )}
     </section>
+  );
+}
+
+/** today's tasks, with Edit until check-out (HR sees when they were edited) */
+export function PlanBox({ plan, editedAt, canEdit, onSaved }) {
+  const [edit, setEdit] = useState(false);
+  const [text, setText] = useState(plan);
+  const [busy, setBusy] = useState(false);
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api('/api/me/plan', { method: 'POST', body: { plan: text } });
+      notify("Today's tasks updated");
+      setEdit(false);
+      onSaved();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  if (edit) {
+    return (
+      <form className="wp-plan" onSubmit={save}>
+        <b>Edit today&apos;s tasks</b>
+        <textarea required rows={Math.min(12, Math.max(4, text.split('\n').length + 1))} value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="em-row">
+          <button className="pt-btn solid" disabled={busy || !text.trim()}>{busy ? 'Saving…' : 'Save'}</button>
+          <button type="button" className="pt-btn" onClick={() => (setEdit(false), setText(plan))}>Cancel</button>
+        </div>
+      </form>
+    );
+  }
+  return (
+    <div className="em-plan wp-planbox">
+      <div className="em-row em-between">
+        <b>Today&apos;s tasks{editedAt ? <small> · edited {new Date(editedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small> : null}</b>
+        {canEdit && <button type="button" className="pt-btn sm" onClick={() => (setText(plan), setEdit(true))}>Edit</button>}
+      </div>
+      <p>{plan}</p>
+    </div>
   );
 }
 
@@ -584,6 +739,7 @@ function alertMe(title, body) {
 /** a "show your face" check: selfie + live location, within a few minutes */
 function PresenceCheck({ check, answerIn, onDone }) {
   const [selfie, setSelfie] = useState('');
+  const [noFace, setNoFace] = useState(false);
   const [busy, setBusy] = useState(false);
   const left = Math.max(0, Math.round((new Date(check.ask).getTime() + answerIn * 60000 - Date.now()) / 1000));
   const [, tick] = useState(0);
@@ -601,7 +757,7 @@ function PresenceCheck({ check, answerIn, onDone }) {
     setBusy(true);
     const where = await liveLocation();
     try {
-      await api('/api/me/presence', { method: 'POST', body: { check: check._id, selfie, loc: where.loc || null } });
+      await api('/api/me/presence', { method: 'POST', body: { check: check._id, selfie, noFace, loc: where.loc || null } });
       notify('Thanks ✓');
       onDone();
     } catch (e) {
@@ -614,7 +770,7 @@ function PresenceCheck({ check, answerIn, onDone }) {
       <div className="pt-card">
         <h2><LuCamera /> Show your face</h2>
         <p className="pt-muted">{check.by === 'manager' ? 'Your manager asked for a quick check.' : check.by === 'auto' ? (check.why === 'back' ? 'Welcome back — a quick check.' : 'You seemed away for a while — a quick check.') : 'A random check.'} Take a selfie — {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} left.</p>
-        <Selfie value={selfie} onChange={setSelfie} />
+        <Selfie value={selfie} onChange={(id, m) => (setSelfie(id), setNoFace(!!m?.noFace))} />
         {left === 0 && !busy && <p className="wp-line bad">The time to answer is over — HR will see it as missed.</p>}
         <div className="em-row" style={{ marginTop: 14 }}><button className="pt-btn solid" disabled={!selfie || busy || left === 0} onClick={send}>{busy ? 'Sending…' : 'Send'}</button></div>
       </div>
@@ -688,7 +844,7 @@ function MoveForm({ travelling, onDone, onCancel }) {
  * runs on every portal page while checked in: reports activity every few minutes (and the live location every 15),
  * shows the "show your face" checks, asks about long time away, breaks and moves
  */
-export function Tracker() {
+export function Tracker({ compact = false }) {
   const [t, setT] = useState(null);
   const [moving, setMoving] = useState(false);
   const [awayAsk, setAwayAsk] = useState(null);
@@ -697,6 +853,9 @@ export function Tracker() {
   const lastLoc = useRef(0);
   const alerted = useRef('');
   const live = t?.checkedIn && !t.checkedOut;
+  // why the portal goes quiet: noticed here, sent with the next report (HR sees "No internet 10:39–10:52" instead of "portal closed")
+  const silence = useRef({ tick: Date.now(), vis: 'visible', offSince: null, queue: [] });
+  const idleNow = useRef(null);
   const load = useCallback(
     () =>
       api('/api/me/tracking')
@@ -725,7 +884,10 @@ export function Tracker() {
       lastLoc.current = Date.now();
     }
     try {
-      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '' } });
+      silence.current.check?.(); // a pause that just ended goes with this report
+      const gaps = silence.current.queue.slice();
+      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '', gaps } });
+      silence.current.queue = silence.current.queue.filter((g) => !gaps.includes(g));
       setT(r);
     } catch {
       /* offline: the next report counts */
@@ -744,18 +906,74 @@ export function Tracker() {
     const wake = () => {
       if (document.visibilityState !== 'hidden' && Date.now() - lastPing.current > 90000) go();
     };
+    const wakeSoon = () => setTimeout(wake, 300); // back online: first note the "No internet" stretch, then report it
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('focus', wake);
-    window.addEventListener('online', wake);
+    window.addEventListener('online', wakeSoon);
     window.addEventListener('pageshow', wake);
     return () => {
       clearInterval(iv);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('focus', wake);
-      window.removeEventListener('online', wake);
+      window.removeEventListener('online', wakeSoon);
       window.removeEventListener('pageshow', wake);
     };
   }, [live, idle.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  idleNow.current = idle.state;
+  // a clock that jumps = this page was not running: laptop asleep, screen locked, a background tab Chrome paused, or no internet
+  useEffect(() => {
+    if (!live) return undefined;
+    try {
+      localStorage.setItem('geek_tracking', '1'); // signing out says goodbye (lib/api)
+    } catch {
+      /* private mode */
+    }
+    const s = silence.current;
+    s.tick = Date.now();
+    s.vis = document.visibilityState;
+    const push = (from, to, why) => {
+      if (to - from >= 60000) s.queue.push({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), why });
+      if (s.queue.length > 20) s.queue.shift();
+    };
+    const tick = () => {
+      const now = Date.now();
+      if (now - s.tick > 120000 && !s.offSince) { // while offline, "No internet" covers it (sent when it is back)
+        const why = !navigator.onLine ? 'offline' : idleNow.current === 'locked' ? 'locked' : s.vis === 'hidden' ? 'background' : 'asleep';
+        push(s.tick, now, why);
+      }
+      s.tick = now;
+      s.vis = document.visibilityState;
+    };
+    s.check = tick;
+    const iv = setInterval(tick, 15000);
+    const vis = () => tick();
+    const off = () => (s.offSince = s.offSince || Date.now());
+    const on = () => {
+      if (s.offSince) push(s.offSince, Date.now(), 'offline');
+      s.offSince = null;
+      s.tick = Date.now(); // that stretch is told once, as "No internet"
+    };
+    // the tab is closing: say goodbye (a keepalive request still goes out while the page closes)
+    const bye = (e) => {
+      if (e.persisted) return; // only going into the back/forward cache: it can come back
+      try {
+        fetch(API_URL + '/api/me/bye', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: '{"why":"closed"}' });
+      } catch {
+        /* nothing to do */
+      }
+    };
+    document.addEventListener('visibilitychange', vis);
+    window.addEventListener('offline', off);
+    window.addEventListener('online', on);
+    window.addEventListener('pagehide', bye);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', vis);
+      window.removeEventListener('offline', off);
+      window.removeEventListener('online', on);
+      window.removeEventListener('pagehide', bye);
+    };
+  }, [live]);
   // not checked in yet: look again now and then (a "show your face" check from the manager also comes this way)
   useEffect(() => {
     if (live) return undefined;
@@ -799,6 +1017,29 @@ export function Tracker() {
       notify(e.message, 'error');
     }
   };
+  const modals = (
+    <>
+      {t.check && <PresenceCheck check={t.check} answerIn={t.rule.answerIn} onDone={load} />}
+      {!t.check && awayAsk && <AwayAsk {...awayAsk} onDone={() => (setAwayAsk(null), load())} />}
+    </>
+  );
+  // inside the CRM / Insights: a small strip in the corner (same tracking, breaks and checks as the portal)
+  if (compact) {
+    return (
+      <div className="wp-crm">
+        <style>{wpCss + crmCss}</style>
+        <div className={`wp-float ${t.onBreak ? 'brk' : ''}`}>
+          <span className="wp-dot" />
+          <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving' : 'On a break') : 'Work tracking on'}</b>
+          {t.breakMax > 0 && <BreakUsed t={t} />}
+          {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
+          {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
+            : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Break</button>}
+        </div>
+        {modals}
+      </div>
+    );
+  }
   return (
     <>
       <div className={`wp-bar ${t.onBreak ? 'brk' : ''}`}>
@@ -816,17 +1057,47 @@ export function Tracker() {
         {!idle.supported && <small className="wp-warn">This browser cannot check activity — please use Google Chrome for work.</small>}
       </div>
       {moving && <MoveForm travelling={t.breakKind === 'travel'} onDone={() => (setMoving(false), load())} onCancel={() => setMoving(false)} />}
-      {t.check && <PresenceCheck check={t.check} answerIn={t.rule.answerIn} onDone={load} />}
-      {!t.check && awayAsk && <AwayAsk {...awayAsk} onDone={() => (setAwayAsk(null), load())} />}
+      {modals}
     </>
   );
 }
+
+// the portal's card / button look, for the corner strip and its pop-ups inside the CRM and Insights (scoped there)
+const crmCss = `
+.wp-crm .em-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.wp-crm .pt-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgba(50,193,223,.3); background: #fff; color: #0b87a5; padding: 7px 12px; border-radius: 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.wp-crm .pt-btn.solid { background: linear-gradient(150deg, #4fcde7, #1aa9c8); color: #fff; border-color: transparent; }
+.wp-crm .pt-btn:disabled { opacity: .55; cursor: default; }
+.wp-crm .pt-muted { color: #64748b; font-size: 14px; }
+.wp-crm .pt-card { border: 1px solid rgba(255,255,255,.9); border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 10px; }
+.wp-crm .pt-card h2 { font-size: 17px; }
+body:has(.wp-float) { padding-bottom: 76px; } /* the page can scroll clear of the corner strip */
+.wp-float { position: fixed; right: 20px; bottom: 20px; z-index: 150; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: calc(100vw - 40px);
+  padding: 9px 10px 9px 16px; border-radius: 16px; background: rgba(255,255,255,.92); border: 1px solid rgba(16,185,129,.3); box-shadow: 0 12px 32px rgba(15,40,50,.14); font-size: 13px; color: #0f172a; }
+.wp-float.brk { border-color: rgba(245,158,11,.4); background: rgba(255,251,235,.95); }
+.wp-float.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
+.wp-float .wp-brkused { background: rgba(15,23,42,.05); }
+@media (max-width: 700px) { .wp-float { left: 12px; right: 12px; bottom: 12px; } }
+`;
 
 export const wpCss = `
 .wp-plan { display: grid; gap: 8px; margin: 14px 0 0; padding: 14px; border-radius: 14px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); }
 .wp-plan small { color: #f5c08a; } .wp-plan small.late { color: #fca5a5; }
 .wp-plan textarea { width: 100%; border-radius: 10px; padding: 10px 12px; font: inherit; }
 .wp-plan .pt-btn { justify-self: start; }
+.wp-planbox p { white-space: pre-wrap; margin: 6px 0 0; }
+.wp-planbox small { font-weight: 400; opacity: .7; }
+.wp-planbox .pt-btn.sm { padding: 5px 12px; font-size: 13px; }
+.wp-typed { display: grid; gap: 10px; }
+.wp-typed label { display: grid; gap: 6px; }
+.wp-typed .em-row input { flex: 1; min-width: 220px; }
+.wp-found { display: grid; gap: 6px; }
+.wp-found label { display: grid !important; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(120,90,60,.16); background: rgba(255,255,255,.6); cursor: pointer; font-size: 13px; }
+.wp-found label.on { border-color: #c27c4f; background: rgba(194,124,79,.08); }
+.wp-found label span { min-width: 0; font-weight: 500; }
+.wp-found label input { margin: 0; }
+.wp-typelink { justify-self: start; font-size: 13px; }
+.wp-anyway { display: block; margin-top: 8px; font-size: 13px; text-align: left; }
 .wp-addr { display: grid; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgba(16,185,129,.08); border: 1px solid rgba(16,185,129,.2); }
 .wp-addr span { font-size: 12px; color: #6b7280; } .wp-addr a { font-size: 13px; }
 .wp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 18px; margin-bottom: 18px; border-radius: 16px; background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.25); }

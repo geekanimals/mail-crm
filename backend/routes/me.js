@@ -9,7 +9,7 @@ import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakFlags, pingFlags, point, rules, workSpot, placeName, planFlags, autoCheck } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -37,7 +37,7 @@ router.get(
     res.json({
       me: publicEmployee(u),
       today: day,
-      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', request: att.request?.status === 'pending' ? { kind: att.request.kind || 'time', resume: att.request.kind === 'resume' || !!att.request.resume, status: 'pending', note: att.request.note } : null, place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
+      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planEditedAt: att.planEditedAt || null, planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', request: att.request?.status === 'pending' ? { kind: att.request.kind || 'time', resume: att.request.kind === 'resume' || !!att.request.resume, status: 'pending', note: att.request.note } : null, place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
       workProof: { place: u.workProof?.place || null, devices: (u.workProof?.devices || []).map((d) => ({ id: d.id, label: d.label, at: d.at })) },
       rules: await rules(),
       openTasks,
@@ -148,6 +148,8 @@ router.post(
     if (existing?.checkIn) return res.json(existing); // checked in already: the first check-in stays
     const proof = await proofFrom(req);
     const flags = checkInFlags({ proof, workProof: me(req).workProof || {}, day, when: proof.at, rule: await rules() });
+    // the face check in the browser found no face, and they sent the photo anyway after trying again: HR looks at it
+    if (req.body?.noFace === true && proof.selfie) flags.push({ code: 'no_face', text: 'Check-in selfie: no face found (sent anyway after trying again)', at: new Date(), status: 'open' });
     let a;
     try {
       // only a row without a check-in is filled: a second click at the same moment keeps the first check-in
@@ -222,6 +224,8 @@ router.post(
     const a = await todayRow(req);
     if (!a?.checkIn || a.checkOut) return tracking(a, rule);
     const last = a.pings[a.pings.length - 1];
+    // why the portal was silent, told now that it is back (no internet, laptop asleep, tab paused, screen locked)
+    for (const g of silentGaps(req.body?.gaps, a)) a.gaps.push(g);
     const wantLoc = req.body?.wantLoc === true;
     const state = ['active', 'idle', 'locked'].includes(req.body?.state) ? req.body.state : 'unknown';
     // one report a minute at most — a location check, or a change (working → idle / locked), always counts
@@ -252,6 +256,40 @@ router.post(
   }))))
 );
 
+const GAP_WHY = ['offline', 'asleep', 'background', 'locked'];
+/** the portal's own account of a silent stretch: only today's checked-in time, nothing in the future, no repeats */
+function silentGaps(list, a) {
+  if (!Array.isArray(list)) return [];
+  const start = new Date(a.checkIn).getTime();
+  const now = Date.now();
+  const out = [];
+  for (const g of list.slice(0, 20)) {
+    const from = new Date(g?.from).getTime();
+    const to = new Date(g?.to).getTime();
+    if (!GAP_WHY.includes(g?.why) || !Number.isFinite(from) || !Number.isFinite(to)) continue;
+    const f = Math.max(from, start);
+    const t = Math.min(to, now);
+    if (t - f < 60000 || t - f > 14 * 3600000) continue;
+    if ((a.gaps || []).some((x) => Math.abs(new Date(x.from).getTime() - f) < 60000 && x.why === g.why)) continue;
+    out.push({ from: new Date(f), to: new Date(t), why: g.why });
+  }
+  return out;
+}
+
+// the portal is going away: the tab is closing, or they signed out (sent as the page closes, so it must be quick)
+router.post(
+  '/bye',
+  ah(async (req, res) => {
+    if (!me(req)) return res.json({ ok: true });
+    const why = req.body?.why === 'signed_out' ? 'signed_out' : 'closed';
+    await Attendance.updateOne(
+      { user: me(req)._id, day: today(), checkIn: { $ne: null }, checkOut: null },
+      { $push: { byes: { $each: [{ at: new Date(), why }], $slice: -100 } }, $inc: { __v: 1 } }
+    );
+    res.json({ ok: true });
+  })
+);
+
 // answer a "show your face" check: selfie + live location
 router.post(
   '/presence',
@@ -267,6 +305,10 @@ router.post(
     const loc = point(req.body?.loc);
     c.answered = new Date();
     c.selfie = selfie;
+    if (req.body?.noFace === true) {
+      c.noFace = true;
+      a.flags.push({ code: 'no_face', text: `Selfie check at ${new Date(c.ask).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}: no face found (sent anyway after trying again)`, at: new Date(), status: 'open', check: String(c._id) });
+    }
     if (c.missedFlag) {
       // answered in the last seconds after it was already marked missed: not missed after all
       a.flags = a.flags.filter((f) => !(f.code === 'missed_check' && f.check === String(c._id) && f.status === 'open'));
@@ -364,8 +406,14 @@ router.post(
     if (a.checkOut) throw fail(400, 'You have already checked out today');
     const plan = str(req.body?.plan, 3000);
     if (!plan) throw fail(400, "Write today's tasks (2-3 lines)");
+    if (a.plan) {
+      // an edit: the first time stays (the 1-hour rule looks at when tasks were first added); HR sees it was edited
+      if (a.plan === plan) return res.json({ plan: a.plan });
+      a.planEdits = (a.planEdits || 0) + 1;
+      a.planEditedAt = new Date();
+      if (!a.planAt) a.planAt = a.checkIn; // written at check-in
+    } else a.planAt = new Date();
     a.plan = plan;
-    a.planAt = new Date();
     a.flags.push(...planFlags(a, await rules()));
     await a.save();
     return res.json({ plan: a.plan });
@@ -378,21 +426,32 @@ router.post(
   ah(async (req, res) => res.json({ address: await placeName(point(req.body?.loc)) }))
 );
 
+// a typed address → its point on the map (when the live location is rough, e.g. a desktop without GPS)
+router.post(
+  '/find-address',
+  ah(async (req, res) => {
+    const q = str(req.body?.q, 200);
+    if (q.length < 5) throw fail(400, 'Type the full address (area, city, PIN code)');
+    res.json({ results: await findAddress(q) });
+  })
+);
+
 // the usual work location (home): saved by the employee, approved by HR
 router.put(
   '/work-place',
   ah(async (req, res) => {
+    const typed = req.body?.typed === true;
     const loc = point(req.body?.loc);
-    if (!loc) throw fail(400, 'Allow location in the browser, then try again');
-    // the address comes from the GPS point itself; a typed name is only used when no address is found
-    const label = (await placeName(loc)) || str(req.body?.label, 200) || `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
+    if (!loc) throw fail(400, typed ? 'Pick your address from the list first' : 'Allow location in the browser, then try again');
+    // the address comes from the GPS point itself; a typed address (picked from the map search) keeps the employee's words
+    const label = typed ? str(req.body?.label, 200) || (await placeName(loc)) : (await placeName(loc)) || str(req.body?.label, 200) || `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
     const u = await User.findById(me(req)._id);
     const wp = { ...(u.workProof || {}) };
     const before = wp.place;
-    wp.place = { ...loc, label, status: 'pending', at: new Date() };
+    wp.place = { ...loc, label, status: 'pending', at: new Date(), ...(typed ? { typed: true, liveAcc: Number(req.body?.liveAcc) || null } : {}) };
     u.workProof = wp;
     u.markModified('workProof');
-    u.history.push({ date: today(), text: `${before?.lat ? `Changed the usual work location (${distance(before, loc)} m away)` : 'Saved the usual work location'}: ${label} — waits for HR` });
+    u.history.push({ date: today(), text: `${before?.lat ? `Changed the usual work location (${distance(before, loc)} m away)` : 'Saved the usual work location'}${typed ? ' (address typed — live location was rough)' : ''}: ${label} — waits for HR` });
     await u.save();
     res.json({ place: wp.place });
   })

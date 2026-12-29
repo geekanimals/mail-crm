@@ -37,6 +37,11 @@ function Side({ label, p, home, at }) {
 }
 
 const hm = (m) => (m == null ? '—' : m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`);
+// why a portal was silent (the portal tells it when it can)
+const WHY = { closed: 'Tab closed', signed_out: 'Signed out', offline: 'No internet', asleep: 'Laptop asleep', background: 'Tab paused in background', locked: 'Locked, no reports', nosignal: 'No signal' };
+const WHY_HELP = { locked: 'The screen was locked and the portal then sent nothing (often the laptop went to sleep after locking)', nosignal: 'Chrome closed, laptop off or asleep, or no internet — the portal could not say which' };
+/** "Tab closed 20m · No internet 10m" (biggest first) */
+const whySplit = (c) => Object.entries(c || {}).filter(([, m]) => m > 0).sort((x, y) => y[1] - x[1]).map(([k, m]) => `${WHY[k] || k} ${hm(m)}`).join(' · ');
 const LIVE = { active: ['Working', '#10b981'], idle: ['Idle', '#f59e0b'], locked: ['Screen locked', '#f97316'], break: ['On a break', '#60a5fa'], moving: ['Moving place', '#818cf8'], offline: ['Portal closed', '#64748b'], done: ['Checked out', '#94a3b8'], out: ['Not checked in', '#cbd5e1'] };
 const RESULT = { full: 'Full day', half: 'Half day', absent: 'Absent' };
 const routeUrl = (pts) => {
@@ -77,9 +82,9 @@ function Live({ onCheck }) {
               <Avatar name={p.name} photo={p.photo} size={34} />
               <div>
                 <b>{p.name}</b>
-                <small><i style={{ background: color }} />{label}{p.lastSeen && p.status === 'offline' ? ` since ${time(p.lastSeen)}` : ''}</small>
+                <small title={p.silent ? WHY_HELP[p.silent.why] || '' : ''}><i style={{ background: color }} />{p.status === 'offline' && p.silent ? `${WHY[p.silent.why] || label} ${['closed', 'signed_out'].includes(p.silent.why) ? 'at' : 'since'} ${time(p.silent.since)}` : <>{label}{p.lastSeen && p.status === 'offline' ? ` since ${time(p.lastSeen)}` : ''}</>}</small>
                 {p.stats && <small>{`Active ${hm(p.stats.active + p.stats.unknown)} of ${hm(Math.max(0, p.stats.checkedIn - p.stats.breaks))} working time · ${p.stats.work} changes saved`}</small>}
-                {p.stats && <small className="wpa-split">{[`Break ${hm(p.stats.breakUsed ?? p.stats.breaks)}${p.stats.breakMax ? ` of ${p.stats.breakMax}m` : ''}`, p.stats.idle + p.stats.locked > 0 && `Idle / locked ${hm(p.stats.idle + p.stats.locked)}`, p.stats.offline > 0 && `Portal closed ${hm(p.stats.offline)}`].filter(Boolean).join(' · ')}</small>}
+                {p.stats && <small className="wpa-split">{[`Break ${hm(p.stats.breakUsed ?? p.stats.breaks)}${p.stats.breakMax ? ` of ${p.stats.breakMax}m` : ''}`, p.stats.idle + p.stats.locked > 0 && `Idle / locked ${hm(p.stats.idle + p.stats.locked)}`, p.stats.offline > 0 && (whySplit(p.stats.closedWhy) || `Portal closed ${hm(p.stats.offline)}`)].filter(Boolean).join(' · ')}</small>}
                 {p.stats?.breakMax > 0 && p.stats.breakUsed > p.stats.breakMax && <small className="wpa-warn">Break over by {hm(p.stats.breakUsed - p.stats.breakMax)}</small>}
                 {(p.away || p.quiet || p.openFlags > 0) && (
                   <small className="wpa-warn">{[p.away && `Away from work location (${km(p.awayBy)})`, p.quiet && 'No work saved for 2+ hours', p.openFlags > 0 && `${p.openFlags} flags`].filter(Boolean).join(' · ')}</small>
@@ -101,10 +106,14 @@ function Timeline({ a }) {
   const span = Math.max(1, end - start);
   const color = { active: '#10b981', idle: '#f59e0b', locked: '#f97316', unknown: '#a3a3a3' };
   return (
-    <div className="wpa-tl" title="Green: working · amber: idle · orange: screen locked · grey: activity not known · blue: break · empty: portal closed">
+    <div className="wpa-tl" title="Green: working · amber: idle · orange: screen locked · grey: activity not known · blue: break · striped: portal silent (reason listed below)">
       {(a.timeline || []).map((p, i) => {
         const t = new Date(p.at).getTime();
         return <span key={i} style={{ left: `${((t - start) / span) * 100}%`, width: `${Math.max(0.4, (5 * 60000 / span) * 100)}%`, background: color[p.s] || color.unknown }} />;
+      })}
+      {(a.stats?.gaps || []).map((g, i) => {
+        const s = new Date(g.from).getTime();
+        return <span key={`g${i}`} className={`gap g-${g.why}`} title={`${WHY[g.why] || g.why} ${time(g.from)}–${time(g.to)}`} style={{ left: `${((s - start) / span) * 100}%`, width: `${Math.max(0.4, ((new Date(g.to).getTime() - s) / span) * 100)}%` }} />;
       })}
       {(a.breaks || []).map((b, i) => {
         const s = new Date(b.start).getTime();
@@ -145,7 +154,7 @@ function ReportCard() {
                   <td><b style={{ color: p.activePct >= 75 ? '#059669' : p.activePct >= 50 ? '#d97706' : '#dc2626' }}>{p.activePct}%</b></td>
                   <td>{hm(p.idle)}</td>
                   <td>{hm(p.breakUsed ?? p.breaks)}{p.breakOver ? <small className="wpa-over" title="Days the break went over the limit"> · {p.breakOver} over</small> : ''}</td>
-                  <td>{hm(p.offline)}</td>
+                  <td title={whySplit(p.closedWhy)}>{hm(p.offline)}{whySplit(p.closedWhy) && <small className="tm-sub">{whySplit(p.closedWhy)}</small>}</td>
                   <td>{p.work}</td>
                   <td>{p.late}</td>
                   <td>{p.outside}</td>
@@ -213,7 +222,7 @@ export default function WorkProof() {
             <div key={p._id} className="hr-item">
               <div>
                 <Who name={p.name} photo={p.photo} />
-                <small>{p.place.label} · <a href={map(p.place)} target="_blank" rel="noreferrer">See on map</a> (±{p.place.acc || '?'} m)</small>
+                <small>{p.place.label} · <a href={map(p.place)} target="_blank" rel="noreferrer">See on map</a> {p.place.typed ? <b className="wpa-typed" title="Their live location was rough (a computer without GPS), so they typed the address and picked it on the map">Address typed{p.place.liveAcc ? ` (live location was ±${Math.round(p.place.liveAcc / 1000)} km)` : ''}</b> : `(±${p.place.acc || '?'} m)`}</small>
               </div>
               <div className="row">
                 <button className="btn sm" onClick={() => call(`/api/hr/employees/${p._id}/work-place`, 'POST', { approve: true }, 'Approved')}>Approve</button>
@@ -279,12 +288,17 @@ export default function WorkProof() {
                         <span>Checked in <b>{hm(a.stats.checkedIn)}</b></span>
                         <span>Active <b>{hm(a.stats.active + a.stats.unknown)}</b> of {hm(Math.max(0, a.stats.checkedIn - a.stats.breaks))}</span>
                         <span>Idle / locked <b>{hm(a.stats.idle + a.stats.locked)}</b></span>
-                        <span>Portal closed <b>{hm(a.stats.offline)}</b></span>
+                        <span title={whySplit(a.stats.closedWhy)}>Portal closed <b>{hm(a.stats.offline)}</b></span>
                         <span className={a.stats.breakMax > 0 && a.stats.breakUsed > a.stats.breakMax ? 'over' : ''}>Break <b>{hm(a.stats.breakUsed ?? a.stats.breaks)}</b>{a.stats.breakMax ? ` of ${a.stats.breakMax}m` : ''}</span>
                         <span>At work location <b>{a.stats.locChecks ? `${a.stats.atSpot}/${a.stats.locChecks} checks` : '—'}</b></span>
                         <span>Changes saved <b>{a.stats.work}</b></span>
                       </div>
                       <Timeline a={a} />
+                      {a.stats.gaps?.length > 0 && (
+                        <div className="wpa-gaps">
+                          {a.stats.gaps.map((g, i) => <span key={i} className={`g-${g.why}`} title={WHY_HELP[g.why] || ''}>{time(g.from)}–{time(g.to)} · <b>{WHY[g.why] || g.why}</b> ({hm(g.mins)})</span>)}
+                        </div>
+                      )}
                       <div className="wpa-result">
                         <span>Day: suggested <b>{RESULT[a.stats.suggested]}</b>{!a.checkOut ? ' (so far — the day is still going)' : ''}{a.result?.final ? <> · HR decided <b>{RESULT[a.result.final]}</b></> : ''}</span>
                         <div className="row">
@@ -309,7 +323,7 @@ export default function WorkProof() {
                       )}
                       {unknown && <button className="btn ghost sm" onClick={() => call(`/api/hr/employees/${p._id}/devices`, 'POST', { id: unknown.device, label: unknown.deviceLabel }, 'Laptop registered')}>Register this laptop ({unknown.deviceLabel || 'laptop'})</button>}
                       <div className="wpa-texts">
-                        <div><span>Today&apos;s tasks</span><p>{a.plan || '—'}</p></div>
+                        <div><span>Today&apos;s tasks{a.planEditedAt ? ` · edited ${a.planEdits > 1 ? `${a.planEdits} times, last ` : ''}at ${time(a.planEditedAt)}` : ''}</span><p>{a.plan || '—'}</p></div>
                         <div><span>End-of-day report</span><p>{a.report || (a.checkOut ? '—' : 'Not checked out yet')}</p></div>
                       </div>
                       {a.flags?.length > 0 && (
@@ -361,6 +375,13 @@ const css = `
 .wpa-tl { position: relative; height: 14px; border-radius: 7px; background: rgba(148,163,184,.15); overflow: hidden; }
 .wpa-tl span { position: absolute; top: 0; bottom: 0; }
 .wpa-tl span.brk { background: rgba(96,165,250,.7); }
+.wpa-tl span.gap { background: repeating-linear-gradient(135deg, rgba(100,116,139,.35) 0 4px, transparent 4px 8px); }
+.wpa-tl span.gap.g-offline { background: repeating-linear-gradient(135deg, rgba(220,38,38,.35) 0 4px, transparent 4px 8px); }
+.wpa-typed { color: #b45309; font-weight: 600; }
+.wpa-gaps { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
+.wpa-gaps span { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: rgba(100,116,139,.1); color: #475569; }
+.wpa-gaps span.g-offline { background: rgba(220,38,38,.08); color: #b91c1c; }
+.wpa-gaps span.g-closed, .wpa-gaps span.g-signed_out { background: rgba(15,23,42,.07); color: #0f172a; }
 .wpa-result { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13.5px; }
 .wpa-more { display: grid; gap: 6px; font-size: 13px; }
 .wpa-del { justify-self: start; color: #dc2626; }

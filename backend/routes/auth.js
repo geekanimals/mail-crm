@@ -136,6 +136,7 @@ router.get('/me', requireAuth, (req, res) =>
     full: Boolean(req.full), // a team member with the whole CRM (they also have their own portal)
     ops: isSoftwareAdmin(req), // System health (every Geek software's bugs): only the software admin's login
     photo: req.account?.photo || '', // profile photo for the top bar
+    tracked: req.account?.role === 'team', // an employee: work tracking keeps running on CRM / Insights pages too
     position: req.account ? POSITIONS.find(([k]) => k === req.account.position)?.[1] || '' : '',
     mustChangePassword: Boolean(req.account?.mustChangePassword),
   })

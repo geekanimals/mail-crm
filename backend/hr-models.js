@@ -47,9 +47,11 @@ const attendanceSchema = new Schema(
     // loc every 15 minutes, d = metres from the day's work location), breaks, moves on purpose, "show your face" checks,
     // and what the employee said about time away
     pings: [Schema.Types.Mixed],
+    gaps: [Schema.Types.Mixed], // why the portal was silent, told by the portal when it came back: { from, to, why: offline | asleep | background | locked }
+    byes: [Schema.Types.Mixed], // the portal said goodbye: { at, why: closed | signed_out }
     breaks: [{ start: Date, end: Date, kind: { type: String, default: 'break' } }],
     moves: [{ at: Date, place: String, reason: String, loc: Schema.Types.Mixed }],
-    checks: [{ ask: Date, by: String, why: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean }],
+    checks: [{ ask: Date, by: String, why: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean, noFace: Boolean }],
     away: [{ from: Date, to: Date, kind: String, note: String, flagId: String }],
     awayOpen: Boolean, // is "moved away" already flagged for the current time away
     locOffOpen: Boolean, // is "location off" already flagged for the current time it is off
@@ -57,6 +59,8 @@ const attendanceSchema = new Schema(
     result: { suggested: String, final: String, by: String, at: Date },
     plan: { type: String, default: '' }, // the day's tasks, written at check-in or within 1 hour after it
     planAt: Date, // when the tasks were added after check-in
+    planEditedAt: Date, // today's tasks changed after they were first written (the first time stays in planAt)
+    planEdits: { type: Number, default: 0 },
     report: { type: String, default: '' }, // what got done, written at check-out
     // what HR should look at; the employee can explain each one, HR accepts or rejects it
     flags: [

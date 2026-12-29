@@ -4,7 +4,20 @@
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001').replace(/\/$/, '');
 
 export const getToken = () => (typeof window === 'undefined' ? null : localStorage.getItem('geek_token'));
-export const setToken = (t) => (t ? localStorage.setItem('geek_token', t) : localStorage.removeItem('geek_token'));
+export const setToken = (t) => {
+  if (t) return localStorage.setItem('geek_token', t);
+  // an employee signing out while tracked: tell work tracking (HR then sees "Signed out", not "portal closed")
+  const old = localStorage.getItem('geek_token');
+  if (old && localStorage.getItem('geek_tracking') === '1') {
+    try {
+      fetch(API_URL + '/api/me/bye', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${old}` }, body: '{"why":"signed_out"}' });
+    } catch {
+      /* nothing to do */
+    }
+  }
+  localStorage.removeItem('geek_tracking');
+  localStorage.removeItem('geek_token');
+};
 // admin | team | client - decides where the person lands after login
 export const getRole = () => (typeof window === 'undefined' ? null : localStorage.getItem('geek_role') || 'admin');
 export const setRole = (r) => (r ? localStorage.setItem('geek_role', r) : localStorage.removeItem('geek_role'));

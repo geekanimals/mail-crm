@@ -11,7 +11,7 @@ import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today, atTime } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, planFlags, rules as attendanceRules } from '../attendance-proof.js';
+import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, rules as attendanceRules } from '../attendance-proof.js';
 import { deleteFile } from '../storage.js';
 
 const router = Router();
@@ -190,6 +190,8 @@ router.get(
                 checkIn: a.checkIn || null,
                 checkOut: a.checkOut || null,
                 plan: a.plan || '',
+                planEditedAt: a.planEditedAt || null,
+                planEdits: a.planEdits || 0,
                 report: a.report || '',
                 in: side(a.proof?.in),
                 out: side(a.proof?.out),
@@ -346,6 +348,7 @@ router.get(
           checkIn: a?.checkIn || null,
           checkOut: a?.checkOut || null,
           lastSeen: last?.at || null,
+          silent: status === 'offline' ? silentNow(a) : null, // why their portal is quiet now: tab closed, signed out, screen locked, no signal
           away: lastLoc ? !!lastLoc.far : null,
           awayBy: lastLoc?.d ?? null,
           stats,
@@ -440,7 +443,7 @@ router.get(
       people: list.map((u) => {
         const email = String(u.email || '').toLowerCase();
         const mine = rows.filter((a) => String(a.user) === String(u._id) && a.checkIn);
-        const t = { untracked: 0, days: mine.length, checkedIn: 0, active: 0, idle: 0, offline: 0, breaks: 0, breakUsed: 0, breakOver: 0, work: 0, flags: 0, rejected: 0, missedChecks: 0, outside: 0, late: 0, full: 0, half: 0, absent: 0 };
+        const t = { untracked: 0, days: mine.length, checkedIn: 0, active: 0, idle: 0, offline: 0, closedWhy: {}, breaks: 0, breakUsed: 0, breakOver: 0, work: 0, flags: 0, rejected: 0, missedChecks: 0, outside: 0, late: 0, full: 0, half: 0, absent: 0 };
         for (const a of mine) {
           const st = dayStats(a, rule, new Date(), work.get(`${email}|${a.day}`) || 0);
           if (!st.tracked) {
@@ -454,6 +457,7 @@ router.get(
           t.offline += st.offline;
           t.breaks += st.breaks;
           t.breakUsed += st.breakUsed;
+          for (const [k, v] of Object.entries(st.closedWhy || {})) t.closedWhy[k] = (t.closedWhy[k] || 0) + v; // why the portal was closed, over the month
           if (st.breakMax && st.breakUsed > st.breakMax) t.breakOver++; // days over the break limit
           t.work += st.work;
           t.flags += (a.flags || []).length;

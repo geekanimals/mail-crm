@@ -7,6 +7,7 @@ import { api, getToken, setRole } from "@/lib/api";
 import AppShell from "@/components/insights/AppShell";
 import { DataProvider } from "@/components/insights/DataProvider";
 import { SessionProvider } from "@/components/insights/Session";
+import { Tracker } from "@/app/portal/WorkProof";
 
 export default function InsightsLayout({ children }) {
   const router = useRouter();
@@ -20,7 +21,7 @@ export default function InsightsLayout({ children }) {
     api("/api/auth/me")
       .then((r) => {
         setRole(r.role);
-        if (r.role === "admin" || r.role === "insights") setMe({ user: r.user, role: r.role });
+        if (r.role === "admin" || r.role === "insights") setMe({ user: r.user, role: r.role, tracked: !!r.tracked }); // tracked: an employee — work tracking keeps running here too
         else router.replace("/portal");
       })
       .catch(() => router.replace("/login"));
@@ -40,6 +41,7 @@ export default function InsightsLayout({ children }) {
       <SessionProvider value={me}>
         <DataProvider>
           <AppShell>{children}</AppShell>
+          {me.tracked && <Tracker compact />}
         </DataProvider>
       </SessionProvider>
     </div>

@@ -8,6 +8,7 @@ import { LuActivity, LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, L
 import { api, campaignName, getToken, setRole, setToken } from '@/lib/api';
 import { AccessProvider, INTERN_PAGES } from '@/lib/access';
 import { Avatar } from '@/lib/hr';
+import { Tracker } from '@/app/portal/WorkProof';
 
 const ICON = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png'; // square logo (always shown)
 const WORDMARK = process.env.NEXT_PUBLIC_BRAND_LOGO_URL || '/logo.png'; // brand name, next to the logo when the sidebar opens
@@ -45,6 +46,7 @@ export default function AppLayout({ children }) {
   const path = usePathname();
   const [user, setUser] = useState(null);
   const [photo, setPhoto] = useState(''); // profile photo (team members with the whole CRM)
+  const [tracked, setTracked] = useState(false); // an employee (HR, full access): keep work tracking on while they use the CRM
   const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [unread, setUnread] = useState(0);
@@ -69,6 +71,7 @@ export default function AppLayout({ children }) {
       .then((r) => {
         setRole(r.role);
         setPhoto(r.photo || '');
+        setTracked(!!r.tracked);
         if (r.intern && !r.mustChangePassword) {
           setIntern(true);
           setMine({ position: r.position });
@@ -187,6 +190,7 @@ export default function AppLayout({ children }) {
 
   return (
     <div className="shell">
+      {tracked && <Tracker compact />}
       <style>{css}</style>
       <div className="bg" aria-hidden="true"><i /><i /><i /><i /></div>
 

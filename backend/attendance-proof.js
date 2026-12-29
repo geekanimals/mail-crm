@@ -80,6 +80,33 @@ export async function ipInfo(ip) {
 
 /** the street address of a GPS point (OpenStreetMap), cached; '' when it can't be found */
 const addrCache = new Map();
+/** a typed address → up to 5 matches with their map point (OpenStreetMap, then Photon) */
+export async function findAddress(q) {
+  const out = [];
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`, {
+      headers: { 'User-Agent': 'GeekCRM/1.0 (crm.geekcreativeagency.com)', 'Accept-Language': 'en' },
+      signal: AbortSignal.timeout(6000),
+    });
+    for (const j of (await r.json()) || []) out.push({ label: String(j.display_name || '').slice(0, 200), lat: Number(j.lat), lng: Number(j.lon) });
+  } catch {
+    /* try the next service */
+  }
+  if (!out.length) {
+    try {
+      const r = await fetch(`https://photon.komoot.io/api/?limit=5&lang=en&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(6000) });
+      for (const f of (await r.json())?.features || []) {
+        const p = f.properties || {};
+        const [lng, lat] = f.geometry?.coordinates || [];
+        out.push({ label: [...new Set([p.name, p.street, p.district || p.locality, p.city, p.state, p.postcode].filter(Boolean))].join(', '), lat, lng });
+      }
+    } catch {
+      /* nothing found */
+    }
+  }
+  return out.filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+}
+
 export async function placeName(loc) {
   if (!loc || loc.lat == null) return '';
   const key = `${loc.lat.toFixed(4)},${loc.lng.toFixed(4)}`;
@@ -296,6 +323,50 @@ export function pingFlags(a, ping, rule) {
 }
 
 /** minutes of the day: active, idle, screen locked, not known, on break, portal closed; and the suggested day result */
+/** [s, e] with the breaks cut out */
+function minusBreaks(s, e, brk) {
+  let parts = [[s, e]];
+  for (const [bs, be] of brk) {
+    parts = parts.flatMap(([ps, pe]) => (be <= ps || bs >= pe ? [[ps, pe]] : [[ps, bs], [be, pe]].filter(([x, y]) => y - x > 0)));
+  }
+  return parts;
+}
+export const SILENT_WHY = {
+  closed: 'Tab closed',
+  signed_out: 'Signed out',
+  offline: 'No internet',
+  asleep: 'Laptop asleep',
+  background: 'Tab in the background (Chrome paused it)',
+  locked: 'Screen locked',
+  nosignal: 'No signal (Chrome closed, laptop off or asleep, or no internet)',
+};
+/** the reason for one silent stretch: what the portal told us, else its goodbye, else the last thing it saw */
+function silentWhy(a, s, e, lastState, per) {
+  let best = null;
+  let most = 0;
+  for (const g of a.gaps || []) {
+    const o = Math.min(e, new Date(g.to).getTime()) - Math.max(s, new Date(g.from).getTime());
+    if (o > most) (most = o), (best = g.why);
+  }
+  if (best && most >= 30000) return best;
+  const bye = (a.byes || []).filter((b) => {
+    const t = new Date(b.at).getTime();
+    return t >= s - (per + 1) * 60000 && t <= e;
+  }).pop();
+  if (bye) return bye.why;
+  if (lastState === 'locked') return 'locked';
+  return 'nosignal';
+}
+/** right now: why someone's portal is silent (for the live board) */
+export function silentNow(a) {
+  const last = a?.pings?.length ? a.pings[a.pings.length - 1] : null;
+  const lastAt = last ? new Date(last.at).getTime() : new Date(a.checkIn).getTime();
+  const bye = (a.byes || []).filter((b) => new Date(b.at).getTime() >= lastAt).pop();
+  if (bye) return { why: bye.why, since: bye.at };
+  if (last?.s === 'locked') return { why: 'locked', since: last.at };
+  return { why: 'nosignal', since: last?.at || a.checkIn };
+}
+
 export function dayStats(a, rule, now = new Date(), work = 0) {
   const stats = { checkedIn: 0, active: 0, idle: 0, locked: 0, unknown: 0, breaks: 0, offline: 0, atSpot: 0, locChecks: 0, work };
   if (!a?.checkIn) return { ...stats, suggested: 'absent' };
@@ -320,6 +391,7 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
     return t >= start && t <= end + 60000 && !inBreak(t);
   });
   let covered = 0;
+  const silent = []; // stretches with no report: [from, to] — labelled with the reason below
   pings.forEach((p, i) => {
     const t = new Date(p.at).getTime();
     const next = i + 1 < pings.length ? new Date(pings[i + 1].at).getTime() : end;
@@ -330,6 +402,8 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
     // the latest report keeps counting for one interval + 1 minute (a report can arrive a little late)
     const cover = shortGap ? next - t : (per + (i + 1 === pings.length ? 1 : 0)) * 60000;
     const mins = Math.max(0, Math.min(cover, next - t, end - t)) / 60000;
+    const stop = Math.min(next, end);
+    if (stop - (t + mins * 60000) >= 60000) silent.push([t + mins * 60000, stop, p.s]);
     covered += mins;
     if (p.s === 'active') stats.active += mins;
     else if (p.s === 'idle') stats.idle += mins;
@@ -353,6 +427,18 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
   for (const k of ['active', 'idle', 'locked', 'unknown']) stats[k] = Math.round(stats[k]);
   covered = Math.round(covered);
   stats.offline = Math.max(0, stats.checkedIn - stats.breaks - covered);
+  // why each silent stretch happened (tab closed, no internet, laptop asleep …) — the portal tells this when it can
+  stats.gaps = [];
+  stats.closedWhy = {};
+  for (const [s0, e0, lastState] of silent) {
+    for (const [s, e] of minusBreaks(s0, e0, brk)) {
+      if (e - s < 60000) continue;
+      const why = silentWhy(a, s, e, lastState, per);
+      const mins = Math.round((e - s) / 60000);
+      stats.closedWhy[why] = (stats.closedWhy[why] || 0) + mins;
+      if (stats.gaps.length < 60) stats.gaps.push({ from: new Date(s), to: new Date(e), why, mins });
+    }
+  }
   const activeH = (stats.active + stats.unknown) / 60;
   stats.suggested = activeH >= rule.fullHours ? 'full' : activeH >= rule.halfHours ? 'half' : 'absent';
   return stats;
