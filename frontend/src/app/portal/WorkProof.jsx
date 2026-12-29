@@ -830,6 +830,33 @@ function PresenceCheck({ check, answerIn, onDone }) {
   );
 }
 
+/** Chrome paused / threw away this tab while it was in the background: the time could not count — the one-time fix */
+function PausedFix({ info, onClose }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText('chrome://settings/performance');
+      setCopied(true);
+    } catch {
+      /* no clipboard */
+    }
+  };
+  return (
+    <div className="wp-modal">
+      <div className="pt-card wp-paused">
+        <h2>Chrome paused your portal{info.mins ? ` for ${info.mins} min` : ''}</h2>
+        <p className="pt-muted">It was in the background, so Chrome put it to sleep to save memory or battery — that time can’t count as work. Fix it once (2 minutes):</p>
+        <ol>
+          <li>Paste <b>chrome://settings/performance</b> in the address bar and press Enter <button type="button" className="em-link" onClick={copy}>{copied ? 'Copied ✓' : 'Copy'}</button></li>
+          <li>Under <b>Always keep these sites active</b>, click <b>Add</b>, type <b>crm.geekcreativeagency.com</b>, click Add</li>
+          <li>If <b>Energy Saver</b> is on, turn it off</li>
+        </ol>
+        <div className="em-row" style={{ marginTop: 6 }}><button className="pt-btn solid" onClick={onClose}>Done</button></div>
+      </div>
+    </div>
+  );
+}
+
 /** after a long time away: was it a break, or work away from the laptop? */
 function AwayAsk({ from, to, onDone }) {
   const [kind, setKind] = useState('break');
@@ -908,6 +935,9 @@ export function Tracker({ compact = false }) {
   // why the portal goes quiet: noticed here, sent with the next report (HR sees "No internet 10:39–10:52" instead of "portal closed")
   const silence = useRef({ tick: Date.now(), vis: 'visible', offSince: null, queue: [] });
   const idleNow = useRef(null);
+  // Chrome put this tab to sleep in the background (Memory / Energy Saver): show the one-time fix
+  const [paused, setPaused] = useState(null);
+  const discarded = useRef(typeof document !== 'undefined' && !!document.wasDiscarded);
   const load = useCallback(
     () =>
       api('/api/me/tracking')
@@ -938,8 +968,10 @@ export function Tracker({ compact = false }) {
     try {
       silence.current.check?.(); // a pause that just ended goes with this report
       const gaps = silence.current.queue.slice();
-      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '', gaps } });
+      const wasThrown = discarded.current;
+      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '', gaps, discarded: wasThrown } });
       silence.current.queue = silence.current.queue.filter((g) => !gaps.includes(g));
+      if (wasThrown) discarded.current = false;
       setT(r);
     } catch {
       /* offline: the next report counts */
@@ -987,11 +1019,32 @@ export function Tracker({ compact = false }) {
       if (to - from >= 60000) s.queue.push({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), why });
       if (s.queue.length > 20) s.queue.shift();
     };
+    const chromePaused = (mins, detail) => {
+      setPaused({ mins });
+      setupProblem('sleep', detail);
+      try {
+        localStorage.setItem('geek-paused-at', String(Date.now()));
+      } catch {
+        /* private mode */
+      }
+    };
+    if (discarded.current) chromePaused(null, 'Chrome threw the sleeping tab away and loaded it again');
     const tick = () => {
       const now = Date.now();
       if (now - s.tick > 120000 && !s.offSince) { // while offline, "No internet" covers it (sent when it is back)
         const why = !navigator.onLine ? 'offline' : idleNow.current === 'locked' ? 'locked' : s.vis === 'hidden' ? 'background' : 'asleep';
         push(s.tick, now, why);
+        if (why === 'background') chromePaused(Math.round((now - s.tick) / 60000), `paused ${Math.round((now - s.tick) / 60000)} min in the background`);
+      }
+      // no pause for 3 hours after the fix: HR's note closes by itself
+      try {
+        const at = Number(localStorage.getItem('geek-paused-at') || 0);
+        if (at && now - at > 3 * 3600000) {
+          localStorage.removeItem('geek-paused-at');
+          setupOk('sleep');
+        }
+      } catch {
+        /* private mode */
       }
       s.tick = now;
       s.vis = document.visibilityState;
@@ -1069,8 +1122,10 @@ export function Tracker({ compact = false }) {
       notify(e.message, 'error');
     }
   };
+  const fix = paused && <PausedFix info={paused} onClose={() => setPaused(null)} />;
   const modals = (
     <>
+      {fix}
       {t.check && <PresenceCheck check={t.check} answerIn={t.rule.answerIn} onDone={load} />}
       {!t.check && awayAsk && <AwayAsk {...awayAsk} onDone={() => (setAwayAsk(null), load())} />}
     </>
@@ -1149,6 +1204,7 @@ export const wpCss = `
 .wp-found label span { min-width: 0; font-weight: 500; }
 .wp-found label input { margin: 0; }
 .wp-typelink { justify-self: start; font-size: 13px; }
+.wp-paused ol { margin: 4px 0 0 18px; display: grid; gap: 8px; font-size: 14px; }
 .wp-anyway { display: block; margin-top: 8px; font-size: 13px; text-align: left; }
 .wp-addr { display: grid; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgba(16,185,129,.08); border: 1px solid rgba(16,185,129,.2); }
 .wp-addr span { font-size: 12px; color: #6b7280; } .wp-addr a { font-size: 13px; }

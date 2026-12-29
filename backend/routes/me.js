@@ -227,6 +227,10 @@ router.post(
     const last = a.pings[a.pings.length - 1];
     // why the portal was silent, told now that it is back (no internet, laptop asleep, tab paused, screen locked)
     for (const g of silentGaps(req.body?.gaps, a)) a.gaps.push(g);
+    // Chrome threw the sleeping tab away and loaded it again (Memory Saver): everything since the last report was that
+    if (req.body?.discarded === true && last) {
+      for (const g of silentGaps([{ from: last.at, to: new Date(), why: 'background' }], a)) a.gaps.push(g);
+    }
     const wantLoc = req.body?.wantLoc === true;
     const state = ['active', 'idle', 'locked'].includes(req.body?.state) ? req.body.state : 'unknown';
     // one report a minute at most — a location check, or a change (working → idle / locked), always counts
@@ -285,6 +289,7 @@ const SETUP = {
   camera: ['Camera not working for the portal', 'Selfies (check-in and checks) cannot be taken. Ask them to allow the camera (icon at the left of the address bar → Camera → Allow) and close other apps using it (Zoom, Meet …).'],
   location: ['Location blocked or switched off', 'Check-ins and location checks have no location. Ask them to allow Location for the site (icon at the left of the address bar), and turn on Location for Chrome in Windows (Settings › Privacy & security › Location) or Mac (System Settings › Privacy & Security › Location Services).'],
   browser: ['Not using Chrome / Edge', 'Their browser cannot check activity — ask them to use Google Chrome for work.'],
+  sleep: ['Chrome keeps pausing the portal', 'Their Chrome puts the portal tab to sleep while it is in the background (Memory Saver / Energy Saver), so that time shows as paused. Ask them to open chrome://settings/performance, add crm.geekcreativeagency.com under "Always keep these sites active", and turn off Energy Saver.'],
 };
 router.post(
   '/blocked',
