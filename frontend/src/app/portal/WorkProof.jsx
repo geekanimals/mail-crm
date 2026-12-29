@@ -339,17 +339,20 @@ export function WorkPlace({ place, onSaved }) {
   const [q, setQ] = useState('');
   const [found, setFound] = useState(null);
   const [pick, setPick] = useState(null);
+  const [finding, setFinding] = useState(false);
   const typedOn = typing || rough;
   const find = async () => {
     setFound(null);
     setPick(null);
     try {
+      setFinding(true);
       const r = await api('/api/me/find-address', { method: 'POST', body: { q } });
       setFound(r.results || []);
       if (r.results?.length === 1) setPick(r.results[0]);
     } catch (err) {
       notify(err.message, 'error');
     }
+    setFinding(false);
   };
   const save = async (e) => {
     e.preventDefault();
@@ -411,13 +414,13 @@ export function WorkPlace({ place, onSaved }) {
               <label>Your full address (house / building, area, city, PIN code)
                 <div className="em-row">
                   <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), find())} placeholder="e.g. B-12, Kidwai Nagar East, New Delhi 110023" />
-                  <button type="button" className="pt-btn" disabled={q.trim().length < 5} onClick={find}>Find on map</button>
+                  <button type="button" className="pt-btn" disabled={finding || q.trim().length < 5} onClick={find}>{finding ? 'Searching…' : 'Find on map'}</button>
                 </div>
               </label>
-              {found && !found.length && <p className="wp-line bad">Not found — add the area and PIN code, or try a nearby landmark.</p>}
+              {found && !found.length && <p className="wp-line bad">Not found on the map — check the area name and PIN code, or type a nearby landmark (e.g. a school or market).</p>}
               {found?.length > 0 && (
                 <div className="wp-found">
-                  <small>Pick the right one:</small>
+                  <small>{found.some((r) => r.near) ? 'The exact house / flat number is not on the map — pick the nearest match. Your address is saved exactly as you typed it.' : 'Pick the right one:'}</small>
                   {found.map((r, i) => (
                     <label key={i} className={pick === r ? 'on' : ''}>
                       <input type="radio" name="wp-pick" checked={pick === r} onChange={() => setPick(r)} />

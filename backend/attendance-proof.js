@@ -80,8 +80,8 @@ export async function ipInfo(ip) {
 
 /** the street address of a GPS point (OpenStreetMap), cached; '' when it can't be found */
 const addrCache = new Map();
-/** a typed address → up to 5 matches with their map point (OpenStreetMap, then Photon) */
-export async function findAddress(q) {
+/** one search on the map services (OpenStreetMap, then Photon) */
+async function searchOnce(q) {
   const out = [];
   try {
     const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`, {
@@ -98,6 +98,7 @@ export async function findAddress(q) {
       for (const f of (await r.json())?.features || []) {
         const p = f.properties || {};
         const [lng, lat] = f.geometry?.coordinates || [];
+        if (p.countrycode && p.countrycode !== 'IN') continue;
         out.push({ label: [...new Set([p.name, p.street, p.district || p.locality, p.city, p.state, p.postcode].filter(Boolean))].join(', '), lat, lng });
       }
     } catch {
@@ -105,6 +106,28 @@ export async function findAddress(q) {
     }
   }
   return out.filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+}
+/**
+ * a typed address → up to 5 matches with their map point. Maps rarely know house / flat numbers ("A-175", "Flat 3B"),
+ * so when the full address finds nothing it tries again without them, then without the first part, then the PIN code;
+ * those matches are marked near: true ("nearest match" — the typed address itself is still saved as written)
+ */
+export async function findAddress(q) {
+  const clean = q.replace(/\s+/g, ' ').trim();
+  const noHouse = clean
+    .replace(/^\s*(?:(?:house|flat|plot|h)\.?\s*(?:no|number)?\.?\s*|no\.?\s*|#\s*)?[a-z]?[-\/]?\d+[a-z]?(?:[-\/]\d+)?[a-z]?\s*,?\s*/i, '')
+    .replace(/^\s*(?:flat|house|plot|floor|tower|block)\s+[\w-]+\s*,?\s*/i, '')
+    .trim();
+  const parts = clean.split(',').map((x) => x.trim()).filter(Boolean);
+  const pin = clean.match(/\b\d{6}\b/)?.[0];
+  const state = parts.length > 1 ? parts[parts.length - 1].replace(/\b\d{6}\b/, '').trim() || parts[parts.length - 2] : '';
+  const tries = [...new Set([clean, noHouse, parts.slice(1).join(', '), pin ? `${pin} ${state}`.trim() : ''].filter((x) => x && x.length >= 5))];
+  for (let i = 0; i < tries.length; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1100)); // the free map service allows one search a second
+    const found = await searchOnce(tries[i]);
+    if (found.length) return found.slice(0, 5).map((x) => (i ? { ...x, near: true } : x));
+  }
+  return [];
 }
 
 export async function placeName(loc) {
