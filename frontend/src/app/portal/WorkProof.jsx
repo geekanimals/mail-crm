@@ -714,6 +714,47 @@ function unlockSound() {
     /* no sound */
   }
 }
+// Chrome never pauses or throws away a tab that is playing sound (the same rule that keeps music playing in a background
+// tab). The tracking tab plays one nobody can hear: 30 Hz at -54 dB, below what laptop speakers or ears pick up, but
+// above Chrome's "silent" line, so Chrome treats the tab as playing and keeps it running during Meet, Sheets, Gmail.
+let keepNode = null;
+let keepWatch = null;
+function startKeepAlive(onChange) {
+  try {
+    const ctx = soundCtx || new (window.AudioContext || window.webkitAudioContext)();
+    soundCtx = ctx;
+    if (onChange && keepWatch !== onChange) {
+      if (keepWatch) ctx.removeEventListener?.('statechange', keepWatch);
+      keepWatch = onChange;
+      ctx.addEventListener?.('statechange', onChange);
+    }
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (!keepNode) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = 30;
+      g.gain.value = 0.002;
+      o.connect(g).connect(ctx.destination);
+      o.start();
+      keepNode = { o, g };
+    }
+  } catch {
+    /* no sound in this browser */
+  }
+}
+function stopKeepAlive() {
+  try {
+    keepNode?.o.stop();
+    keepNode?.o.disconnect();
+    keepNode?.g.disconnect();
+  } catch {
+    /* already stopped */
+  }
+  keepNode = null;
+}
+const keptAlive = () => Boolean(keepNode && soundCtx?.state === 'running');
+
 function beep(times = 3, loud = false) {
   try {
     const ctx = soundCtx || new (window.AudioContext || window.webkitAudioContext)();
@@ -989,6 +1030,29 @@ export function Tracker({ compact = false }) {
     };
   }, []);
   const tracking = live && leader;
+  // the tracking tab keeps itself running (see startKeepAlive); Chrome needs one click in the tab before any sound
+  const [awake, setAwake] = useState(false);
+  useEffect(() => {
+    if (!tracking) {
+      stopKeepAlive();
+      setAwake(false);
+      return undefined;
+    }
+    const sync = () => setAwake(keptAlive());
+    const go = () => {
+      startKeepAlive(sync);
+      setTimeout(sync, 150);
+    };
+    go();
+    window.addEventListener('pointerdown', go, true);
+    window.addEventListener('keydown', go, true);
+    return () => {
+      window.removeEventListener('pointerdown', go, true);
+      window.removeEventListener('keydown', go, true);
+      stopKeepAlive();
+    };
+  }, [tracking]);
+  const wake = tracking && !awake && <button className="pt-btn solid" onClick={() => startKeepAlive()}>Keep tracking on</button>;
   // why the portal goes quiet: noticed here, sent with the next report (HR sees "No internet 10:39–10:52" instead of "portal closed")
   const silence = useRef({ tick: Date.now(), vis: 'visible', offSince: null, queue: [] });
   const idleNow = useRef(null);
@@ -1208,6 +1272,7 @@ export function Tracker({ compact = false }) {
           <span className="wp-dot" />
           <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving' : 'On a break') : 'Work tracking on'}</b>
           {t.breakMax > 0 && <BreakUsed t={t} quiet={!leader} />}
+          {wake}
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
             : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Break</button>}
@@ -1223,7 +1288,9 @@ export function Tracker({ compact = false }) {
         <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving to a new place' : 'On a break') : 'Work tracking on'}</b>
         <small>Keep this portal open in a tab while you work.</small>
         {t.breakMax > 0 && <BreakUsed t={t} big quiet={!leader} />}
+        {wake && <small className="wp-warn">Click once anywhere on this page so tracking keeps running while you work in other tabs (Meet, Sheets, Gmail).</small>}
         <div className="em-row">
+          {wake}
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {typeof Notification !== 'undefined' && Notification.permission === 'default' && <button className="pt-btn" onClick={() => Notification.requestPermission().then(() => setT({ ...t }))}><LuBell /> Allow alerts</button>}
           {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
