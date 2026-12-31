@@ -3,7 +3,8 @@
 // Onboarding email (employees: with the offer letter) → the Google Form → access email (no password) → exit →
 // internship certificate / experience letter → access off after the last day. Every email has a preview and can be
 // edited before sending; every letter can be made from the template or uploaded as a ready PDF (kept in R2).
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { LuCheck, LuFileText, LuHistory, LuLogOut, LuMail, LuSettings, LuUpload, LuUserMinus, LuUserPlus, LuX } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { Avatar, fullDay, openFile, rupees, todayStr } from '@/lib/hr';
@@ -16,7 +17,11 @@ const STEPS = [
   ['exit_started', 'Leaving'],
   ['left', 'Left'],
 ];
-const STEP_I = Object.fromEntries(STEPS.map(([k], i) => [k, i]));
+// people who did not join through this flow get only the steps that really happen to them
+const STEPS_TEAM = [['access_sent', 'Working'], ['exit_started', 'Leaving'], ['left', 'Left']];
+const STEPS_PAST = [['exit_started', 'Letter to send'], ['left', 'Done']];
+const stepsOf = (o) => (o.source === 'past' ? STEPS_PAST : o.source === 'team' ? STEPS_TEAM : STEPS);
+const stepAt = (o) => Math.max(0, stepsOf(o).findIndex(([k]) => k === o.stage));
 const FILTERS = [
   ['joining', 'Joining', (o) => ['added', 'offer_sent', 'form_filled'].includes(o.stage)],
   ['working', 'Working', (o) => o.stage === 'access_sent'],
@@ -31,6 +36,28 @@ const t12 = (hm = '') => {
 const payOf = (o) => (o.type === 'intern' ? (o.pay?.paid && o.pay?.amount ? `${rupees(o.pay.amount)} / month` : 'Unpaid') : o.pay?.amount ? `${rupees(o.pay.amount)} / month` : '—');
 const bountyRule = (f) => f.type === 'employee' && /market|manage/i.test(`${f.designation || ''} ${f.department || ''}`);
 
+// every pop-up is drawn at page level (above the header and the tracking pill; never inside a glass card or another pop-up).
+// Inside the employee portal it keeps the portal's look (its styles hang on .ck-portal).
+const Scope = createContext('');
+function Pop({ onClose, pdf = false, children }) {
+  const scope = useContext(Scope);
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div className={scope}>
+      <div
+        className={`hr-overlay jn-ov${pdf ? ' jn-pdf' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation(); // a pop-up over a pop-up: closing this one never closes the one behind
+          if (e.target === e.currentTarget) onClose?.();
+        }}
+      >
+        {children}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 /** what HR should do next for this person (one button in the list) */
 function nextStep(o) {
   if (!o.addedByHr && o.stage === 'form_filled') return { label: 'Approve access', warn: true };
@@ -41,14 +68,19 @@ function nextStep(o) {
   return null;
 }
 
-export default function Joinees({ onChanged: tellParent }) {
+export default function Joinees({ onChanged: tellParent, onOpenChecklist, focus }) {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('joining');
   const [adding, setAdding] = useState(false);
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(() => focus?.id || null); // opened from the Checklists view: straight to that person's panel
   const [templates, setTemplates] = useState(false);
   const [teamExit, setTeamExit] = useState(false);
   const [past, setPast] = useState(false);
+  const root = useRef(null);
+  const [scope, setScope] = useState('');
+  useEffect(() => {
+    if (root.current?.closest('.ck-portal')) setScope('ck-portal');
+  }, []);
   const parent = useRef(tellParent);
   useEffect(() => {
     parent.current = tellParent;
@@ -66,7 +98,8 @@ export default function Joinees({ onChanged: tellParent }) {
   const shown = list.filter(FILTERS.find((f) => f[0] === filter)[2]);
   const count = (k) => list.filter(FILTERS.find((f) => f[0] === k)[2]).length;
   return (
-    <div className="card jn">
+    <Scope.Provider value={scope}>
+    <div className="card jn" ref={root}>
       <style>{css}</style>
       <div className="row hr-toolbar">
         <div className="row jn-actions">
@@ -102,27 +135,29 @@ export default function Joinees({ onChanged: tellParent }) {
                   {o.source === 'past' && <span className="jn-src">Past · letter only</span>}
                   <span className="muted small">{o.stage === 'exit_started' || o.stage === 'left' ? `Last day ${fullDay(o.exit?.lastDay)}` : `Joins ${fullDay(o.joiningDate)}`}</span>
                 </div>
-                <Steps stage={o.stage} />
+                <Steps o={o} />
                 <span className={`jn-next ${n?.warn ? 'warn' : ''} ${n?.wait ? 'wait' : ''}`}>{n ? n.label : 'Open'}</span>
               </button>
             );
           })}
         </div>
       )}
+    </div>
       {adding && <AddJoinee onClose={() => setAdding(false)} onDone={(o) => { setAdding(false); load(); setOpenId(o._id); }} />}
-      {openId && <Person id={openId} onClose={() => setOpenId(null)} onChanged={load} />}
+      {openId && <Person id={openId} onClose={() => setOpenId(null)} onChanged={load} onOpenChecklist={onOpenChecklist ? (cid) => { setOpenId(null); onOpenChecklist(cid); } : null} />}
       {templates && <Templates onClose={() => setTemplates(false)} />}
       {teamExit && <TeamExit list={list} onClose={() => setTeamExit(false)} onDone={(o) => { setTeamExit(false); load(); setFilter('leaving'); setOpenId(o._id); }} />}
       {past && <PastPerson onClose={() => setPast(false)} onDone={(o) => { setPast(false); load(); setFilter('leaving'); setOpenId(o._id); }} />}
-    </div>
+    </Scope.Provider>
   );
 }
 
-function Steps({ stage }) {
-  const at = STEP_I[stage] ?? 0;
+function Steps({ o }) {
+  const steps = stepsOf(o);
+  const at = stepAt(o);
   return (
-    <div className="jn-steps" title={STEPS[at][1]}>
-      {STEPS.map(([k, l], i) => <span key={k} className={i < at ? 'done' : i === at ? 'now' : ''}>{i === at ? l : ''}</span>)}
+    <div className="jn-steps" title={steps[at][1]}>
+      {steps.map(([k, l], i) => <span key={k} className={i < at ? 'done' : i === at ? 'now' : ''}>{i === at ? l : ''}</span>)}
     </div>
   );
 }
@@ -147,11 +182,11 @@ function JoineeFields({ f, setF }) {
         <label>Joining date<input type="date" value={f.joiningDate} onChange={set('joiningDate')} required /></label>
       </div>
       <h4 className="jn-h">Working time</h4>
-      <div className="hr-grid three">
+      <div className="hr-grid two">
         <label>Working days<input value={f.days} onChange={set('days')} placeholder="Monday to Saturday (6 days a week)" /></label>
-        <label>From<input type="time" value={f.hours.from} onChange={(e) => setF({ ...f, hours: { ...f.hours, from: e.target.value } })} /></label>
-        <label>To<input type="time" value={f.hours.to} onChange={(e) => setF({ ...f, hours: { ...f.hours, to: e.target.value } })} /></label>
         <label>Work mode<select value={f.workMode} onChange={set('workMode')}>{['Work From Office', 'Remote (Work From Home)', 'Hybrid'].map((m) => <option key={m}>{m}</option>)}</select></label>
+        <label>Starts at<input type="time" value={f.hours.from} onChange={(e) => setF({ ...f, hours: { ...f.hours, from: e.target.value } })} /></label>
+        <label>Ends at<input type="time" value={f.hours.to} onChange={(e) => setF({ ...f, hours: { ...f.hours, to: e.target.value } })} /></label>
       </div>
       <h4 className="jn-h">{intern ? 'Stipend' : 'Salary'}</h4>
       {intern ? (
@@ -161,7 +196,7 @@ function JoineeFields({ f, setF }) {
           <label>Duration (months)<input type="number" min="0" max="24" value={f.durationMonths || ''} onChange={set('durationMonths')} /></label>
         </div>
       ) : (
-        <div className="hr-grid three">
+        <div className="hr-grid two">
           <label>Monthly salary (₹)<input type="number" min="0" value={f.pay.amount || ''} onChange={(e) => setF({ ...f, pay: { ...f.pay, amount: e.target.value } })} /></label>
           <label>First month, if different (₹)<input type="number" min="0" value={f.pay.firstMonth || ''} onChange={(e) => setF({ ...f, pay: { ...f.pay, firstMonth: e.target.value } })} /></label>
           <label>Probation (months)<input type="number" min="0" max="24" value={f.probationMonths || ''} onChange={set('probationMonths')} /></label>
@@ -191,7 +226,7 @@ function AddJoinee({ onClose, onDone }) {
     setBusy(false);
   };
   return (
-    <div className="hr-overlay" onClick={onClose}>
+    <Pop onClose={onClose}>
       <form className="hr-modal jn-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
         <div className="row hr-panel-head"><h2>Add joinee</h2><button type="button" className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
         <JoineeFields f={f} setF={setF} />
@@ -200,7 +235,7 @@ function AddJoinee({ onClose, onDone }) {
           <button className="btn" disabled={busy}>{busy ? 'Adding…' : 'Add'}</button>
         </div>
       </form>
-    </div>
+    </Pop>
   );
 }
 
@@ -227,7 +262,7 @@ function TeamExit({ list, onClose, onDone }) {
     setBusy(false);
   };
   return (
-    <div className="hr-overlay" onClick={onClose}>
+    <Pop onClose={onClose}>
       <form className="hr-modal jn-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
         <div className="row hr-panel-head"><h2>Exit for a team member</h2><button type="button" className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
         <p className="muted small">For someone already working here. Then send the exit interview email and their certificate / experience letter; their access turns off by itself after the last day.</p>
@@ -245,7 +280,7 @@ function TeamExit({ list, onClose, onDone }) {
           <button className="btn" disabled={busy || !f.user}>{busy ? 'Starting…' : 'Start exit'}</button>
         </div>
       </form>
-    </div>
+    </Pop>
   );
 }
 
@@ -267,7 +302,7 @@ function PastPerson({ onClose, onDone }) {
     setBusy(false);
   };
   return (
-    <div className="hr-overlay" onClick={onClose}>
+    <Pop onClose={onClose}>
       <form className="hr-modal jn-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
         <div className="row hr-panel-head"><h2>Past intern / employee</h2><button type="button" className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
         <p className="muted small">For someone who is not in the CRM (no login), to send their internship certificate or experience letter.</p>
@@ -287,12 +322,12 @@ function PastPerson({ onClose, onDone }) {
           <button className="btn" disabled={busy}>{busy ? 'Adding…' : 'Add'}</button>
         </div>
       </form>
-    </div>
+    </Pop>
   );
 }
 
 /* ---------------- one person ---------------- */
-function Person({ id, onClose, onChanged }) {
+function Person({ id, onClose, onChanged, onOpenChecklist }) {
   const [o, setO] = useState(null);
   const [mail, setMail] = useState(null); // 'onboard' | 'exit_interview' | 'letter'
   const [editing, setEditing] = useState(false);
@@ -316,18 +351,18 @@ function Person({ id, onClose, onChanged }) {
     }
     setBusy('');
   };
-  if (!o) return <div className="hr-overlay"><div className="hr-modal jn-panel"><p className="muted">Loading…</p></div></div>;
-  const at = STEP_I[o.stage] ?? 0;
+  if (!o) return <Pop><div className="hr-modal jn-panel"><p className="muted">Loading…</p></div></Pop>;
+  const at = stepAt(o);
   const answers = Object.entries(o.form?.answers || {});
   return (
-    <div className="hr-overlay" onClick={onClose}>
+    <Pop onClose={onClose}>
       <div className="hr-modal jn-panel" onClick={(e) => e.stopPropagation()}>
         <div className="row hr-panel-head">
           <div className="tm-who"><Avatar name={o.name} size={44} /><div><h2>{o.name}</h2><span className="tm-sub">{o.designation || o.type} · {o.email}</span></div></div>
           <button type="button" className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button>
         </div>
         <div className="jn-track">
-          {STEPS.map(([k, l], i) => <div key={k} className={i < at ? 'done' : i === at ? 'now' : ''}><span>{i < at ? <LuCheck /> : i + 1}</span>{l}</div>)}
+          {stepsOf(o).map(([k, l], i) => <div key={k} className={i < at ? 'done' : i === at ? 'now' : ''}><span>{i < at || (o.stage === 'left' && i === at) ? <LuCheck /> : i + 1}</span>{l}</div>)}
         </div>
 
         {/* 1. details */}
@@ -352,6 +387,9 @@ function Person({ id, onClose, onChanged }) {
             </div>
           )}
         </section>
+
+        {/* their joining / exit checklist, right here */}
+        <ChecklistBox o={o} onChanged={(x) => done(x)} onOpen={onOpenChecklist} />
 
         {/* 2. onboarding email (+ offer letter for employees) – only for people joining through this flow */}
         {(o.source || 'new') === 'new' && <section className="jn-sec">
@@ -440,7 +478,7 @@ function Person({ id, onClose, onChanged }) {
         </section>
       </div>
       {mail && <MailBox o={o} kind={mail} onClose={() => setMail(null)} onSent={(x) => { setMail(null); done(x, 'Email sent ✓'); }} />}
-    </div>
+    </Pop>
   );
 }
 const sentAt = (o, kind) => {
@@ -466,6 +504,61 @@ function EditDetails({ o, onSaved }) {
       <JoineeFields f={f} setF={setF} />
       <div className="row jn-foot"><span /><button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div>
     </form>
+  );
+}
+
+/* ---------------- the person's checklist inside their panel ---------------- */
+function ChecklistBox({ o, onChanged, onOpen }) {
+  const list = o.checklists || [];
+  const [pick, setPick] = useState(null);
+  const [busy, setBusy] = useState('');
+  if (o.source === 'past') return null;
+  if (!list.length) {
+    return (
+      <section className="jn-sec">
+        <div className="row jn-sec-head"><h3>Checklist</h3></div>
+        <p className="muted small">{o.user ? 'No checklist yet.' : 'The joining checklist opens by itself as soon as the form is filled and access is sent — HR and the joinee then tick it from here and from their portal.'}</p>
+      </section>
+    );
+  }
+  const c = list.find((x) => x._id === pick) || list.find((x) => x.status === 'open') || list[0];
+  const today = todayStr();
+  const tick = async (it) => {
+    setBusy(it._id);
+    try {
+      await api(`/api/hr/checklists/${c._id}/items/${it._id}`, { method: 'PUT', body: { done: !it.done } });
+      onChanged(await api(`/api/hr/onboarding/${o._id}`));
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+    setBusy('');
+  };
+  const pct = c.summary.total ? Math.round((c.summary.done / c.summary.total) * 100) : 0;
+  return (
+    <section className="jn-sec">
+      <div className="row jn-sec-head">
+        <h3>{c.kind === 'join' ? 'Joining checklist' : 'Exit checklist'}</h3>
+        <div className="row jn-btns">
+          {list.length > 1 && list.filter((x) => x._id !== c._id).map((x) => <button key={x._id} className="jn-link" onClick={() => setPick(x._id)}>See {x.kind === 'join' ? 'joining' : 'exit'} checklist</button>)}
+          {onOpen && <button className="btn ghost sm" onClick={() => onOpen(c._id)}>Open full checklist</button>}
+        </div>
+      </div>
+      <div className="jn-ck-prog">
+        <div><span style={{ width: `${pct}%` }} /></div>
+        <small>{c.summary.done} of {c.summary.total} done{c.summary.late ? <b> · {c.summary.late} late</b> : ''}{c.status !== 'open' ? ' · finished' : ''}</small>
+      </div>
+      <ul className="jn-ck">
+        {c.items.map((it) => (
+          <li key={it._id} className={`${it.done ? 'done' : ''} ${!it.done && it.due && it.due < today ? 'late' : ''}`}>
+            <label>
+              <input type="checkbox" checked={it.done} disabled={busy === it._id} onChange={() => tick(it)} />
+              <span>{it.title}</span>
+            </label>
+            <small>{it.who === 'employee' ? 'Employee' : 'HR'}{it.due ? ` · ${fullDay(it.due)}` : ''}{it.done && it.doneBy ? ` · ✓ ${it.doneBy}` : ''}{it.files ? ` · ${it.files} file${it.files > 1 ? 's' : ''}` : ''}</small>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -548,12 +641,12 @@ function LetterBox({ o, which, title, leftOn: givenLeftOn, onSaved }) {
         </div>
       )}
       {preview && (
-        <div className="hr-overlay jn-pdf" onClick={() => setPreview('')}>
+        <Pop onClose={() => setPreview('')} pdf>
           <div className="hr-modal" onClick={(e) => e.stopPropagation()}>
             <div className="row hr-panel-head"><h2>{title}</h2><button className="btn ghost sm" onClick={() => setPreview('')} aria-label="Close"><LuX /></button></div>
             <iframe src={preview} title={title} />
           </div>
-        </div>
+        </Pop>
       )}
     </div>
   );
@@ -597,7 +690,7 @@ function MailBox({ o, kind, onClose, onSent }) {
     }
   };
   return (
-    <div className="hr-overlay" onClick={onClose}>
+    <Pop onClose={onClose}>
       <div className="hr-modal jn-mail" onClick={(e) => e.stopPropagation()}>
         <div className="row hr-panel-head"><h2>{kind === 'onboard' ? 'Onboarding email' : kind === 'exit_interview' ? 'Exit interview email' : `${o.letterName} email`}</h2><button className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
         {!d ? <p className="muted">Loading…</p> : (
@@ -623,14 +716,14 @@ function MailBox({ o, kind, onClose, onSent }) {
         )}
       </div>
       {pdf && (
-        <div className="hr-overlay jn-pdf" onClick={() => setPdf('')}>
+        <Pop onClose={() => setPdf('')} pdf>
           <div className="hr-modal" onClick={(e) => e.stopPropagation()}>
             <div className="row hr-panel-head"><h2>{d?.attachName}</h2><button className="btn ghost sm" onClick={() => setPdf('')} aria-label="Close"><LuX /></button></div>
             <iframe src={pdf} title="Letter" />
           </div>
-        </div>
+        </Pop>
       )}
-    </div>
+    </Pop>
   );
 }
 
@@ -665,7 +758,7 @@ function Templates({ onClose }) {
   };
   const cur = TPL.find((x) => x[0] === on);
   return (
-    <div className="hr-overlay" onClick={onClose}>
+    <Pop onClose={onClose}>
       <div className="hr-modal jn-tpl" onClick={(e) => e.stopPropagation()}>
         <div className="row hr-panel-head"><h2>Email & letter templates</h2><button className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
         {!t ? <p className="muted">Loading…</p> : (
@@ -684,11 +777,20 @@ function Templates({ onClose }) {
           </div>
         )}
       </div>
-    </div>
+    </Pop>
   );
 }
 
 const css = `
+.jn-ov { position: fixed; inset: 0; z-index: 300; overflow-y: auto; padding: 32px 20px; box-sizing: border-box; display: flex; align-items: flex-start; justify-content: center; background: rgba(14,42,51,.28); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.jn-ov > .hr-modal { margin: auto; background: #fff; border-radius: 20px; padding: 24px; max-width: 100%; box-sizing: border-box; display: flex; flex-direction: column; box-shadow: 0 24px 70px rgba(15,23,42,.22); }
+.jn-ov .hr-panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.jn-ov h2 { margin: 0; font-size: 19px; }
+.jn-ov input, .jn-ov select, .jn-ov textarea { font: inherit; font-size: 14px; padding: 10px 12px; border-radius: 11px; border: 1px solid rgba(148,163,184,.45); background: #fff; color: #0f172a; width: 100%; box-sizing: border-box; }
+.jn-ov input:focus, .jn-ov select:focus, .jn-ov textarea:focus { outline: none; border-color: var(--c-300, #7ad7ea); box-shadow: 0 0 0 3px rgba(50,193,223,.15); }
+.jn-ov .hr-grid { display: grid; gap: 14px; }
+.jn-ov .hr-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.jn-ov .hr-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .jn .hr-toolbar { justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .jn-filter { margin-bottom: 18px; }
 .jn-actions { gap: 12px; flex-wrap: wrap; align-items: center; }
@@ -707,6 +809,19 @@ const css = `
 .jn-mid { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .jn-type { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 3px 10px; background: #eef2ff; color: #4338ca; }
 .jn-type.employee { background: #ecfdf3; color: #15803d; }
+.jn-ck-prog { width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.jn-ck-prog > div { height: 8px; border-radius: 99px; background: #eef2f6; overflow: hidden; }
+.jn-ck-prog > div span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #4fcde7, #1fb0cf); }
+.jn-ck-prog small { font-size: 12.5px; color: #64748b; }
+.jn-ck-prog b { color: #dc2626; }
+.jn-ck { list-style: none; margin: 0; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.jn-ck li { border: 1px solid rgba(148,163,184,.22); border-radius: 12px; padding: 9px 12px; display: flex; flex-direction: column; gap: 3px; background: #fff; }
+.jn-ck li.done { background: #f8fafc; }
+.jn-ck li.done span { text-decoration: line-through; color: #64748b; }
+.jn-ck li.late { border-color: rgba(220,38,38,.35); background: #fff7f7; }
+.jn-ck label { display: flex !important; flex-direction: row !important; align-items: flex-start; gap: 9px; font-size: 13.5px !important; color: #0f172a !important; cursor: pointer; }
+.jn-ck input[type=checkbox] { width: 16px !important; height: 16px; margin-top: 2px; flex-shrink: 0; padding: 0 !important; }
+.jn-ck small { font-size: 11.5px; color: #94a3b8; padding-left: 25px; }
 .jn-src { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 3px 10px; background: #f1f5f9; color: #475569; }
 .jn-note { margin: 0; width: 100%; box-sizing: border-box; font-size: 13.5px; color: #475569; background: #f8fafc; border-radius: 12px; padding: 10px 14px; }
 .jn-bounty { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 3px 10px; background: #fff7ed; color: #c2410c; }
@@ -781,6 +896,7 @@ const css = `
   .jn-row { grid-template-columns: 1fr; gap: 10px; }
   .jn-next { justify-self: start; }
   .jn-facts, .jn-ans dl, .hr-grid.three { grid-template-columns: 1fr 1fr; }
+  .jn-ck { grid-template-columns: 1fr; }
   .jn-tpl-body { grid-template-columns: 1fr; }
   .jn-tpl-body nav { flex-direction: row; flex-wrap: wrap; }
 }

@@ -2,7 +2,8 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { User } from '../models.js';
-import { HrFile } from '../hr-models.js';
+import { Checklist, HrFile } from '../hr-models.js';
+import { summary as checkSummary } from '../checklists.js';
 import {
   Onboarding,
   STAGES,
@@ -38,10 +39,17 @@ async function one(idv) {
   if (!o) throw fail(404, 'Not found');
   return o;
 }
-const view = (o) => {
+const view = (o, checklists) => {
   const x = o.toObject ? o.toObject() : o;
-  return { ...x, bounty: bountyAllowed(x), position: positionFor(x), letter: letterKind(x), letterName: LETTER_NAME[letterKind(x)] };
+  return { ...x, bounty: bountyAllowed(x), position: positionFor(x), letter: letterKind(x), letterName: LETTER_NAME[letterKind(x)], ...(checklists ? { checklists } : {}) };
 };
+// the person's joining / exit checklists, newest first (shown inside their panel)
+async function checklistsOf(o) {
+  if (!o.user) return [];
+  const list = await Checklist.find({ user: o.user }).sort({ createdAt: -1 }).lean();
+  return list.map((c) => ({ _id: c._id, kind: c.kind, type: c.type, start: c.start, end: c.end, status: c.status, summary: checkSummary(c), items: c.items.map((i) => ({ _id: i._id, title: i.title, who: i.who, due: i.due, done: i.done, doneBy: i.doneBy, files: (i.files || []).length, file: i.file })) }));
+}
+const full = async (o) => view(o, await checklistsOf(o));
 function fields(b, o = {}) {
   const type = b.type === 'intern' || b.type === 'employee' ? b.type : o.type;
   return {
@@ -98,7 +106,7 @@ router.post(
     if (!lastDay) throw fail(400, 'Choose the last working day');
     const o = await fromTeamMember(checkId(req.body?.user), req.user);
     if (o.stage === 'access_sent') await startExit(o, { lastDay, by: req.user });
-    res.status(201).json(view(o));
+    res.status(201).json(await full(o));
   })
 );
 
@@ -115,7 +123,7 @@ router.post(
   })
 );
 
-router.get('/:id', ah(async (req, res) => res.json(view(await one(req.params.id)))));
+router.get('/:id', ah(async (req, res) => res.json(await full(await one(req.params.id)))));
 
 router.put(
   '/:id',
@@ -126,7 +134,7 @@ router.put(
     if (f.email !== o.email && o.user) throw fail(400, 'The login already exists – change the email in People');
     Object.assign(o, f);
     await o.save();
-    res.json(view(o));
+    res.json(await full(o));
   })
 );
 
@@ -173,7 +181,7 @@ router.post(
     if (kind === 'onboard' && o.stage === 'added') o.stage = 'offer_sent';
     o.log.push({ at: new Date(), text: `${kind === 'onboard' ? 'Onboarding email' : kind === 'letter' ? LETTER_NAME[letterKind(o)] : 'Exit interview email'} sent by ${req.user}` });
     await o.save();
-    res.json(view(o));
+    res.json(await full(o));
   })
 );
 
@@ -229,7 +237,7 @@ router.put(
     else o.exit = { ...(o.exit?.toObject?.() || {}), letter: slot, ...(b.leftOn ? { leftOn: day(b.leftOn) } : {}) };
     o.log.push({ at: new Date(), text: `${LETTER_NAME[slotKind(o, which)]} ${b.fileId ? 'uploaded' : b.clear ? 'reset to the template' : 'edited'} by ${req.user}` });
     await o.save();
-    res.json(view(o));
+    res.json(await full(o));
   })
 );
 
@@ -247,7 +255,7 @@ router.post(
     } catch (e) {
       throw fail(e.status || 502, e.message);
     }
-    res.json(view(o));
+    res.json(await full(o));
   })
 );
 
@@ -256,7 +264,7 @@ router.post(
   ah(async (req, res) => {
     const o = await one(req.params.id);
     await startExit(o, { lastDay: day(req.body?.lastDay), by: req.user });
-    res.json(view(o));
+    res.json(await full(o));
   })
 );
 router.post(
@@ -265,7 +273,7 @@ router.post(
     const o = await one(req.params.id);
     if (o.stage !== 'exit_started') throw fail(400, 'Start the exit first');
     await closeAccess(o, req.user); // no login: only marked "Left"
-    res.json(view(o));
+    res.json(await full(o));
   })
 );
 

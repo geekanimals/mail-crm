@@ -509,7 +509,8 @@ export async function giveAccess(o, by) {
   o.stage = 'access_sent';
   say(o, `Access sent (${position === 'executive' ? 'portal + Bounty Executive' : 'portal only'})`);
   await o.save();
-  if (o.joiningDate) await startChecklist({ user: u._id, kind: 'join', type: o.type, start: o.joiningDate, by }).catch(() => {}); // already open → fine
+  const start = o.joiningDate || employee.joiningDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  await startChecklist({ user: u._id, kind: 'join', type: o.type, start, by }).catch((e) => { if (e.status !== 409) say(o, `Joining checklist not started: ${e.message}`); }); // already open → fine
   if (o.form?.at) await autoTick(u._id, 'join', /joining form/i, { note: 'Filled the onboarding Google Form' });
   if (position === 'executive') sendPosition(u); // Bounty only for marketing / management
   return o;

@@ -30,7 +30,9 @@ router.get(
     const q = req.query.status === 'all' ? {} : req.query.status === 'closed' ? { status: { $ne: 'open' } } : { status: 'open' };
     const list = await Checklist.find(q).sort({ status: 1, updatedAt: -1 }).limit(300).lean();
     const users = new Map((await User.find({ _id: { $in: list.map((c) => c.user) } }).lean()).map((u) => [String(u._id), u]));
-    res.json(list.map((c) => ({ _id: c._id, kind: c.kind, type: c.type, start: c.start, end: c.end, status: c.status, startedBy: c.startedBy, createdAt: c.createdAt, closedAt: c.closedAt, person: person(users.get(String(c.user))), summary: summary(c) })));
+    const { Onboarding } = await import('../onboarding.js');
+    const flows = new Map((await Onboarding.find({ user: { $in: list.map((c) => c.user) } }).sort({ createdAt: 1 }).select('user').lean()).map((o) => [String(o.user), String(o._id)]));
+    res.json(list.map((c) => ({ flow: flows.get(String(c.user)) || null, _id: c._id, kind: c.kind, type: c.type, start: c.start, end: c.end, status: c.status, startedBy: c.startedBy, createdAt: c.createdAt, closedAt: c.closedAt, person: person(users.get(String(c.user))), summary: summary(c) })));
   })
 );
 

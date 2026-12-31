@@ -58,6 +58,7 @@ export default function Checklists({ team: given, reloadOverview, portal = false
   };
 
   const [view, setView] = useState('people'); // people joining & leaving (the flow) | checklists
+  const [focus, setFocus] = useState(null); // open this person's joining & exit panel
   // the joining & leaving flow starts / ticks checklists: show them fresh every time this view opens
   useEffect(() => {
     if (view === 'checklists') load();
@@ -68,10 +69,10 @@ export default function Checklists({ team: given, reloadOverview, portal = false
       <style>{css}</style>
       {portal && <style>{portalCss}</style>}
       <div className="ck-views">
-        <button className={view === 'people' ? 'on' : ''} onClick={() => setView('people')}>Joining & leaving</button>
+        <button className={view === 'people' ? 'on' : ''} onClick={() => { setFocus(null); setView('people'); }}>Joining & leaving</button>
         <button className={view === 'checklists' ? 'on' : ''} onClick={() => setView('checklists')}>Checklists</button>
       </div>
-      {view === 'people' && <Joinees onChanged={changed} />}
+      {view === 'people' && <Joinees onChanged={changed} focus={focus} onOpenChecklist={(id) => { setView('checklists'); setOpenId(id); }} />}
       {view === 'checklists' && <div className="card">
         <div className="row hr-toolbar">
           <div className="row ck-actions">
@@ -112,7 +113,10 @@ export default function Checklists({ team: given, reloadOverview, portal = false
                     {onCol('startedBy') && <td data-label="Started by">{c.startedBy || '—'}</td>}
                     {onCol('created') && <td data-label="Started on">{c.createdAt ? fullDay(String(c.createdAt).slice(0, 10)) : '—'}</td>}
                     {onCol('closed') && <td data-label="Closed on">{c.closedAt ? fullDay(String(c.closedAt).slice(0, 10)) : '—'}</td>}
-                    <td><button className="btn sm" onClick={() => setOpenId(c._id)}>Open</button></td>
+                    <td><div className="row ck-open">
+                      {c.flow && <button className="btn ghost sm" title="Their joining & exit: emails, form, documents, letters" onClick={() => { setFocus({ id: c.flow, at: Date.now() }); setView('people'); }}>Joining & exit</button>}
+                      <button className="btn sm" onClick={() => setOpenId(c._id)}>Open</button>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>
@@ -444,6 +448,7 @@ function Settings({ onClose }) {
 
 const css = `
 .ck-actions { gap: 8px; flex-wrap: wrap; }
+.ck-open { gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
 .ck-views { display: inline-flex; gap: 4px; background: #f1f5f9; border-radius: 12px; padding: 4px; margin-bottom: 16px; }
 .ck-views button { border: 0; background: none; border-radius: 9px; padding: 8px 18px; font: inherit; font-size: 14px; color: #475569; cursor: pointer; }
 .ck-views button.on { background: #fff; color: var(--c-700, #0b87a5); font-weight: 600; box-shadow: 0 1px 4px rgba(15,23,42,.08); }
