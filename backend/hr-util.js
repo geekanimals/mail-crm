@@ -51,7 +51,9 @@ export async function registerFor(user, month) {
 
 export async function balanceFor(user, year = +today().slice(0, 4)) {
   const leaves = await Leave.find({ user: user._id, from: { $gte: `${year}-01-01`, $lte: `${year}-12-31` } }).lean();
-  return leaveBalance({ joiningDate: user.employee?.joiningDate || '', year, today: today(), leaves });
+  // Joining & Exit terms: no paid leave during probation, then the person's own rate (default 0.5 a month)
+  const t = user.terms || {};
+  return leaveBalance({ joiningDate: user.employee?.joiningDate || '', year, today: today(), leaves, probationMonths: Number(t.probationMonths) || 0, perMonth: t.leavesPerMonth != null && t.leavesPerMonth !== '' ? Number(t.leavesPerMonth) : 0.5 });
 }
 
 /** working days a leave asks for (Sundays and holidays are not counted) */

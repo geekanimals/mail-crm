@@ -37,18 +37,26 @@ export function weekOf(day) {
   return addDays(day, dow === 0 ? -6 : 1 - dow);
 }
 
-/** paid leave earned in `year` up to (and including) the month of `upto`: 0.5 per month */
-export function leaveEarned(joiningDate, year, upto) {
+/** the day probation ends (joining date + months) */
+const afterMonths = (day, n) => {
+  const [y, m, d] = day.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1 + n, d));
+  return t.toISOString().slice(0, 10);
+};
+/** paid leave earned in `year` up to (and including) the month of `upto`: 0.5 per month (or the person's own rate),
+ *  counted from the end of probation when there is one */
+export function leaveEarned(joiningDate, year, upto, { probationMonths = 0, perMonth = 0.5 } = {}) {
+  if (isDay(joiningDate) && probationMonths > 0) joiningDate = afterMonths(joiningDate, probationMonths);
   const start = isDay(joiningDate) && joiningDate > `${year}-01-01` ? joiningDate : `${year}-01-01`;
   const end = upto.slice(0, 4) > String(year) ? `${year}-12-31` : upto;
   if (start.slice(0, 4) !== String(year) || end < start) return 0;
   const months = (+end.slice(0, 4) - +start.slice(0, 4)) * 12 + (+end.slice(5, 7) - +start.slice(5, 7)) + 1;
-  return months * 0.5;
+  return months * perMonth;
 }
 
 /** leave position for a year: earned, used (approved paid days), pending (days asked, not decided), available */
-export function leaveBalance({ joiningDate, year, today, leaves = [] }) {
-  const earned = leaveEarned(joiningDate, year, today);
+export function leaveBalance({ joiningDate, year, today, leaves = [], probationMonths = 0, perMonth = 0.5 }) {
+  const earned = leaveEarned(joiningDate, year, today, { probationMonths, perMonth });
   const inYear = leaves.filter((l) => l.from.slice(0, 4) === String(year));
   const used = inYear.filter((l) => l.status === 'approved').reduce((n, l) => n + (l.paidDays || 0), 0);
   const unpaid = inYear.filter((l) => l.status === 'approved').reduce((n, l) => n + (l.unpaidDays || 0), 0);

@@ -4,7 +4,7 @@
 // internship certificate / experience letter → access off after the last day. Every email has a preview and can be
 // edited before sending; every letter can be made from the template or uploaded as a ready PDF (kept in R2).
 import { useCallback, useEffect, useState } from 'react';
-import { LuCheck, LuFileText, LuLogOut, LuMail, LuSettings, LuUpload, LuUserPlus, LuX } from 'react-icons/lu';
+import { LuCheck, LuFileText, LuHistory, LuLogOut, LuMail, LuSettings, LuUpload, LuUserMinus, LuUserPlus, LuX } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { Avatar, fullDay, openFile, rupees, todayStr } from '@/lib/hr';
 
@@ -37,7 +37,7 @@ function nextStep(o) {
   if (o.stage === 'added') return { label: 'Send onboarding email' };
   if (o.stage === 'offer_sent') return { label: 'Waiting for the form', wait: true };
   if (o.stage === 'form_filled') return { label: 'Send access', warn: true };
-  if (o.stage === 'exit_started') return o.mails?.some((m) => m.kind === 'letter') ? { label: `Access off after ${fullDay(o.exit?.lastDay)}`, wait: true } : { label: `Send ${o.letterName}` };
+  if (o.stage === 'exit_started') return o.mails?.some((m) => m.kind === 'letter') ? (o.user ? { label: `Access off after ${fullDay(o.exit?.lastDay)}`, wait: true } : { label: `${o.letterName} sent`, wait: true }) : { label: `Send ${o.letterName}` };
   return null;
 }
 
@@ -47,6 +47,8 @@ export default function Joinees() {
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState(null);
   const [templates, setTemplates] = useState(false);
+  const [teamExit, setTeamExit] = useState(false);
+  const [past, setPast] = useState(false);
   const load = useCallback(() => api('/api/hr/onboarding').then(setData).catch((e) => notify(e.message, 'error')), []);
   useEffect(() => {
     load();
@@ -60,13 +62,17 @@ export default function Joinees() {
       <div className="row hr-toolbar">
         <div className="row jn-actions">
           <button className="btn" onClick={() => setAdding(true)}><LuUserPlus /> Add joinee</button>
+          <button className="btn ghost" onClick={() => setTeamExit(true)}><LuUserMinus /> Exit for a team member</button>
+          <button className="btn ghost" onClick={() => setPast(true)}><LuHistory /> Past intern / employee</button>
+        </div>
+        <button className="btn ghost" onClick={() => setTemplates(true)}><LuSettings /> Email & letter templates</button>
+      </div>
+      <div className="jn-filter">
           <div className="jn-seg">
             {FILTERS.map(([k, l]) => (
               <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}{k !== 'all' && count(k) ? <span>{count(k)}</span> : null}</button>
             ))}
           </div>
-        </div>
-        <button className="btn ghost" onClick={() => setTemplates(true)}><LuSettings /> Email & letter templates</button>
       </div>
       {!data ? <p className="muted">Loading…</p> : shown.length === 0 ? (
         <div className="jn-empty">
@@ -83,7 +89,8 @@ export default function Joinees() {
                 <div className="tm-who"><Avatar name={o.name} size={38} /><div><b>{o.name}</b><span className="tm-sub">{o.designation || (o.type === 'intern' ? 'Intern' : 'Employee')} · {o.email}</span></div></div>
                 <div className="jn-mid">
                   <span className={`jn-type ${o.type}`}>{o.type === 'intern' ? 'Intern' : 'Employee'}</span>
-                  {o.bounty && <span className="jn-bounty" title="Marketing / management: gets Bounty as Executive">Bounty</span>}
+                  {o.bounty && o.user && <span className="jn-bounty" title="Marketing / management: gets Bounty as Executive">Bounty</span>}
+                  {o.source === 'past' && <span className="jn-src">Past · letter only</span>}
                   <span className="muted small">{o.stage === 'exit_started' || o.stage === 'left' ? `Last day ${fullDay(o.exit?.lastDay)}` : `Joins ${fullDay(o.joiningDate)}`}</span>
                 </div>
                 <Steps stage={o.stage} />
@@ -96,6 +103,8 @@ export default function Joinees() {
       {adding && <AddJoinee onClose={() => setAdding(false)} onDone={(o) => { setAdding(false); load(); setOpenId(o._id); }} />}
       {openId && <Person id={openId} onClose={() => setOpenId(null)} onChanged={load} />}
       {templates && <Templates onClose={() => setTemplates(false)} />}
+      {teamExit && <TeamExit list={list} onClose={() => setTeamExit(false)} onDone={(o) => { setTeamExit(false); load(); setFilter('leaving'); setOpenId(o._id); }} />}
+      {past && <PastPerson onClose={() => setPast(false)} onDone={(o) => { setPast(false); load(); setFilter('leaving'); setOpenId(o._id); }} />}
     </div>
   );
 }
@@ -186,6 +195,93 @@ function AddJoinee({ onClose, onDone }) {
   );
 }
 
+/* ---------------- exit for someone already in the team ---------------- */
+function TeamExit({ list, onClose, onDone }) {
+  const [team, setTeam] = useState(null);
+  const [f, setF] = useState({ user: '', lastDay: todayStr() });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api('/api/team').then(setTeam).catch((e) => notify(e.message, 'error'));
+  }, []);
+  const leaving = new Set(list.filter((o) => o.user && ['exit_started', 'left'].includes(o.stage)).map((o) => String(o.user)));
+  const people = (team || []).filter((m) => m.active && !leaving.has(String(m._id)));
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const o = await api('/api/hr/onboarding/team-exit', { method: 'POST', body: f });
+      notify(`Exit started for ${o.name} – exit checklist is open`);
+      onDone(o);
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="hr-overlay" onClick={onClose}>
+      <form className="hr-modal jn-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
+        <div className="row hr-panel-head"><h2>Exit for a team member</h2><button type="button" className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
+        <p className="muted small">For someone already working here. Then send the exit interview email and their certificate / experience letter; their access turns off by itself after the last day.</p>
+        <div className="hr-grid two">
+          <label>Team member
+            <select value={f.user} onChange={(e) => setF({ ...f, user: e.target.value })} required>
+              <option value="">{team ? 'Choose…' : 'Loading…'}</option>
+              {people.map((m) => <option key={m._id} value={m._id}>{m.name}{m.title ? ` · ${m.title}` : ''}</option>)}
+            </select>
+          </label>
+          <label>Last working day<input type="date" value={f.lastDay} onChange={(e) => setF({ ...f, lastDay: e.target.value })} required /></label>
+        </div>
+        <div className="row jn-foot">
+          <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+          <button className="btn" disabled={busy || !f.user}>{busy ? 'Starting…' : 'Start exit'}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* ---------------- a past intern / employee: only their letter ---------------- */
+function PastPerson({ onClose, onDone }) {
+  const [f, setF] = useState({ type: 'intern', name: '', email: '', designation: '', department: '', joiningDate: '', leftOn: todayStr() });
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const o = await api('/api/hr/onboarding/past', { method: 'POST', body: f });
+      notify(`${o.name} added – now send the ${o.letterName.toLowerCase()}`);
+      onDone(o);
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="hr-overlay" onClick={onClose}>
+      <form className="hr-modal jn-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
+        <div className="row hr-panel-head"><h2>Past intern / employee</h2><button type="button" className="btn ghost sm" onClick={onClose} aria-label="Close"><LuX /></button></div>
+        <p className="muted small">For someone who is not in the CRM (no login), to send their internship certificate or experience letter.</p>
+        <div className="jn-seg big">
+          {[['intern', 'Intern'], ['employee', 'Employee']].map(([k, l]) => <button type="button" key={k} className={f.type === k ? 'on' : ''} onClick={() => setF({ ...f, type: k })}>{l}</button>)}
+        </div>
+        <div className="hr-grid two">
+          <label>Full name<input value={f.name} onChange={set('name')} required /></label>
+          <label>Email<input type="email" value={f.email} onChange={set('email')} required /></label>
+          <label>Designation<input value={f.designation} onChange={set('designation')} placeholder={f.type === 'intern' ? 'e.g. Influencer Marketing Intern' : 'e.g. Content Creator'} /></label>
+          <label>Department<input value={f.department} onChange={set('department')} /></label>
+          <label>Joining date<input type="date" value={f.joiningDate} onChange={set('joiningDate')} required /></label>
+          <label>Date of leaving<input type="date" value={f.leftOn} onChange={set('leftOn')} required /></label>
+        </div>
+        <div className="row jn-foot">
+          <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+          <button className="btn" disabled={busy}>{busy ? 'Adding…' : 'Add'}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 /* ---------------- one person ---------------- */
 function Person({ id, onClose, onChanged }) {
   const [o, setO] = useState(null);
@@ -227,8 +323,16 @@ function Person({ id, onClose, onChanged }) {
 
         {/* 1. details */}
         <section className="jn-sec">
-          <div className="row jn-sec-head"><h3>Details</h3>{!o.user && <button className="btn ghost sm" onClick={() => setEditing(!editing)}>{editing ? 'Close' : 'Edit'}</button>}</div>
-          {editing ? <EditDetails o={o} onSaved={(x) => { setEditing(false); done(x, 'Saved'); }} /> : (
+          <div className="row jn-sec-head"><h3>Details</h3>{!o.user && (o.source || 'new') === 'new' && <button className="btn ghost sm" onClick={() => setEditing(!editing)}>{editing ? 'Close' : 'Edit'}</button>}</div>
+          {editing ? <EditDetails o={o} onSaved={(x) => { setEditing(false); done(x, 'Saved'); }} /> : (o.source || 'new') !== 'new' ? (
+            <div className="jn-facts">
+              <span><small>Type</small>{o.type === 'intern' ? 'Intern' : 'Employee'}</span>
+              <span><small>Designation</small>{o.designation || '—'}</span>
+              <span><small>Joining</small>{fullDay(o.joiningDate)}</span>
+              <span><small>{o.user ? 'Last working day' : 'Left on'}</small>{fullDay(o.exit?.lastDay)}</span>
+              <span><small>Access</small>{o.user ? (o.stage === 'left' ? 'Turned off' : 'Portal login') : 'No login'}</span>
+            </div>
+          ) : (
             <div className="jn-facts">
               <span><small>Type</small>{o.type === 'intern' ? 'Intern' : 'Employee'}</span>
               <span><small>Joining</small>{fullDay(o.joiningDate)}</span>
@@ -240,15 +344,15 @@ function Person({ id, onClose, onChanged }) {
           )}
         </section>
 
-        {/* 2. onboarding email (+ offer letter for employees) */}
-        <section className="jn-sec">
+        {/* 2. onboarding email (+ offer letter for employees) – only for people joining through this flow */}
+        {(o.source || 'new') === 'new' && <section className="jn-sec">
           <div className="row jn-sec-head"><h3>Onboarding email</h3>{sentAt(o, 'onboard') && <span className="jn-ok"><LuCheck /> Sent {sentAt(o, 'onboard')}</span>}</div>
           {o.type === 'employee' && <LetterBox o={o} which="offer" title="Offer letter (attached to the email)" onSaved={(x) => done(x)} />}
           <button className="btn" onClick={() => setMail('onboard')}><LuMail /> {sentAt(o, 'onboard') ? 'Send again' : 'Preview & send'}</button>
-        </section>
+        </section>}
 
         {/* 3. form + access */}
-        <section className="jn-sec">
+        {(o.source || 'new') === 'new' && <section className="jn-sec">
           <div className="row jn-sec-head"><h3>Onboarding form</h3>{o.form?.at ? <span className="jn-ok"><LuCheck /> Filled {new Date(o.form.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span> : <span className="muted small">Not filled yet</span>}</div>
           {!o.form?.at && <p className="muted small">When {o.name.split(' ')[0]} fills the Google Form, the answers and documents come here, the portal login is made and the access email goes out by itself.</p>}
           {answers.length > 0 && (
@@ -281,12 +385,14 @@ function Person({ id, onClose, onChanged }) {
               )}
             </div>
           )}
-        </section>
+        </section>}
+        {o.source === 'team' && <p className="jn-note">Already in the team before this flow – joining details are in Employees. Only the exit runs here.</p>}
+        {o.source === 'past' && <p className="jn-note">Past {o.type}, added only for the {o.letterName.toLowerCase()} – no login, nothing to turn off.</p>}
 
         {/* 4. exit */}
-        {o.user && (
+        {(o.user || o.source === 'past') && (
           <section className="jn-sec">
-            <div className="row jn-sec-head"><h3>Exit</h3>{o.stage === 'left' && <span className="muted small">Left · access off</span>}</div>
+            <div className="row jn-sec-head"><h3>Exit</h3>{o.stage === 'left' && <span className="muted small">{o.user ? 'Left · access off' : 'Done'}</span>}</div>
             {o.stage === 'access_sent' && (
               <div className="row jn-btns">
                 <label className="jn-inline">Last working day<input type="date" value={lastDay} onChange={(e) => setLastDay(e.target.value)} /></label>
@@ -295,14 +401,17 @@ function Person({ id, onClose, onChanged }) {
             )}
             {['exit_started', 'left'].includes(o.stage) && (
               <>
-                <p className="muted small">Last working day: <b>{fullDay(o.exit?.lastDay)}</b>.{o.stage === 'exit_started' ? ' Portal and Bounty access turn off by themselves after this day.' : ''}</p>
-                <div className="row jn-btns">
+                <p className="muted small">{o.user ? 'Last working day' : 'Left on'}: <b>{fullDay(o.exit?.lastDay)}</b>.{o.stage === 'exit_started' && o.user ? ' Portal and Bounty access turn off by themselves after this day.' : ''}</p>
+                {o.user && <div className="row jn-btns">
                   <button className="btn ghost" onClick={() => setMail('exit_interview')}><LuMail /> Exit interview email{sentAt(o, 'exit_interview') ? ' ✓' : ''}</button>
-                </div>
+                  <span className="muted small">Includes a calendar invite with the Meet link.</span>
+                </div>}
                 <LetterBox o={o} which="exit" title={o.letterName} leftOn={o.exit?.leftOn || o.exit?.lastDay} onSaved={(x) => done(x)} />
                 <div className="row jn-btns">
                   <button className="btn" onClick={() => setMail('letter')}><LuMail /> {sentAt(o, 'letter') ? `Send ${o.letterName} again` : `Send ${o.letterName}`}</button>
-                  {o.stage === 'exit_started' && <button className="btn ghost sm" disabled={busy === 'off'} onClick={() => confirm(`Turn off ${o.name}'s access now?`) && call('off', '/access-off', {}, 'Access turned off')}>Turn off access now</button>}
+                  {o.stage === 'exit_started' && (o.user
+                    ? <button className="btn ghost sm" disabled={busy === 'off'} onClick={() => confirm(`Turn off ${o.name}'s access now?`) && call('off', '/access-off', {}, 'Access turned off')}>Turn off access now</button>
+                    : <button className="btn ghost sm" disabled={busy === 'off'} onClick={() => call('off', '/access-off', {}, 'Marked as left')}>Mark as done</button>)}
                 </div>
               </>
             )}
@@ -554,7 +663,7 @@ function Templates({ onClose }) {
           <div className="jn-tpl-body">
             <nav>{TPL.map(([k, l]) => <button key={k} className={on === k ? 'on' : ''} onClick={() => setOn(k)}>{l}</button>)}</nav>
             <div className="jn-tpl-edit">
-              <label>Onboarding form link (put in the onboarding emails as {'{formLink}'})<input value={t.formLink} onChange={(e) => setT({ ...t, formLink: e.target.value })} /></label>
+              <label>Onboarding form link (the {'{formLink}'} in the emails)<input value={t.formLink} onChange={(e) => setT({ ...t, formLink: e.target.value })} /></label>
               {cur[2] && <label>Subject<input value={t[on].subject} onChange={(e) => setT({ ...t, [on]: { ...t[on], subject: e.target.value } })} /></label>}
               <label>{cur[2] ? 'Message' : 'Letter text'}<textarea rows={18} value={t[on].text} onChange={(e) => setT({ ...t, [on]: { ...t[on], text: e.target.value } })} /></label>
               <p className="muted small">Filled in for each person: {'{name} {firstName} {email} {designation} {area} {workMode} {joiningDateLong} {joiningDateOrdinal} {durationTitle} {salaryLine} {probationLine} {department} {joiningDate} {days} {hours} {pay} {duration} {probation} {lastDay} {leftOn} {interviewAt} {interviewLink} {formLink} {portalLink} {setPasswordLink} {today}'}{cur[2] ? '' : ' · Blank line = new paragraph, "# " title, "## " heading.'}</p>
@@ -571,7 +680,8 @@ function Templates({ onClose }) {
 }
 
 const css = `
-.jn .hr-toolbar { justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+.jn .hr-toolbar { justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.jn-filter { margin-bottom: 18px; }
 .jn-actions { gap: 12px; flex-wrap: wrap; align-items: center; }
 .jn-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; background: #f1f5f9; border-radius: 99px; padding: 4px; }
 .jn-seg button { border: 0; background: none; border-radius: 99px; padding: 7px 14px; font: inherit; font-size: 13px; color: #475569; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
@@ -588,6 +698,8 @@ const css = `
 .jn-mid { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .jn-type { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 3px 10px; background: #eef2ff; color: #4338ca; }
 .jn-type.employee { background: #ecfdf3; color: #15803d; }
+.jn-src { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 3px 10px; background: #f1f5f9; color: #475569; }
+.jn-note { margin: 0; width: 100%; box-sizing: border-box; font-size: 13.5px; color: #475569; background: #f8fafc; border-radius: 12px; padding: 10px 14px; }
 .jn-bounty { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 3px 10px; background: #fff7ed; color: #c2410c; }
 .jn-steps { display: flex; gap: 4px; align-items: center; }
 .jn-steps span { height: 6px; flex: 1; border-radius: 99px; background: #e2e8f0; font-size: 0; }

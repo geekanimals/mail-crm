@@ -10,7 +10,7 @@ import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
 import { closeDataIssue, reportDataIssue } from '../ops.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck, clientInfo } from '../attendance-proof.js';
+import { ruleFor, checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck, clientInfo } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -148,7 +148,7 @@ router.post(
     const existing = await Attendance.findOne({ user: me(req)._id, day }).lean();
     if (existing?.checkIn) return res.json(existing); // checked in already: the first check-in stays
     const proof = await proofFrom(req);
-    const flags = checkInFlags({ proof, workProof: me(req).workProof || {}, day, when: proof.at, rule: await rules() });
+    const flags = checkInFlags({ proof, workProof: me(req).workProof || {}, day, when: proof.at, rule: ruleFor(await rules(), me(req)) });
     // the face check in the browser found no face, and they sent the photo anyway after trying again: HR looks at it
     if (req.body?.noFace === true && proof.selfie) flags.push({ code: 'no_face', text: 'Check-in selfie: no face found (sent anyway after trying again)', at: new Date(), status: 'open' });
     let a;
@@ -176,7 +176,7 @@ router.post(
     const report = str(req.body?.report, 5000);
     if (!report) throw fail(400, 'Write what you did today (end-of-day report) to check out');
     const proof = await proofFrom(req);
-    const flags = checkOutFlags({ proof, inProof: a.proof?.in || {}, day: a.day, when: proof.at, rule: await rules() });
+    const flags = checkOutFlags({ proof, inProof: a.proof?.in || {}, day: a.day, when: proof.at, rule: ruleFor(await rules(), me(req)) });
     for (const b of a.breaks) if (!b.end) b.end = proof.at; // a break still open ends at check-out
     a.checkOut = proof.at; // checking out again updates the time (and the check-out flags)
     a.flags.push(...breakFlags(a, await rules(), proof.at));

@@ -11,7 +11,7 @@ import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today, atTime } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, trackingNote, rules as attendanceRules } from '../attendance-proof.js';
+import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, trackingNote, rules as attendanceRules, ruleFor } from '../attendance-proof.js';
 import { deleteFile } from '../storage.js';
 
 const router = Router();
@@ -125,7 +125,7 @@ router.post(
         a.checkIn = a.request.checkIn;
         a.checkOut = a.request.checkOut || a.checkOut || null;
         // the fixed check-in is on time: the "late" flag is settled by this approval
-        const rule = await attendanceRules();
+        const rule = ruleFor(await attendanceRules(), await User.findById(a.user).select('terms').lean());
         const start = atTime(a.day, rule.start);
         if (start && a.checkIn && a.checkIn <= new Date(start.getTime() + rule.grace * 60000)) {
           for (const f of a.flags) if (f.code === 'late' && ['open', 'explained'].includes(f.status)) Object.assign(f, { status: 'accepted', decidedBy: req.user, decidedAt: new Date(), why: f.why || `Check-in time fixed: ${a.request.note}` });
@@ -818,6 +818,16 @@ router.put(
   })
 );
 
+// salary for a month: the first month's amount in the joining month (Joining & Exit terms), else the monthly salary
+const salaryFor = (u, month) => {
+  const s = { ...(u.salary || {}) };
+  const first = u.terms?.pay?.firstMonth;
+  if (first && String(u.employee?.joiningDate || '').slice(0, 7) === month) s.basic = first;
+  return s;
+};
+// an unpaid intern gets no payslip
+const unpaidIntern = (u) => u.terms?.type === 'intern' && u.terms?.pay && u.terms.pay.paid === false;
+
 // the month for everyone: the saved slip if there is one, else what the CRM works out now
 router.get(
   '/payroll',
@@ -829,8 +839,9 @@ router.get(
     for (const u of people) {
       const s = saved.get(String(u._id));
       if (!s && !u.active) continue;
+      if (!s && unpaidIntern(u)) continue; // unpaid intern: no payslip
       const reg = await registerFor(u, month);
-      out.push({ _id: u._id, name: u.name, photo: u.photo || '', title: u.title, code: u.employee?.code || '', calc: payroll({ month, summary: reg.summary, salary: u.salary || {} }), summary: reg.summary, slip: s || null });
+      out.push({ _id: u._id, name: u.name, photo: u.photo || '', title: u.title, code: u.employee?.code || '', calc: payroll({ month, summary: reg.summary, salary: salaryFor(u, month) }), summary: reg.summary, slip: s || null });
     }
     res.json({ month, people: out });
   })
@@ -845,8 +856,9 @@ router.post(
     if (!isMonth(month)) throw fail(400, 'Choose the month');
     const old = await Payslip.findOne({ user: u._id, month }).lean();
     if (old?.status === 'paid') throw fail(409, 'This slip is already marked paid');
+    if (unpaidIntern(u)) throw fail(400, `${u.name} is an unpaid intern – no payslip`);
     const reg = await registerFor(u, month);
-    const salary = { ...(u.salary || {}) };
+    const salary = salaryFor(u, month);
     for (const k of ['pt', 'tds', 'otherDeductions']) if (req.body?.[k] !== undefined && req.body[k] !== '') salary[k] = Math.max(0, Number(req.body[k]) || 0);
     const calc = payroll({ month, summary: reg.summary, salary });
     const status = ['draft', 'final'].includes(req.body?.status) ? req.body.status : old?.status || 'draft';

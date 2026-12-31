@@ -14,6 +14,8 @@ import {
   fieldsOf,
   formAnswered,
   formFile,
+  fromTeamMember,
+  pastPerson,
   getTemplates,
   giveAccess,
   keepFile,
@@ -85,6 +87,31 @@ router.post(
     if (u && u.active) throw fail(409, `${u.name} already has an active login`);
     const o = await Onboarding.create({ ...f, log: [{ at: new Date(), text: `Added by ${req.user}` }] });
     res.status(201).json(view(o));
+  })
+);
+
+// exit for someone already in the team (added before this flow)
+router.post(
+  '/team-exit',
+  ah(async (req, res) => {
+    const lastDay = day(req.body?.lastDay);
+    if (!lastDay) throw fail(400, 'Choose the last working day');
+    const o = await fromTeamMember(checkId(req.body?.user), req.user);
+    if (o.stage === 'access_sent') await startExit(o, { lastDay, by: req.user });
+    res.status(201).json(view(o));
+  })
+);
+
+// a past intern / employee (no login): only for their certificate / experience letter
+router.post(
+  '/past',
+  ah(async (req, res) => {
+    const b = req.body || {};
+    const f = { type: b.type === 'employee' ? 'employee' : 'intern', name: str(b.name, 80), email: validEmail(b.email), designation: str(b.designation, 100), department: str(b.department, 100), joiningDate: day(b.joiningDate), leftOn: day(b.leftOn) };
+    if (!f.name || !f.email) throw fail(400, 'Name and a valid email are required');
+    if (!f.joiningDate || !f.leftOn) throw fail(400, 'Choose the joining date and the date of leaving');
+    if (f.leftOn < f.joiningDate) throw fail(400, 'The date of leaving is before the joining date');
+    res.status(201).json(view(await pastPerson(f, req.user)));
   })
 );
 
@@ -237,7 +264,7 @@ router.post(
   ah(async (req, res) => {
     const o = await one(req.params.id);
     if (o.stage !== 'exit_started') throw fail(400, 'Start the exit first');
-    await closeAccess(o, req.user);
+    await closeAccess(o, req.user); // no login: only marked "Left"
     res.json(view(o));
   })
 );

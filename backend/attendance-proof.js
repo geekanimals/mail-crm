@@ -497,3 +497,10 @@ export function trackingNote(a, now = Date.now()) {
   if (!c.sound) return 'nosound';
   return null;
 }
+
+/** the rules with this person's own working hours (Joining & Exit terms), when they have them */
+export function ruleFor(rule, user) {
+  const h = user?.terms?.hours;
+  const ok = (v) => /^\d{2}:\d{2}$/.test(String(v || ''));
+  return h && (ok(h.from) || ok(h.to)) ? { ...rule, ...(ok(h.from) ? { start: h.from } : {}), ...(ok(h.to) ? { end: h.to } : {}) } : rule;
+}

@@ -47,6 +47,7 @@ export const Onboarding = model(
       probationMonths: { type: Number, default: 0 }, // employee
       stage: { type: String, default: 'added', index: true },
       addedByHr: { type: Boolean, default: true }, // false: came only from the form → access waits for "Approve"
+      source: { type: String, default: 'new' }, // new (joined through this flow) | team (already working) | past (left before, letter only)
       user: { type: Schema.Types.ObjectId, ref: 'User' },
       offerLetter: letter,
       form: { at: Date, responseId: String, answers: Schema.Types.Mixed, files: [{ _id: false, question: String, name: String, file: String }] },
@@ -337,9 +338,34 @@ export async function draft(o, kind, extra = {}) {
   if (kind === 'access') return { to: o.email, subject: fill(t.access.subject, f), text: fill(t.access.text, f), attach: null };
   throw Object.assign(new Error('Unknown email'), { status: 400 });
 }
+/** a calendar invite (.ics) for the exit interview: Gmail / Outlook show it as a meeting with Yes / No */
+export function inviteIcs(o) {
+  const at = String(o.exit?.interview?.at || '');
+  const m = at.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const start = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - 330 * 60000); // typed in IST
+  const end = new Date(start.getTime() + 30 * 60000);
+  const z = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const esc = (t) => String(t || '').replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\n/g, '\\n');
+  const link = o.exit?.interview?.link || '';
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Geek CRM//Joining and Exit//EN', 'METHOD:REQUEST', 'BEGIN:VEVENT',
+    `UID:exit-${o._id}@geekcrm`, `DTSTAMP:${z(new Date())}`, `DTSTART:${z(start)}`, `DTEND:${z(end)}`,
+    `SUMMARY:${esc(`${o.name.split(' ')[0]} Exit Interview`)}`,
+    link ? `LOCATION:${esc(link)}` : '', `DESCRIPTION:${esc(link ? `Join: ${link}` : 'Exit interview')}`,
+    `ORGANIZER;CN=Geek Creative Agency:mailto:${config.fromEmail}`,
+    `ATTENDEE;CN=${esc(o.name)};RSVP=TRUE:mailto:${o.email}`,
+    'END:VEVENT', 'END:VCALENDAR',
+  ].filter(Boolean).join('\r\n');
+}
+
 export async function send(o, kind, { subject, text, by, extra } = {}) {
   const d = await draft(o, kind, extra);
   const attachments = [];
+  if (kind === 'exit_interview') {
+    const ics = inviteIcs(o);
+    if (ics) attachments.push({ filename: 'invite.ics', content: ics, contentType: 'text/calendar; charset=utf-8; method=REQUEST' });
+  }
   let file;
   if (d.attach) {
     const slot = d.attach === 'offer_letter' ? o.offerLetter : o.exit?.letter;
@@ -451,7 +477,9 @@ export async function giveAccess(o, by) {
     const old = u.toObject().employee || {};
     u.employee = { ...old, ...Object.fromEntries(Object.entries(employee).filter(([, v]) => v)) };
   }
-  if (o.type === 'employee' && o.pay?.amount && !(u.salary?.basic > 0)) u.salary = { ...(u.toObject().salary || {}), basic: o.pay.amount };
+  // payroll: the monthly salary, or a paid intern's stipend (an unpaid intern gets no payslip)
+  const monthly = o.type === 'employee' ? o.pay?.amount : o.pay?.paid ? o.pay?.amount : 0;
+  if (monthly && !(u.salary?.basic > 0)) u.salary = { ...(u.toObject().salary || {}), basic: monthly };
   u.terms = terms;
   u.setPassToken = crypto.createHash('sha256').update(token).digest('hex');
   u.setPassUntil = new Date(Date.now() + 7 * 86400000);
@@ -474,6 +502,54 @@ export async function giveAccess(o, by) {
   await o.save();
   if (o.joiningDate) await startChecklist({ user: u._id, kind: 'join', type: o.type, start: o.joiningDate, by }).catch(() => {}); // already open → fine
   if (position === 'executive') sendPosition(u); // Bounty only for marketing / management
+  return o;
+}
+
+/** someone already in the team (added before this flow): their record here, made from their login */
+export async function fromTeamMember(userId, by) {
+  const u = await User.findOne({ _id: userId, role: 'team' }).lean();
+  if (!u) throw Object.assign(new Error('Team member not found'), { status: 404 });
+  const have = await Onboarding.findOne({ user: u._id, stage: { $ne: 'left' } });
+  if (have) return have;
+  const intern = ['intern', 'hr_intern'].includes(u.position) || /intern/i.test(u.title || '') || u.terms?.type === 'intern';
+  const t = u.terms || {};
+  return Onboarding.create({
+    type: intern ? 'intern' : 'employee',
+    name: u.name,
+    email: u.email,
+    phone: u.employee?.phone || '',
+    designation: u.title || '',
+    department: u.employee?.department || '',
+    joiningDate: u.employee?.joiningDate || '',
+    ...(t.hours ? { hours: t.hours } : {}),
+    ...(t.days ? { days: t.days } : {}),
+    ...(t.workMode ? { workMode: t.workMode } : {}),
+    pay: t.pay || { paid: true, amount: u.salary?.basic || 0, firstMonth: 0 },
+    durationMonths: t.durationMonths || 0,
+    probationMonths: t.probationMonths || 0,
+    stage: 'access_sent',
+    addedByHr: true,
+    source: 'team',
+    user: u._id,
+    log: [{ at: new Date(), text: `Brought into Joining & Exit from the team by ${by}` }],
+  });
+}
+
+/** someone who left before the CRM had them (e.g. a past intern): no login, only for their letter */
+export async function pastPerson(b, by) {
+  const o = await Onboarding.create({
+    type: b.type === 'employee' ? 'employee' : 'intern',
+    name: b.name,
+    email: b.email,
+    designation: b.designation,
+    department: b.department,
+    joiningDate: b.joiningDate,
+    stage: 'exit_started',
+    addedByHr: true,
+    source: 'past',
+    exit: { lastDay: b.leftOn, leftOn: b.leftOn, startedAt: new Date(), by },
+    log: [{ at: new Date(), text: `Added as a past ${b.type === 'employee' ? 'employee' : 'intern'} (letter only, no login) by ${by}` }],
+  });
   return o;
 }
 
@@ -507,7 +583,7 @@ export async function closeAccess(o, by = 'CRM (automatic)') {
 }
 export async function closeDueAccess() {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-  for (const o of await Onboarding.find({ stage: 'exit_started', 'exit.lastDay': { $lt: today } })) await closeAccess(o).catch((e) => console.error('[onboarding] access off failed:', e.message));
+  for (const o of await Onboarding.find({ stage: 'exit_started', 'exit.lastDay': { $lt: today }, user: { $exists: true, $ne: null } })) await closeAccess(o).catch((e) => console.error('[onboarding] access off failed:', e.message));
 }
 export function startOnboardingTimer() {
   const run = () => closeDueAccess().catch(() => {});
