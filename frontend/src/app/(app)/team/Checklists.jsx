@@ -35,7 +35,7 @@ const Progress = ({ s }) => (
   </div>
 );
 
-export default function Checklists({ team: given, reloadOverview, portal = false }) {
+export default function Checklists({ team: given, reloadOverview, portal = false, startAdd = false }) {
   const [status, setStatus] = useState('open');
   const [own, setOwn] = useState(null); // the portal has no team list: load it here
   const team = given || own;
@@ -72,7 +72,7 @@ export default function Checklists({ team: given, reloadOverview, portal = false
         <button className={view === 'people' ? 'on' : ''} onClick={() => { setFocus(null); setView('people'); }}>Joining & leaving</button>
         <button className={view === 'checklists' ? 'on' : ''} onClick={() => setView('checklists')}>Checklists</button>
       </div>
-      {view === 'people' && <Joinees onChanged={changed} focus={focus} onOpenChecklist={(id) => { setView('checklists'); setOpenId(id); }} />}
+      {view === 'people' && <Joinees onChanged={changed} focus={focus} startAdd={startAdd} onOpenChecklist={(id) => { setView('checklists'); setOpenId(id); }} />}
       {view === 'checklists' && <div className="card">
         <div className="row hr-toolbar">
           <div className="row ck-actions">

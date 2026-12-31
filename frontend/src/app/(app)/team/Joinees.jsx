@@ -68,10 +68,10 @@ function nextStep(o) {
   return null;
 }
 
-export default function Joinees({ onChanged: tellParent, onOpenChecklist, focus }) {
+export default function Joinees({ onChanged: tellParent, onOpenChecklist, focus, startAdd = false }) {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('joining');
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startAdd); // opened from Employees → "Add joinee"
   const [openId, setOpenId] = useState(() => focus?.id || null); // opened from the Checklists view: straight to that person's panel
   const [templates, setTemplates] = useState(false);
   const [teamExit, setTeamExit] = useState(false);

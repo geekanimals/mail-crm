@@ -107,7 +107,7 @@ function BountySync({ reload }) {
 
 const DOC_TYPES = ['Offer letter', 'Contract', 'ID proof', 'Address proof', 'PAN card', 'Certificate', 'Other'];
 
-export default function People({ overview, team, reload }) {
+export default function People({ overview, team, reload, onAddJoinee }) {
   const [form, setForm] = useState(null); // add / edit
   const [made, setMade] = useState(null); // login details to share once
   const [reset, setReset] = useState(null);
@@ -194,8 +194,8 @@ export default function People({ overview, team, reload }) {
   return (
     <>
       <div className="row hr-toolbar">
-        <p className="muted small">Each person logs in with their email and the password you set, then chooses their own password. There is no sign-up on the login page.</p>
-        <button className="btn" onClick={startAdd}><LuUserPlus /> Add employee</button>
+        <p className="muted small">New interns and employees are added from <b>Joining &amp; Exit → Add joinee</b>: their onboarding email, form, login and joining checklist follow from there.</p>
+        {onAddJoinee && <button className="btn" onClick={onAddJoinee}><LuUserPlus /> Add joinee</button>}
       </div>
 
       <BountySync reload={reload} />

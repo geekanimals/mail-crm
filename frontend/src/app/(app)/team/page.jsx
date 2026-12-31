@@ -10,7 +10,7 @@ import { Reports, Targets, Tasks } from './Work';
 import { Holidays, Payroll } from './Payroll';
 import Checklists from './Checklists';
 
-const TABS = [['people', 'Employees'], ['onboarding', 'Joining & Exit'], ['attendance', 'Attendance'], ['leaves', 'Leaves'], ['tasks', 'Tasks'], ['reports', 'Weekly reports'], ['targets', 'Targets'], ['holidays', 'Holidays'], ['payroll', 'Payroll']];
+const TABS = [['onboarding', 'Joining & Exit'], ['people', 'Employees'], ['attendance', 'Attendance'], ['leaves', 'Leaves'], ['tasks', 'Tasks'], ['reports', 'Weekly reports'], ['targets', 'Targets'], ['holidays', 'Holidays'], ['payroll', 'Payroll']];
 
 export default function EmployeesPage() {
   // ?tab=leaves opens that tab straight away
@@ -30,7 +30,9 @@ export default function EmployeesPage() {
   useEffect(() => {
     reload();
   }, [reload]);
-  const pick = (k) => {
+  const [addJoinee, setAddJoinee] = useState(false); // "Add joinee" from the Employees tab opens the form in Joining & Exit
+  const pick = (k, add = false) => {
+    setAddJoinee(add);
     setTab(k);
     window.history.replaceState(null, '', k === 'people' ? '/team' : `/team?tab=${k}`);
   };
@@ -60,8 +62,8 @@ export default function EmployeesPage() {
           </button>
         ))}
       </div>
-      {tab === 'people' && <People team={team} overview={overview} reload={reload} />}
-      {tab === 'onboarding' && <Checklists team={team} reloadOverview={loadOverview} />}
+      {tab === 'people' && <People team={team} overview={overview} reload={reload} onAddJoinee={() => pick('onboarding', true)} />}
+      {tab === 'onboarding' && <Checklists team={team} reloadOverview={loadOverview} startAdd={addJoinee} />}
       {tab === 'attendance' && <Attendance reloadOverview={loadOverview} />}
       {tab === 'leaves' && <Leaves team={active} reloadOverview={loadOverview} />}
       {tab === 'tasks' && <Tasks team={active} reloadOverview={loadOverview} />}

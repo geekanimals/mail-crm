@@ -66,7 +66,7 @@ export const TEMPLATE_DEFAULTS = {
     subject: 'Internship Offer – {designation} | Geek Creative Agency',
     text: `Dear {firstName},
 We are pleased to offer you the position of {designation} at Geek Creative Agency.
-This is a {duration} internship designed to provide you with hands-on experience in {area} and exposure to real-world projects/Campaigns.
+This is a {duration} internship designed to provide you with hands-on experience in {area} and exposure to real-world projects.
 Please find the internship details below:
 
 * Date of Joining: {joiningDateLong}
