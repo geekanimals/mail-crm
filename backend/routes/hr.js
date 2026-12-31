@@ -11,7 +11,7 @@ import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today, atTime } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, rules as attendanceRules } from '../attendance-proof.js';
+import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, trackingNote, rules as attendanceRules } from '../attendance-proof.js';
 import { deleteFile } from '../storage.js';
 
 const router = Router();
@@ -193,6 +193,8 @@ router.get(
                 planEditedAt: a.planEditedAt || null,
                 planEdits: a.planEdits || 0,
                 report: a.report || '',
+                sites: Object.entries(a.sites || {}).map(([k, secs]) => ({ host: k.replace(/\uff0e/g, '.'), mins: Math.round(secs / 60) })).filter((x) => x.mins > 0).sort((x, y) => y.mins - x.mins),
+                ext: !!a.ext?.at,
                 in: side(a.proof?.in),
                 out: side(a.proof?.out),
                 flags: a.flags || [],
@@ -354,9 +356,55 @@ router.get(
           stats,
           quiet: !!quiet,
           openFlags: (a?.flags || []).filter((f) => ['open', 'explained'].includes(f.status)).length,
+          ext: a?.ext?.at && now - new Date(a.ext.at).getTime() < 5 * 60000, // the Geek Tracker extension is reporting
+          note: trackingNote(a, now), // old portal / sound not on: why the board may go quiet for this person
+          tab: a?.client ? { tab: a.client.tab, sound: a.client.sound } : null,
         };
       }),
     });
+  })
+);
+
+// daily task lists: what each person planned for the day (the "Today's tasks" box), how often they edited it, their
+// end-of-day report, and the tasks given to them that they finished that day — one person or everyone, for a date range
+router.get(
+  '/daily-plans',
+  ah(async (req, res) => {
+    const to = isDay(req.query.to) ? req.query.to : today();
+    let from = isDay(req.query.from) ? req.query.from : to;
+    if (from > to) from = to;
+    // at most 62 days in one look
+    const span = (new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400000;
+    if (span > 62) throw fail(400, 'Pick at most two months at a time');
+    const people = await employees({ active: true });
+    const ids = req.query.user && req.query.user !== 'all' ? [checkId(req.query.user)] : people.map((u) => u._id);
+    const [rows, tasks] = await Promise.all([
+      Attendance.find({ user: { $in: ids }, day: { $gte: from, $lte: to } }).select('user day checkIn checkOut plan planAt planEditedAt planEdits report').lean(),
+      HrTask.find({ user: { $in: ids }, status: 'done', doneAt: { $gte: new Date(`${from}T00:00:00+05:30`), $lte: new Date(`${to}T23:59:59+05:30`) } }).select('user title doneAt').lean(),
+    ]);
+    const name = new Map(people.map((u) => [String(u._id), { name: u.name, photo: u.photo || '' }]));
+    const ist = (d) => new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
+    const done = new Map();
+    for (const t of tasks) {
+      const k = `${t.user}|${ist(t.doneAt)}`;
+      if (!done.has(k)) done.set(k, []);
+      done.get(k).push({ title: t.title, at: t.doneAt });
+    }
+    const days = rows
+      .map((a) => ({
+        user: a.user,
+        ...(name.get(String(a.user)) || { name: '', photo: '' }),
+        day: a.day,
+        checkIn: a.checkIn || null,
+        checkOut: a.checkOut || null,
+        plan: a.plan || '',
+        planEdits: a.planEdits || 0,
+        planEditedAt: a.planEditedAt || null,
+        report: a.report || '',
+        doneTasks: done.get(`${a.user}|${a.day}`) || [],
+      }))
+      .sort((x, y) => y.day.localeCompare(x.day) || x.name.localeCompare(y.name));
+    res.json({ from, to, days });
   })
 );
 

@@ -49,6 +49,9 @@ const attendanceSchema = new Schema(
     pings: [Schema.Types.Mixed],
     gaps: [Schema.Types.Mixed], // why the portal was silent, told by the portal when it came back: { from, to, why: offline | asleep | background | locked }
     byes: [Schema.Types.Mixed], // the portal said goodbye: { at, why: closed | signed_out }
+    client: Schema.Types.Mixed, // the tracking tab's own state at its last report: { tab: portal | crm, sound, visible, v, at }
+    ext: Schema.Types.Mixed, // the Geek Tracker extension's last report: { at, state, v }
+    sites: Schema.Types.Mixed, // seconds each website was in front during the checked-in day (site name only), from the extension
     breaks: [{ start: Date, end: Date, kind: { type: String, default: 'break' } }],
     moves: [{ at: Date, place: String, reason: String, loc: Schema.Types.Mixed }],
     checks: [{ ask: Date, by: String, why: String, answered: Date, selfie: String, loc: Schema.Types.Mixed, d: Number, missedFlag: Boolean, noFace: Boolean }],

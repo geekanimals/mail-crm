@@ -7,6 +7,7 @@ import { LuArrowDown, LuArrowUp, LuListChecks, LuLogIn, LuLogOut, LuPlus, LuSett
 import { api, notify } from '@/lib/api';
 import { AttachButton, Avatar, ConfirmDialog, FileList, addDay, fullDay, rupees, todayStr } from '@/lib/hr';
 import { useColumns } from '@/lib/columns';
+import Joinees from './Joinees';
 
 // tick chips above the joining & exit table (Person and Open always show)
 const CK_COLS = [
@@ -56,12 +57,18 @@ export default function Checklists({ team: given, reloadOverview, portal = false
     reloadOverview?.();
   };
 
+  const [view, setView] = useState('people'); // people joining & leaving (the flow) | checklists
   const counts = (list || []).reduce((a, c) => (c.status === 'open' ? { ...a, [c.kind]: (a[c.kind] || 0) + 1, late: a.late + c.summary.late } : a), { late: 0 });
   return (
     <div className={portal ? 'ck-portal' : 'ck-crm'}>
       <style>{css}</style>
       {portal && <style>{portalCss}</style>}
-      <div className="card">
+      <div className="ck-views">
+        <button className={view === 'people' ? 'on' : ''} onClick={() => setView('people')}>Joining & leaving</button>
+        <button className={view === 'checklists' ? 'on' : ''} onClick={() => setView('checklists')}>Checklists</button>
+      </div>
+      {view === 'people' && <Joinees />}
+      {view === 'checklists' && <div className="card">
         <div className="row hr-toolbar">
           <div className="row ck-actions">
             <button className="btn" onClick={() => setStart('join')}><LuLogIn /> Start joining</button>
@@ -108,7 +115,7 @@ export default function Checklists({ team: given, reloadOverview, portal = false
             </table>
           </div></>
         )}
-      </div>
+      </div>}
       {start && <StartForm kind={start} team={team || []} onClose={() => setStart(null)} onDone={(c) => { setStart(null); changed(); setOpenId(c._id); }} />}
       {openId && <Panel id={openId} team={team || []} onClose={() => setOpenId(null)} onChanged={changed} />}
       {settings && <Settings onClose={() => setSettings(false)} />}
@@ -433,6 +440,9 @@ function Settings({ onClose }) {
 
 const css = `
 .ck-actions { gap: 8px; flex-wrap: wrap; }
+.ck-views { display: inline-flex; gap: 4px; background: #f1f5f9; border-radius: 12px; padding: 4px; margin-bottom: 16px; }
+.ck-views button { border: 0; background: none; border-radius: 9px; padding: 8px 18px; font: inherit; font-size: 14px; color: #475569; cursor: pointer; }
+.ck-views button.on { background: #fff; color: var(--c-700, #0b87a5); font-weight: 600; box-shadow: 0 1px 4px rgba(15,23,42,.08); }
 .ck-empty { text-align: center; padding: 36px 16px; color: #64748b; }
 .ck-empty svg { font-size: 34px; color: var(--c-500, #1aa9c8); }
 .ck-empty p { margin: 8px auto 0; max-width: 520px; line-height: 1.55; }

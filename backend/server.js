@@ -27,6 +27,8 @@ import publicRoutes from './routes/public.js';
 import companyRoutes from './routes/companies.js';
 import hrRoutes from './routes/hr.js';
 import checklistRoutes from './routes/checklists.js';
+import onboardingRoutes, { publicRouter as onboardingPublic } from './routes/onboarding.js';
+import { startOnboardingTimer } from './onboarding.js';
 import meRoutes from './routes/me.js';
 import fileRoutes from './routes/files.js';
 import dealRoutes from './routes/deals.js';
@@ -128,6 +130,7 @@ app.use('/api/public/sheet-sync', (req, res, next) => {
 });
 app.use('/api/public/sheet-sync', sheetSyncRoutes); // the team's Google Sheet (its script, with the shared secret)
 app.use('/api/public/website-lead', websiteLeadLimit, websiteLeadHook); // the website's client form (shared secret, no login)
+app.use('/api/public/onboarding', publicLimit, onboardingPublic); // the onboarding Google Form's script (shared secret) + the set-password link
 app.use('/api/public/agreement', publicLimit, agreementPublic); // the client's "Review & accept" link (no login)
 app.use('/api/auth', authRoutes);
 app.use('/api/portal', requireAuth, portalRoutes); // team members + clients
@@ -147,6 +150,7 @@ app.use('/api/contacts', ...adminOrIntern, contactRoutes);
 app.use('/api/campaigns', ...adminOrIntern, campaignRoutes);
 app.use('/api/companies', ...admin, companyRoutes);
 app.use('/api/team', ...admin, teamRoutes);
+app.use('/api/hr/onboarding', ...admin, onboardingRoutes); // joining & exit flow (joinees, emails, letters)
 app.use('/api/hr/checklists', ...admin, checklistRoutes); // joining & exit checklists (HR side)
 app.use('/api/hr', ...admin, hrRoutes);
 app.use('/api/newsletter', ...admin, newsletterRoutes);
@@ -240,6 +244,7 @@ mongoose
     console.log(`[startup] all steps: ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     startWorker(); // sending / inbox start after the fixes, as before
     startMetaTimer(); // Insights: weekly Facebook / Instagram auto-fetch
+    startOnboardingTimer(); // access off after the last working day
     startPositionSync(); // team positions: the same on Bounty, both ways
   })
   .catch((e) => {

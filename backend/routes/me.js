@@ -10,7 +10,7 @@ import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
 import { closeDataIssue, reportDataIssue } from '../ops.js';
-import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck } from '../attendance-proof.js';
+import { checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck, clientInfo } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -227,6 +227,8 @@ router.post(
     const a = await todayRow(req);
     if (!a?.checkIn || a.checkOut) return tracking(a, rule);
     const last = a.pings[a.pings.length - 1];
+    const client = clientInfo(req.body?.client);
+    if (client) a.client = client;
     // why the portal was silent, told now that it is back (no internet, laptop asleep, tab paused, screen locked)
     for (const g of silentGaps(req.body?.gaps, a)) a.gaps.push(g);
     // Chrome threw the sleeping tab away and loaded it again (Memory Saver): everything since the last report was that
@@ -260,6 +262,49 @@ router.post(
     a.markModified('checks');
     await a.save();
     return tracking(a, rule);
+  }))))
+);
+
+// the Geek Tracker extension: every minute while Chrome is open, only "active / idle / locked" (Chrome's own reading of
+// the laptop) — no sites, no tabs. Chrome never pauses an extension the way it pauses a tab, so this keeps reporting
+// during Meet, Sheets or Gmail even when the portal tab is asleep.
+router.post(
+  '/ext-ping',
+  ah(async (req, res) => res.json(await oneAtATime(String(me(req)._id), () => onFreshRow(async () => {
+    const rule = await rules();
+    const a = await todayRow(req);
+    const who = { name: me(req).name || '', checkedIn: Boolean(a?.checkIn && !a.checkOut) };
+    if (!a?.checkIn || a.checkOut) return who;
+    const state = ['active', 'idle', 'locked'].includes(req.body?.state) ? req.body.state : 'unknown';
+    a.ext = { at: new Date(), state, v: str(req.body?.v, 20) };
+    // time per website (site name only) since the last report
+    if (Array.isArray(req.body?.sites)) {
+      const sites = { ...(a.sites || {}) };
+      for (const x of req.body.sites.slice(0, 60)) {
+        const host = String(x?.host || '').toLowerCase().slice(0, 80);
+        const secs = Math.round(Number(x?.secs) || 0);
+        if (!host || !/^([a-z0-9-]+\.)*[a-z0-9-]+$|^\(another app\)$|^browser settings \/ new tab$/.test(host) || secs <= 0 || secs > 4 * 3600) continue;
+        const key = host.replace(/\./g, '\uff0e'); // dots can't be in a stored field name
+        sites[key] = (sites[key] || 0) + secs;
+      }
+      if (Object.keys(sites).length <= 300) {
+        a.sites = sites;
+        a.markModified('sites');
+      }
+    }
+    const last = a.pings[a.pings.length - 1];
+    // same one-a-minute rule as the portal; the location and selfie checks stay with the portal
+    if (!last || Date.now() - new Date(last.at).getTime() > 55000 || last.s !== state) {
+      const ip = clientIp(req);
+      const ping = { at: new Date(), s: state, ip, src: 'ext', isp: last?.isp || '', city: last?.city || '' };
+      a.pings.push(ping);
+      const auto = autoCheck(a, last, ping, rule);
+      if (auto) a.checks.push(auto);
+    }
+    a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule), ...breakFlags(a, rule));
+    a.markModified('checks');
+    await a.save();
+    return { ...who, state };
   }))))
 );
 

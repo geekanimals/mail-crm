@@ -472,3 +472,28 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
   stats.suggested = activeH >= rule.fullHours ? 'full' : activeH >= rule.halfHours ? 'half' : 'absent';
   return stats;
 }
+
+/** the portal version in use now: a report from an older one means that tab was not refreshed after an update */
+export const PORTAL_V = '2026-12-31';
+/** what the tracking tab says about itself with each report */
+export function clientInfo(c) {
+  if (!c || typeof c !== 'object') return null;
+  return {
+    tab: c.tab === 'crm' ? 'crm' : 'portal',
+    sound: c.sound === true,
+    visible: c.visible === true,
+    v: String(c.v || '').slice(0, 20),
+    at: new Date(),
+  };
+}
+/** the reason HR sees beside "No signal", from what the tab and the extension last said */
+export function trackingNote(a, now = Date.now()) {
+  if (!a?.checkIn || a.checkOut) return null;
+  const ext = a.ext?.at && now - new Date(a.ext.at).getTime() < 5 * 60000;
+  if (ext) return null; // the extension is reporting: nothing to explain
+  const c = a.client;
+  if (!c) return 'old'; // reports came from a portal that does not tell its state yet
+  if (c.v !== PORTAL_V) return 'old';
+  if (!c.sound) return 'nosound';
+  return null;
+}

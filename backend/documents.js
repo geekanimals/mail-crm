@@ -634,3 +634,41 @@ export function estimateTotals(e) {
 export const newToken = () => crypto.randomBytes(24).toString('base64url');
 export const fileName = (d, company) =>
   d.kind === 'estimate' ? `${d.number || 'Estimate'} – ${company?.name || 'Client'}.pdf` : `Agreement – Geek x ${d.fields?.brand || company?.name || 'Client'}${d.version > 1 ? ` (v${d.version})` : ''}${d.accepted?.at ? ' – accepted' : ''}.pdf`;
+
+/** a letter on Geek's letterhead (offer letter, internship certificate, experience letter): plain text, blank lines
+ *  between paragraphs, "## " for a heading; signed for Geek like the agreement */
+export async function letterPdf({ title, text, footer: foot = '' }) {
+  const st = await docSettings();
+  const doc = await newDoc(title);
+  const W = doc.page.width - 112;
+  if (await exists(path.join(ASSETS, 'logo.png'))) doc.image(path.join(ASSETS, 'logo.png'), (doc.page.width - 96) / 2, 40, { width: 96 });
+  doc.y = 100;
+  for (const para of String(text || '').replace(/\r/g, '').split(/\n{2,}/)) {
+    const t = para.trim();
+    if (!t) continue;
+    if (doc.y > doc.page.height - 140) doc.addPage();
+    if (t.startsWith('# ')) {
+      runs(doc, [{ text: t.slice(2), b: true }], { size: 17, align: 'center' });
+      doc.moveDown(0.9);
+    } else if (t.startsWith('## ')) {
+      runs(doc, [{ text: t.slice(3), b: true }], { size: 12 });
+      doc.moveDown(0.3);
+    } else {
+      // "• " lines stay as a list; everything else is a justified paragraph (single line breaks kept)
+      runs(doc, [{ text: t }], { align: t.includes('\n') ? 'left' : 'justify' });
+      doc.moveDown(0.6);
+    }
+  }
+  // signed for Geek
+  if (doc.y > doc.page.height - 200) doc.addPage();
+  doc.moveDown(0.6);
+  const L = doc.page.margins.left;
+  doc.font('b').fontSize(10.5).fillColor('#1f2328').text('For Geek Online Ventures Pvt. Ltd.', L, doc.y, { width: W });
+  const sig = path.join(ASSETS, 'signature.png');
+  const top = doc.y + 6;
+  if (await exists(sig)) doc.image(sig, L, top, { width: 160 });
+  doc.y = top + 160 * (242 / 803) + 6;
+  doc.font('r').fontSize(10).text([st.signatory?.name, st.signatory?.designation].filter(Boolean).join(', '), L, doc.y, { width: W });
+  footer(doc, foot || 'Geek Online Ventures Pvt. Ltd.');
+  return done(doc);
+}

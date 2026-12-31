@@ -290,36 +290,54 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
     setBusy(false);
   };
   return (
-    <form className="pt-card em-form wp-form" onSubmit={send}>
-      <h2 className="em-wide">Check in</h2>
-      <div className="em-wide">
-        <b>Are you working from your usual work location today?</b>
-        {workPlace?.label && <p className="pt-muted">Usual: {workPlace.label}{workPlace.status !== 'approved' ? ' (waiting for HR approval)' : ''}</p>}
-        <div className="em-row">
-          <button type="button" className={`pt-btn ${usual === true ? 'solid' : ''}`} onClick={() => setUsual(true)}>Yes, usual location</button>
-          <button type="button" className={`pt-btn ${usual === false ? 'solid' : ''}`} onClick={() => setUsual(false)}>No, another place</button>
+    <form className="wp-in" onSubmit={send}>
+      <div className="wp-in-head"><b>Check in</b><button type="button" className="wp-x" onClick={onCancel} aria-label="Cancel">×</button></div>
+      <div className="wp-step">
+        <span className="wp-n">1</span>
+        <div>
+          <b>Where are you working from today?</b>
+          {workPlace?.label && <small>Usual: {workPlace.label}{workPlace.status !== 'approved' ? ' (waiting for HR approval)' : ''}</small>}
+          <div className="em-row">
+            <button type="button" className={`pt-btn ${usual === true ? 'solid' : ''}`} onClick={() => setUsual(true)}>Usual location</button>
+            <button type="button" className={`pt-btn ${usual === false ? 'solid' : ''}`} onClick={() => setUsual(false)}>Another place</button>
+          </div>
+          {usual === false && (
+            <div className="wp-two">
+              <label>Where are you today?<input required value={place} onChange={(e) => setPlace(e.target.value)} placeholder="e.g. Café, Indiranagar" /></label>
+              <label>Why?<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. power cut at home" /></label>
+            </div>
+          )}
         </div>
       </div>
-      {usual === false && (
-        <>
-          <label>Where are you today?<input required value={place} onChange={(e) => setPlace(e.target.value)} placeholder="e.g. Café, Indiranagar" /></label>
-          <label>Why?<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. power cut at home" /></label>
-        </>
-      )}
-      <label className="em-wide">Today&apos;s tasks (2-3 lines) <small className="pt-muted">— or add them within 1 hour after check-in</small><textarea rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} /></label>
-      <div className="em-wide"><b>Selfie</b><Selfie value={selfie} onChange={(id, m) => (setSelfie(id), setNoFace(!!m?.noFace))} /></div>
-      <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
-      <div className="em-row em-wide">
-        <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking in…' : 'Check in'}</button>
-        <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
+      <div className="wp-step">
+        <span className="wp-n">2</span>
+        <div>
+          <b>Today&apos;s tasks</b>
+          <small>One per line. You can also add them within 1 hour after check-in.</small>
+          <textarea rows={4} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} />
+        </div>
       </div>
-      <p className="pt-muted em-wide">Your live location, internet, laptop and selfie are saved with the check-in, as the company&apos;s work-from-home policy says. Location is checked only between check-in and check-out.</p>
+      <div className="wp-step">
+        <span className="wp-n">3</span>
+        <div>
+          <b>Selfie</b>
+          <Selfie value={selfie} onChange={(id, m) => (setSelfie(id), setNoFace(!!m?.noFace))} />
+        </div>
+      </div>
+      <div className="wp-in-foot">
+        <LocationLine state={where} onRetry={locate} />
+        <div className="em-row">
+          <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking in…' : 'Check in'}</button>
+          <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
+        </div>
+        <small>Your live location, internet, laptop and selfie are saved with the check-in, as the work-from-home policy says. Location is checked only between check-in and check-out.</small>
+      </div>
     </form>
   );
 }
 
 /** the check-out form: end-of-day report + live location */
-export function CheckOut({ again, onDone, onCancel, report: before = '' }) {
+export function CheckOut({ again, onDone, onCancel, report: before = '', plan = '' }) {
   const [report, setReport] = useState(before);
   const [where, setWhere] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -343,13 +361,23 @@ export function CheckOut({ again, onDone, onCancel, report: before = '' }) {
     setBusy(false);
   };
   return (
-    <form className="pt-card em-form wp-form" onSubmit={send}>
-      <h2 className="em-wide">{again ? 'Check out again (updates the time)' : 'Check out'}</h2>
-      <label className="em-wide">What did you get done today?<textarea required rows={4} value={report} onChange={(e) => setReport(e.target.value)} placeholder="Tasks finished, links, what is pending" /></label>
-      <div className="em-wide"><LocationLine state={where} onRetry={locate} /></div>
-      <div className="em-row em-wide">
-        <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking out…' : 'Check out'}</button>
-        <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
+    <form className="wp-in" onSubmit={send}>
+      <div className="wp-in-head"><b>{again ? 'Check out again (updates the time)' : 'Check out'}</b><button type="button" className="wp-x" onClick={onCancel} aria-label="Cancel">×</button></div>
+      <div className="wp-step">
+        <span className="wp-n">1</span>
+        <div>
+          <b>What did you get done today?</b>
+          <small>Tasks finished, links, and what is still pending.</small>
+          {plan && <div className="wp-planref"><span>Your tasks for today</span><p>{plan}</p></div>}
+          <textarea required rows={5} value={report} onChange={(e) => setReport(e.target.value)} placeholder={'Done: …\nPending: …'} />
+        </div>
+      </div>
+      <div className="wp-in-foot">
+        <LocationLine state={where} onRetry={locate} />
+        <div className="em-row">
+          <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking out…' : 'Check out'}</button>
+          <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
+        </div>
       </div>
     </form>
   );
@@ -997,11 +1025,13 @@ function MoveForm({ travelling, onDone, onCancel }) {
  * runs on every portal page while checked in: reports activity every few minutes (and the live location every 15),
  * shows the "show your face" checks, asks about long time away, breaks and moves
  */
+// the portal version: the server compares it, so HR sees "old portal — refresh needed" for a tab left open over an update
+const PORTAL_V = '2026-12-31';
 export function Tracker({ compact = false }) {
   const [t, setT] = useState(null);
   const [moving, setMoving] = useState(false);
   const [awayAsk, setAwayAsk] = useState(null);
-  const idle = useIdle(3); // 'idle' after 3 minutes without keyboard / mouse anywhere on the computer (reading a page is not idle)
+  const idle = useIdle(10); // 'idle' after 10 minutes without keyboard / mouse anywhere on the computer (reading or a call is not idle)
   const idleSince = useRef(null);
   const lastLoc = useRef(0);
   const alerted = useRef('');
@@ -1090,14 +1120,14 @@ export function Tracker({ compact = false }) {
       silence.current.check?.(); // a pause that just ended goes with this report
       const gaps = silence.current.queue.slice();
       const wasThrown = discarded.current;
-      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '', gaps, discarded: wasThrown } });
+      const r = await api('/api/me/ping', { method: 'POST', body: { state: idle.state || 'unknown', wantLoc, loc: where.loc || null, locError: where.error || '', gaps, discarded: wasThrown, client: { tab: compact ? 'crm' : 'portal', sound: keptAlive(), visible: document.visibilityState === 'visible', v: PORTAL_V } } });
       silence.current.queue = silence.current.queue.filter((g) => !gaps.includes(g));
       if (wasThrown) discarded.current = false;
       setT(r);
     } catch {
       /* offline: the next report counts */
     }
-  }, [live, t?.rule?.locEvery, idle.state]);
+  }, [live, t?.rule?.locEvery, idle.state, compact]);
   // every few minutes, and right away on check-in and when the idle state changes
   const lastPing = useRef(0);
   const pingNow = useRef(ping);
@@ -1125,6 +1155,10 @@ export function Tracker({ compact = false }) {
     };
   }, [tracking, idle.state]); // eslint-disable-line react-hooks/exhaustive-deps
   idleNow.current = idle.state;
+  // the click that starts tracking is told at once (HR's "not clicked" note goes away straight away)
+  useEffect(() => {
+    if (tracking && awake) pingNow.current();
+  }, [tracking, awake]);
   // a clock that jumps = this page was not running: laptop asleep, screen locked, a background tab Chrome paused, or no internet
   useEffect(() => {
     if (!tracking) return undefined;
@@ -1256,8 +1290,19 @@ export function Tracker({ compact = false }) {
     }
   };
   const fix = paused && <PausedFix info={paused} onClose={() => setPaused(null)} />;
+  // the click can't be missed: until the tab keeps itself running, the portal asks for it over the whole page
+  const startCover = !compact && tracking && !awake && (
+    <div className="wp-start" role="dialog" aria-modal="true" onClick={() => startKeepAlive()}>
+      <div className="wp-start-card">
+        <b>Click to start work tracking</b>
+        <p>One click keeps tracking running while you work in other tabs (Meet, Sheets, Gmail). A small speaker icon shows on this tab — there is no sound. Please do not mute this tab.</p>
+        <button className="pt-btn solid" onClick={() => startKeepAlive()}>Start tracking</button>
+      </div>
+    </div>
+  );
   const modals = (
     <>
+      {startCover}
       {fix}
       {t.check && <PresenceCheck check={t.check} answerIn={t.rule.answerIn} onDone={load} />}
       {!t.check && awayAsk && <AwayAsk {...awayAsk} onDone={() => (setAwayAsk(null), load())} />}
@@ -1356,6 +1401,11 @@ export const wpCss = `
 .wp-brkused { padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.55); color: #44403c !important; }
 .wp-brkused.near { background: rgba(245,158,11,.18); color: #92400e !important; }
 .wp-brkused.over { background: rgba(220,38,38,.14); color: #b91c1c !important; font-weight: 600; }
+.wp-start { position: fixed; inset: 0; z-index: 400; background: rgba(15,23,42,.45); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 20px; cursor: pointer; }
+.wp-start-card { background: #fff; border-radius: 22px; padding: 28px 30px; max-width: 440px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 30px 80px rgba(15,23,42,.25); cursor: default; }
+.wp-start-card b { font-size: 20px; color: #1c1917; }
+.wp-start-card p { margin: 0; color: #57534e; font-size: 14px; line-height: 1.55; }
+.wp-start-card .pt-btn { align-self: flex-start; padding: 10px 18px; font-size: 14px; }
 .wp-brktimer { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 14px; border-radius: 12px; background: rgba(255,255,255,.7); color: #1c1917 !important; font-size: 13px; line-height: 1.25; }
 .wp-brktimer b { font-variant-numeric: tabular-nums; font-size: 18px; letter-spacing: .5px; }
 .wp-brktimer small { font-size: 11px; opacity: .7; }
@@ -1378,6 +1428,28 @@ export const wpCss = `
 .wp-place { margin-bottom: 18px; }
 .em-plan { white-space: pre-wrap; margin: 12px 0 0; font-size: 13.5px; line-height: 1.5; }
 .wp-form { margin-bottom: 18px; }
+.wp-in { display: flex; flex-direction: column; gap: 18px; margin-top: 6px; padding: 20px 22px; border-radius: 18px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+.wp-in-head { display: flex; justify-content: space-between; align-items: center; }
+.wp-in-head b { font-size: 17px; }
+.wp-x { border: 0; background: rgba(255,255,255,.08); color: inherit; width: 30px; height: 30px; border-radius: 50%; font-size: 18px; cursor: pointer; }
+.wp-step { display: grid; grid-template-columns: 30px 1fr; gap: 14px; }
+.wp-step > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wp-step b { font-size: 14.5px; }
+.wp-step small, .wp-in-foot small { color: #b5aaa0; font-size: 12.5px; line-height: 1.5; }
+.wp-n { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: linear-gradient(150deg, #e2a273, #c27b4d); color: #fff; }
+.wp-in textarea, .wp-in input:not([type=checkbox]):not([type=radio]) { width: 100%; box-sizing: border-box; border-radius: 12px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.07); color: #f4ede6; padding: 11px 13px; font: inherit; font-size: 14px; line-height: 1.5; resize: vertical; }
+.wp-in textarea::placeholder, .wp-in input::placeholder { color: #8c8077; }
+.wp-in textarea:focus, .wp-in input:focus { outline: 2px solid rgba(226,162,115,.55); border-color: transparent; }
+.wp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.wp-two label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #d8cec5; }
+.wp-in-foot { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.08); }
+.wp-planref { border-radius: 12px; background: rgba(255,255,255,.04); border: 1px dashed rgba(255,255,255,.14); padding: 10px 13px; }
+.wp-planref span { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: #b5aaa0; }
+.wp-planref p { margin: 4px 0 0; white-space: pre-wrap; font-size: 13.5px; color: #eadfd5; }
+@media (max-width: 700px) { .wp-two { grid-template-columns: 1fr; } .wp-in { padding: 16px; } }
+body.emp-theme .em-today textarea { border-radius: 12px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.07); color: #f4ede6; padding: 11px 13px; font: inherit; font-size: 14px; }
+body.emp-theme .em-today textarea::placeholder { color: #8c8077; }
+body.emp-theme .em-today .wp-selfie img, body.emp-theme .em-today .wp-selfie video, body.emp-theme .em-today .wp-noface { background: rgba(255,255,255,.07); }
 .wp-flagact { display: inline-flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .wp-fixform { width: 100%; align-items: flex-end; } .wp-fixform label { display: grid; gap: 4px; font-size: 12px; } .wp-fixform input { min-width: 0; }
 .wp-fixform input:not([type=time]) { flex: 1; min-width: 220px; }

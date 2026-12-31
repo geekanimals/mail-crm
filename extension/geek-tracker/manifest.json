@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Geek Tracker",
+  "version": "1.1.0",
+  "description": "Geek work tracking: while you are checked in, tells the Geek portal every minute whether this laptop is in use (active / idle / locked) and which website is in front (site name only, e.g. youtube.com \u2014 no full addresses, no page content, no history before check-in). Nothing is sent when you are not checked in.",
+  "permissions": [
+    "idle",
+    "alarms",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://crm.geekcreativeagency.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://crm.geekcreativeagency.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Geek Tracker",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

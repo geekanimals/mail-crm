@@ -138,6 +138,7 @@ export const POSITIONS = [
   ['manager', 'Manager'],
   ['executive', 'Executive'],
   ['hr_intern', 'HR Intern'],
+  ['intern', 'Intern'],
   ['employee', 'Employee'],
 ];
 export const FULL_ACCESS = ['super_admin', 'software_developer', 'hr'];
@@ -173,6 +174,11 @@ export const User = model(
       passwordSkipped: { type: Boolean, default: false }, // signs in with Google and skipped setting a password: not asked again there
       photo: { type: String, default: '' }, // profile photo: id of an HrFile (image)
       // ---- employee (HR) details - team members only, filled by the admin ----
+      // joining terms (Joining & Exit): intern / employee, working days and hours, stipend or salary, probation
+      terms: { type: Schema.Types.Mixed, default: undefined },
+      // a one-time link to set their own password (sent in the access email; Google sign-in works too)
+      setPassToken: { type: String, default: undefined, index: true },
+      setPassUntil: { type: Date, default: undefined },
       employee: {
         code: { type: String, default: '' }, // employee ID, e.g. GEEK-001
         department: { type: String, default: '' },
@@ -379,7 +385,7 @@ export const setSetting = (key, value) => Setting.updateOne({ key }, { $set: { v
 
 // Activity feed for the bell: every email sent, reply, unsubscribe, bounce, failure (kept 60 days)
 const notificationSchema = new Schema({
-  type: { type: String, enum: ['sent', 'replied', 'unsubscribed', 'bounced', 'failed', 'website', 'referral', 'action'], required: true },
+  type: { type: String, enum: ['sent', 'replied', 'unsubscribed', 'bounced', 'failed', 'website', 'referral', 'action', 'onboarding'], required: true },
   contact: { type: id, ref: 'Contact' },
   campaign: { type: id, ref: 'Campaign' },
   name: String, // person's name or email at the time

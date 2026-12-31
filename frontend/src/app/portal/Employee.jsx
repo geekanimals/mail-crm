@@ -38,8 +38,6 @@ export function Home({ go }) {
     <>
       <style>{wpCss}</style>
       <WorkPlace place={d.workProof?.place} onSaved={load} />
-      {form === 'in' && <CheckIn workPlace={d.workProof?.place} onDone={done} onCancel={() => setForm('')} />}
-      {form === 'out' && <CheckOut again={!!a?.checkOut} report={a?.report || ''} onDone={done} onCancel={() => setForm('')} />}
       <section className="pt-card em-today">
         <h2>Today · {dayLabel(d.today)}</h2>
         <div className="em-punch">
@@ -48,13 +46,18 @@ export function Home({ go }) {
           <div><span>Hours</span><b>{hours(a?.checkIn, a?.checkOut) || '—'}</b></div>
         </div>
         {a?.place && <p className="pt-muted">Working from: {a.place}</p>}
-        {a?.plan && <PlanBox key={a.plan} plan={a.plan} editedAt={a.planEditedAt} canEdit={!!a.checkIn && !a.checkOut} onSaved={load} />}
-        {a?.checkIn && !a.checkOut && !a.plan && <AddPlan by={a.planBy} onSaved={load} />}
-        <div className="em-row">
-          {!a?.checkIn ? <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('in')}>Check in</button>
-            : <button className="pt-btn solid" disabled={!!form} onClick={() => setForm('out')}>{a.checkOut ? 'Check out again (update time)' : 'Check out'}</button>}
-          <button className="pt-btn" onClick={() => go('attendance')}>Forgot / wrong time? Ask to fix</button>
-        </div>
+        {/* the check-in / check-out form opens right here, where its button is */}
+        {form === 'in' && <CheckIn workPlace={d.workProof?.place} onDone={done} onCancel={() => setForm('')} />}
+        {form === 'out' && <CheckOut again={!!a?.checkOut} report={a?.report || ''} plan={a?.plan || ''} onDone={done} onCancel={() => setForm('')} />}
+        {!form && a?.plan && <PlanBox key={a.plan} plan={a.plan} editedAt={a.planEditedAt} canEdit={!!a.checkIn && !a.checkOut} onSaved={load} />}
+        {!form && a?.checkIn && !a.checkOut && !a.plan && <AddPlan by={a.planBy} onSaved={load} />}
+        {!form && (
+          <div className="em-row">
+            {!a?.checkIn ? <button className="pt-btn solid" onClick={() => setForm('in')}>Check in</button>
+              : <button className="pt-btn solid" onClick={() => setForm('out')}>{a.checkOut ? 'Check out again (update time)' : 'Check out'}</button>}
+            <button className="pt-btn" onClick={() => go('attendance')}>Forgot / wrong time? Ask to fix</button>
+          </div>
+        )}
         {a?.checkOut && <ResumeAsk request={a.request} onDone={load} />}
         <MyFlags attendanceId={a?._id} flags={a?.flags} day={d.today} request={a?.request} onChanged={load} />
       </section>

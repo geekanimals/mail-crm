@@ -37,6 +37,7 @@ const POSITIONS = [
   ['manager', 'Manager'],
   ['executive', 'Executive'],
   ['hr_intern', 'HR Intern'],
+  ['intern', 'Intern'],
   ['employee', 'Employee'],
 ];
 const FULL = ['super_admin', 'software_developer', 'hr'];
