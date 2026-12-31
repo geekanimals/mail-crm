@@ -2,7 +2,7 @@
 // Only their own data. Everything about others, salaries and approvals stays with the admin.
 import { Router } from 'express';
 import { Attendance, Checklist, HrDocument, HrTask, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
-import { fileToDocuments, settle, summary as checkSummary } from '../checklists.js';
+import { autoTick, fileToDocuments, settle, summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, weekOf } from '../hr-calc.js';
 import { balanceFor, holidayMap, leaveDays, publicEmployee, registerFor, timeField, today } from '../hr-util.js';
 import { fileRefs, photoFor, removeFile } from './files.js';
@@ -156,7 +156,7 @@ router.post(
       // only a row without a check-in is filled: a second click at the same moment keeps the first check-in
       a = await Attendance.findOneAndUpdate(
         { user: me(req)._id, day, checkIn: null },
-        { $set: { checkIn: proof.at, plan, 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, await rules()) }, $setOnInsert: { user: me(req)._id, day } },
+        { $set: { checkIn: proof.at, plan, 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, ruleFor(await rules(), me(req))) }, $setOnInsert: { user: me(req)._id, day } },
         { upsert: true, new: true }
       );
     } catch (e) {
@@ -164,6 +164,7 @@ router.post(
       return res.json(await Attendance.findOne({ user: me(req)._id, day }).lean());
     }
     await registerDevice({ ...proof, userId: me(req)._id });
+    await autoTick(me(req)._id, 'join', /check in on the portal/i, { note: 'First check-in done' }).catch(() => {}); // joining checklist
     res.json(a.toObject());
   })
 );

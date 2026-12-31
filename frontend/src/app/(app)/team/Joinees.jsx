@@ -3,7 +3,7 @@
 // Onboarding email (employees: with the offer letter) → the Google Form → access email (no password) → exit →
 // internship certificate / experience letter → access off after the last day. Every email has a preview and can be
 // edited before sending; every letter can be made from the template or uploaded as a ready PDF (kept in R2).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LuCheck, LuFileText, LuHistory, LuLogOut, LuMail, LuSettings, LuUpload, LuUserMinus, LuUserPlus, LuX } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { Avatar, fullDay, openFile, rupees, todayStr } from '@/lib/hr';
@@ -41,7 +41,7 @@ function nextStep(o) {
   return null;
 }
 
-export default function Joinees() {
+export default function Joinees({ onChanged: tellParent }) {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('joining');
   const [adding, setAdding] = useState(false);
@@ -49,7 +49,16 @@ export default function Joinees() {
   const [templates, setTemplates] = useState(false);
   const [teamExit, setTeamExit] = useState(false);
   const [past, setPast] = useState(false);
-  const load = useCallback(() => api('/api/hr/onboarding').then(setData).catch((e) => notify(e.message, 'error')), []);
+  const parent = useRef(tellParent);
+  useEffect(() => {
+    parent.current = tellParent;
+  }, [tellParent]);
+  const first = useRef(true);
+  const load = useCallback(() => {
+    if (!first.current) parent.current?.(); // after a change: checklists + the counts at the top follow the flow
+    first.current = false;
+    return api('/api/hr/onboarding').then(setData).catch((e) => notify(e.message, 'error'));
+  }, []);
   useEffect(() => {
     load();
   }, [load]);

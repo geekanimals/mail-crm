@@ -11,7 +11,7 @@ import { HrFile, HrDocument } from './hr-models.js';
 import { putFile } from './storage.js';
 import { sendPlain, escapeHtml } from './mail.js';
 import { letterPdf, dmy, inr } from './documents.js';
-import { startChecklist } from './checklists.js';
+import { autoTick, startChecklist } from './checklists.js';
 import { sendPosition } from './position-sync.js';
 
 const { Schema, model } = mongoose;
@@ -384,6 +384,15 @@ export async function send(o, kind, { subject, text, by, extra } = {}) {
   const body = String(text ?? d.text).slice(0, 20000);
   await sendPlain({ to: o.email, subject: sub, text: body, html: html(body), attachments });
   o.mails.push({ kind, to: o.email, subject: sub, at: new Date(), by: by || 'CRM', file });
+  if (kind === 'exit_interview') await autoTick(o.user, 'exit', /exit interview/i, { by, note: `Invite sent for ${fieldsOf(o).interviewAt}` });
+  if (kind === 'letter') {
+    // the letter also goes to their Documents (they can download it from the portal until access is turned off)
+    if (o.user && file?.id && !(await HrDocument.exists({ user: o.user, 'file.id': file.id }))) {
+      await HrFile.updateOne({ _id: file.id }, { owner: o.user });
+      await HrDocument.create({ user: o.user, name: file.name, category: 'Exit', file: { id: file.id, name: file.name, type: 'application/pdf' }, uploadedBy: by || 'CRM' });
+    }
+    await autoTick(o.user, 'exit', /experience letter|certificate/i, { by, note: `${LETTER_NAME[letterKind(o)]} emailed`, file });
+  }
   return o;
 }
 
@@ -501,6 +510,7 @@ export async function giveAccess(o, by) {
   say(o, `Access sent (${position === 'executive' ? 'portal + Bounty Executive' : 'portal only'})`);
   await o.save();
   if (o.joiningDate) await startChecklist({ user: u._id, kind: 'join', type: o.type, start: o.joiningDate, by }).catch(() => {}); // already open → fine
+  if (o.form?.at) await autoTick(u._id, 'join', /joining form/i, { note: 'Filled the onboarding Google Form' });
   if (position === 'executive') sendPosition(u); // Bounty only for marketing / management
   return o;
 }
@@ -563,6 +573,7 @@ export async function startExit(o, { lastDay, by }) {
   });
   o.exit = { ...(o.exit?.toObject?.() || {}), lastDay, startedAt: new Date(), by };
   o.stage = 'exit_started';
+  await autoTick(o.user, 'exit', /resignation accepted/i, { by });
   say(o, `Exit started · last working day ${lastDay}`);
   return o.save();
 }

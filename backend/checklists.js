@@ -151,6 +151,27 @@ export async function startChecklist({ user, kind, type, start, end, by }) {
   return c;
 }
 
+/** a step that happened by itself ticks its item on the person's open checklist (joining / exit flow, check-in).
+ *  match: the item title (case does not matter). A file (e.g. the letter sent) is attached to the item. */
+export async function autoTick(user, kind, match, { by = 'CRM (automatic)', note = '', file = null } = {}) {
+  if (!user) return false;
+  const c = await Checklist.findOne({ user, kind, status: 'open' });
+  if (!c) return false;
+  const it = c.items.find((i) => !i.done && match.test(i.title || ''));
+  if (!it) return false;
+  it.done = true;
+  it.doneBy = by;
+  it.doneAt = new Date();
+  if (note && !it.note) it.note = note;
+  if (file?.id && !(it.files || []).some((f) => String(f.id) === String(file.id))) {
+    it.files = [...(it.files || []), { id: file.id, name: file.name }];
+    it.docs = [...(it.docs || []), String(file.id)]; // already in their Documents (or no login)
+  }
+  settle(c);
+  await c.save();
+  return true;
+}
+
 /** files on an item also go to the person's Documents (once each) */
 export async function fileToDocuments(c, it, by) {
   const have = new Set((it.docs || []).map(String));

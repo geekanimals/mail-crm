@@ -58,6 +58,10 @@ export default function Checklists({ team: given, reloadOverview, portal = false
   };
 
   const [view, setView] = useState('people'); // people joining & leaving (the flow) | checklists
+  // the joining & leaving flow starts / ticks checklists: show them fresh every time this view opens
+  useEffect(() => {
+    if (view === 'checklists') load();
+  }, [view, load]);
   const counts = (list || []).reduce((a, c) => (c.status === 'open' ? { ...a, [c.kind]: (a[c.kind] || 0) + 1, late: a.late + c.summary.late } : a), { late: 0 });
   return (
     <div className={portal ? 'ck-portal' : 'ck-crm'}>
@@ -67,7 +71,7 @@ export default function Checklists({ team: given, reloadOverview, portal = false
         <button className={view === 'people' ? 'on' : ''} onClick={() => setView('people')}>Joining & leaving</button>
         <button className={view === 'checklists' ? 'on' : ''} onClick={() => setView('checklists')}>Checklists</button>
       </div>
-      {view === 'people' && <Joinees />}
+      {view === 'people' && <Joinees onChanged={changed} />}
       {view === 'checklists' && <div className="card">
         <div className="row hr-toolbar">
           <div className="row ck-actions">

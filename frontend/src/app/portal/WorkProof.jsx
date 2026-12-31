@@ -993,6 +993,26 @@ function MoveForm({ travelling, onDone, onCancel }) {
   const [place, setPlace] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  // two ways: the place is found from the live location (on open, or "Detect again"), or typed by hand
+  const [found, setFound] = useState({ state: 'idle', text: '' }); // idle | looking | ok | fail
+  const typed = useRef(false);
+  const detect = useCallback(async (force = false) => {
+    setFound({ state: 'looking', text: '' });
+    const where = await liveLocation();
+    if (!where.loc) return setFound({ state: 'fail', text: where.error || 'Location not available — type the place instead' });
+    let address = '';
+    try {
+      address = (await api('/api/me/address', { method: 'POST', body: { loc: where.loc } })).address || '';
+    } catch {
+      /* no address: the point is still used */
+    }
+    const label = address || `${where.loc.lat.toFixed(5)}, ${where.loc.lng.toFixed(5)}`;
+    if (force || !typed.current) setPlace(label.slice(0, 200));
+    setFound({ state: 'ok', text: `${label}${where.loc.acc ? ` (within about ${where.loc.acc > 1000 ? `${(where.loc.acc / 1000).toFixed(1)} km` : `${where.loc.acc} m`})` : ''}` });
+  }, []);
+  useEffect(() => {
+    detect();
+  }, [detect]);
   const arrive = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -1010,7 +1030,13 @@ function MoveForm({ travelling, onDone, onCancel }) {
     <form className="pt-card em-form wp-form" onSubmit={arrive}>
       <h2 className="em-wide"><LuMapPin /> {travelling ? 'Reached the new place?' : 'Change work location'}</h2>
       {!travelling && <p className="pt-muted em-wide">Leaving now? Press “I’m leaving” — the travel time counts as a break. When you reach, fill this in.</p>}
-      <label>New place<input required value={place} onChange={(e) => setPlace(e.target.value)} placeholder="e.g. Co-working, Koramangala" /></label>
+      <label>New place
+        <input required value={place} onChange={(e) => { typed.current = true; setPlace(e.target.value); }} placeholder={found.state === 'looking' ? 'Finding your location…' : 'e.g. Co-working, Koramangala'} />
+        <span className="wp-found">
+          {found.state === 'looking' ? 'Finding your location…' : found.state === 'ok' ? <>📍 Found from your location — change it if needed.</> : found.state === 'fail' ? found.text : ''}
+          {found.state !== 'looking' && <button type="button" className="wp-linkbtn" onClick={() => detect(true)}>{found.state === 'ok' ? 'Detect again' : 'Use my current location'}</button>}
+        </span>
+      </label>
       <label>Why did you move?<input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. internet down at home" /></label>
       <div className="em-row em-wide">
         <button className="pt-btn solid" disabled={busy}>{busy ? 'Saving…' : 'I’m at the new place'}</button>
@@ -1401,6 +1427,8 @@ export const wpCss = `
 .wp-brkused { padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.55); color: #44403c !important; }
 .wp-brkused.near { background: rgba(245,158,11,.18); color: #92400e !important; }
 .wp-brkused.over { background: rgba(220,38,38,.14); color: #b91c1c !important; font-weight: 600; }
+.wp-found { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12.5px; color: #64748b; margin-top: 4px; font-weight: 400; }
+.wp-linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: 12.5px; color: #b45309; font-weight: 600; cursor: pointer; text-decoration: underline; }
 .wp-start { position: fixed; inset: 0; z-index: 400; background: rgba(15,23,42,.45); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 20px; cursor: pointer; }
 .wp-start-card { background: #fff; border-radius: 22px; padding: 28px 30px; max-width: 440px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 30px 80px rgba(15,23,42,.25); cursor: default; }
 .wp-start-card b { font-size: 20px; color: #1c1917; }
