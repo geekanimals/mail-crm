@@ -646,7 +646,8 @@ async function sheetRow(t, s, run) {
   const before = await snapshot({ contacts: ids(scope.contacts), companies: ids(scope.companies), emails: [...scope.emails] });
   const startedAt = new Date(Date.now() - 1000);
 
-  const done = await applySheetRow(tab, { id: s.id || '', cells: !!s.id, values, editedAt: new Date().toISOString() });
+  // parentId: a new X.1 row is a referral of that person (same as typing 5.1 under row 5)
+  const done = await applySheetRow(tab, { id: s.id || '', cells: !!s.id, values, editedAt: new Date().toISOString(), ...(s.parentId ? { parentId: s.parentId } : {}) });
 
   // after: the same scope, plus whoever / whatever the row made or moved to
   const pid = String(done.id || '').startsWith('p:') ? String(done.id).slice(2) : '';
@@ -688,6 +689,29 @@ async function sheetRow(t, s, run) {
   if (!touched && done.changed) run.report.push(`${label}: changed, but nothing was recorded for undo`);
 }
 STEPS.sheetRow = sheetRow;
+
+// { type: 'moveMeeting', from: 'p:<id>', toName, label } — the meeting was with a colleague of the same company
+// (two people on one shared email were one person in the CRM): it moves to that colleague. Undo puts it back.
+STEPS.moveMeeting = async (t, s, run) => {
+  const { Meeting } = await import('../actions.js');
+  const fromId = String(s.from || '').replace(/^p:/, '');
+  const from = mongoose.isValidObjectId(fromId) ? await Contact.findById(fromId) : null;
+  const to = from?.companyId ? await Contact.findOne({ companyId: from.companyId, name: String(s.toName || '') }) : null;
+  const label = s.label || `Meeting to ${s.toName}`;
+  if (!from || !to) return run.report.push(`${label}: not done — ${!from ? 'first person' : `${s.toName} at ${from.company}`} not found`);
+  const ms = await Meeting.find({ contact: from._id });
+  for (const m of ms) {
+    const k = `Meeting:${m._id}`;
+    if (!t.seen.has(k)) {
+      t.seen.add(k);
+      await ImportChange.create({ run: run._id, model: 'Meeting', docId: m._id, op: 'update', before: await Meeting.collection.findOne({ _id: m._id }) });
+    }
+    m.contact = to._id;
+    await m.save();
+  }
+  run.counts.meetingsMoved = (run.counts.meetingsMoved || 0) + ms.length;
+  if (!ms.length) run.report.push(`${label}: ${from.name} had no meeting`);
+};
 
 async function runSteps(run, steps) {
   const t = new Tracker(run);
