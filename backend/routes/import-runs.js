@@ -580,6 +580,115 @@ async function moveDeal(t, s, run) {
 STEPS.accountRow = accountRow;
 STEPS.moveDeal = moveDeal;
 
+/* ---------------- a row as the team would type it in the Team Sheet ---------------- */
+// { type: 'sheetRow', tab, id, values, company: { name } } — only the cells that should change, in the sheet's column
+// names. It goes through the same code as a person editing the sheet (same checks, same status moves), and everything it
+// touches is remembered for undo: the person, their company, meetings, scheduled emails, LinkedIn board card, Needs you
+// items, lifecycle tasks, the account's deal and bills, the suppression list.
+const WATCH = {
+  contact: ['Contact:_id', 'Meeting:contact', 'ScheduledEmail:contact', 'LinkedinLead:contact', 'Action:contact', 'Enrollment:contact'],
+  company: ['Company:_id', 'Contact:companyId', 'Meeting:company', 'HrTask:company', 'Deal:company', 'ClientDoc:company', 'Action:company'],
+};
+const modelOf = (n) => {
+  try {
+    return mongoose.model(n);
+  } catch {
+    return null;
+  }
+};
+async function snapshot(scope) {
+  const out = new Map();
+  const add = async (spec, val) => {
+    const [m, f] = spec.split(':');
+    const M = modelOf(m);
+    if (!M || !val) return;
+    for (const d of await M.collection.find({ [f]: val }).toArray()) out.set(`${m}:${d._id}`, d);
+  };
+  for (const id of scope.contacts) for (const s of WATCH.contact) await add(s, id);
+  for (const id of scope.companies) for (const s of WATCH.company) await add(s, id);
+  for (const e of scope.emails) {
+    await add('Suppression:email', e);
+    await add('Contact:email', e);
+  }
+  return out;
+}
+const oid = (v) => (mongoose.isValidObjectId(v) ? new mongoose.Types.ObjectId(String(v)) : null);
+async function sheetRow(t, s, run) {
+  const { applySheetRow } = await import('./sheet-sync.js');
+  const tab = String(s.tab || '');
+  const values = s.values || {};
+  // what this row can touch, before and after
+  const scope = { contacts: new Set(), companies: new Set(), emails: new Set() };
+  const addContact = async (id) => {
+    const p = id ? await Contact.findById(id).select('companyId email').lean() : null;
+    if (!p) return;
+    scope.contacts.add(String(p._id));
+    if (p.companyId) scope.companies.add(String(p.companyId));
+    if (p.email) scope.emails.add(p.email);
+  };
+  const [kind, idv] = String(s.id || '').split(':');
+  if (kind === 'p') await addContact(idv);
+  if (kind === 'a') scope.companies.add(String(s.id).split(':')[1]);
+  for (const k of ['Email', 'Email ID']) {
+    const e = validEmail(String(values[k] || '').split(/[,\s;]+/)[0]);
+    if (e) {
+      scope.emails.add(e);
+      const p = await Contact.findOne({ email: e }).select('_id').lean();
+      if (p) await addContact(p._id);
+    }
+  }
+  const cname = values.Company || values['Brand name'] || values['Brand Name'] || s.company?.name;
+  if (cname) {
+    const c = await findCompany({ name: cname });
+    if (c) scope.companies.add(String(c._id));
+  }
+  const ids = (set) => [...set].map(oid).filter(Boolean);
+  const before = await snapshot({ contacts: ids(scope.contacts), companies: ids(scope.companies), emails: [...scope.emails] });
+  const startedAt = new Date(Date.now() - 1000);
+
+  const done = await applySheetRow(tab, { id: s.id || '', cells: !!s.id, values, editedAt: new Date().toISOString() });
+
+  // after: the same scope, plus whoever / whatever the row made or moved to
+  const pid = String(done.id || '').startsWith('p:') ? String(done.id).slice(2) : '';
+  if (pid) await addContact(pid);
+  for (const e of [...scope.emails]) {
+    const p = await Contact.findOne({ email: e }).select('_id').lean();
+    if (p) await addContact(p._id);
+  }
+  const after = await snapshot({ contacts: ids(scope.contacts), companies: ids(scope.companies), emails: [...scope.emails] });
+  let touched = 0;
+  for (const [k, doc] of after) {
+    const [m] = k.split(':');
+    const old = before.get(k);
+    if (t.seen.has(k)) {
+      // already remembered by an earlier step of this run (its first copy is the one to go back to)
+      if (old && JSON.stringify(old) !== JSON.stringify(doc)) touched++;
+      continue;
+    }
+    if (!old) {
+      // new now (made by this row), or part of a company / person that only came into view now
+      const made = doc.createdAt ? new Date(doc.createdAt) >= startedAt : false;
+      if (!made) continue;
+      t.seen.add(k);
+      await ImportChange.create({ run: run._id, model: m, docId: doc._id, op: 'create' });
+      touched++;
+    } else if (JSON.stringify(old) !== JSON.stringify(doc)) {
+      t.seen.add(k);
+      await ImportChange.create({ run: run._id, model: m, docId: doc._id, op: 'update', before: old });
+      touched++;
+    }
+  }
+  const label = s.label || `${tab} ${s.id || 'new row'}`;
+  run.counts.rows = (run.counts.rows || 0) + 1;
+  if (done.skip) return run.report.push(`${label}: not done — ${done.skip}`);
+  if (done.made) run.counts.contactsCreated = (run.counts.contactsCreated || 0) + 1;
+  if (done.changed) run.counts.rowsChanged = (run.counts.rowsChanged || 0) + 1;
+  else run.counts.rowsSame = (run.counts.rowsSame || 0) + 1;
+  if (done.note) run.report.push(`${label}: ${String(done.note).replace(/\n/g, ' · ')}${done.bad?.length ? ` [${done.bad.join(', ')}]` : ''}`);
+  if (!touched && done.changed) run.report.push(`${label}: changed, but nothing was recorded for undo`);
+}
+STEPS.sheetRow = sheetRow;
+
 async function runSteps(run, steps) {
   const t = new Tracker(run);
   run.total = steps.length;

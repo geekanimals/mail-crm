@@ -482,6 +482,29 @@ function withoutBroken(r) {
   return { r: { ...r, values }, brokenCols: bad, broken: bad.length ? `${bad.join(', ')} not saved: the sheet could not read it.${phone ? " Type the number without +, or with a ' in front: '+91 98765 43210" : ''}` : '' };
 }
 
+/**
+ * one row edited in the sheet, taken exactly as the sheet's script sends it (also used by the "Import with undo"
+ * sheet-match step, so a correction from another sheet goes through the very same checks as a person typing it)
+ */
+export async function applySheetRow(name, row0) {
+  // the script sends a dot in a column name as ․ (the API drops names with a dot): S.No, Estimate No.
+  const row = { ...row0, values: Object.fromEntries(Object.entries(row0?.values || {}).map(([k, x]) => [k.replace(/\u2024/g, '.'), x])) };
+  const { r, broken, brokenCols } = withoutBroken(row);
+  const t = tabOf(name);
+  if (!t) return { key: r.key, skip: `Unknown tab "${name}"` };
+  peopleCache = null; // the edits change people: the tabs are read fresh
+  try {
+    if (broken && r.id && !Object.keys(r.values).length) return { key: r.key, id: r.id, changed: 0, note: broken, bad: brokenCols };
+    const done = name === 'Accounts' ? await applyAccountLine(r) : await applyPersonRow(name, { ...r, values: inward(t, r.values) });
+    // the cells a note is about, by the sheet's column names
+    if (done.bad) done.bad = Object.keys(outward(t, Object.fromEntries(done.bad.map((k) => [k, 1]))));
+    if (broken) (done.note = [done.note, broken].filter(Boolean).join('\n')), (done.bad = [...(done.bad || []), ...brokenCols]);
+    return { key: r.key, ...done };
+  } catch (e) {
+    return { key: r.key, skip: e.message };
+  }
+}
+
 /* ---------------- routes ---------------- */
 useParseDay(parseDay);
 // System health: the sheet's script has not come for 20 minutes (its timer stopped, Google refused it …) — said every 2 hours
@@ -537,25 +560,7 @@ router.post(
     peopleCache = null; // the edits change people: the tabs are read fresh
     const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 500) : [];
     const out = [];
-    for (const row0 of rows) {
-      // the script sends a dot in a column name as ․ (the API drops names with a dot): S.No, Estimate No.
-      const row = { ...row0, values: Object.fromEntries(Object.entries(row0?.values || {}).map(([k, x]) => [k.replace(/\u2024/g, '.'), x])) };
-      const { r, broken, brokenCols } = withoutBroken(row);
-      const t = tabOf(name);
-      try {
-        if (broken && r.id && !Object.keys(r.values).length) {
-          out.push({ key: r.key, id: r.id, changed: 0, note: broken, bad: brokenCols });
-          continue;
-        }
-        const done = name === 'Accounts' ? await applyAccountLine(r) : await applyPersonRow(name, { ...r, values: inward(tabOf(name), r.values) });
-        // the cells a note is about, by the sheet's column names
-        if (done.bad) done.bad = Object.keys(outward(t, Object.fromEntries(done.bad.map((k) => [k, 1]))));
-        if (broken) (done.note = [done.note, broken].filter(Boolean).join('\n')), (done.bad = [...(done.bad || []), ...brokenCols]);
-        out.push({ key: r.key, ...done });
-      } catch (e) {
-        out.push({ key: r.key, skip: e.message });
-      }
-    }
+    for (const row0 of rows) out.push(await applySheetRow(name, row0));
     const last = (await getSetting('sheetSync', null)) || {};
     await setSetting('sheetSync', { ...last, at: new Date(), [name]: { rows: rows.length, changed: out.filter((x) => x.changed).length } });
     res.json({ results: out });
