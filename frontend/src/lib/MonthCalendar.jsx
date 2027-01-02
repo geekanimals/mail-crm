@@ -26,7 +26,7 @@ const hm = (d) => new Date(d).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolk
 
 /**
  * month: YYYY-MM · days: [{ day, kind, title, notes }] · leaves: [{ from, to, status, half }] · meetings: [{ at, title, link, mins, with }]
- * hideUn: UN days are many — shown small; renderDay(item): extra buttons for an item in the day panel (HR: delete)
+ * every day shows its names (up to 3, then "+N more"); renderDay(item): extra buttons for an item in the day panel (HR: delete)
  */
 export default function MonthCalendar({ month, onMonth, days = [], leaves = [], meetings = [], renderItem, footer, showMine = false }) {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -70,8 +70,7 @@ export default function MonthCalendar({ month, onMonth, days = [], leaves = [], 
         {cells.map((d, i) => {
           if (!d) return <div key={`e${i}`} className="mc-cell empty" />;
           const items = [...(byDay.get(d) || [])].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
-          const main = items.filter((x) => x.kind !== 'un');
-          const un = items.length - main.length;
+          const main = items; // every day shows its name (UN days too, in grey, after the others)
           const sunday = new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
           const off = sunday || items.some((x) => x.kind === 'main');
           return (
@@ -82,7 +81,6 @@ export default function MonthCalendar({ month, onMonth, days = [], leaves = [], 
                 return <span key={j} className={`mc-chip ${x.past ? 'past' : ''}`} style={{ color: c, background: bg }} title={x.title}>{x.kind === 'birthday' ? '🎂 ' : ''}{x.time ? `${x.time} ` : ''}{x.title}</span>;
               })}
               {main.length > 3 && <span className="mc-more">+{main.length - 3} more</span>}
-              {un > 0 && <span className="mc-un">{un} UN day{un > 1 ? 's' : ''}</span>}
             </button>
           );
         })}

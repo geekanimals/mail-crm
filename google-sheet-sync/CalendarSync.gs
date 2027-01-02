@@ -98,8 +98,7 @@ function sync() {
     (out.removeRows || []).sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
     // added in the CRM: append, then keep the tab in date order
     (out.append || []).forEach(function (a) {
-      var p = a.day.split('-');
-      var d = new Date(+p[0], +p[1] - 1, +p[2]);
+      var d = Utilities.parseDate(a.day + ' 12:00', TZ, 'yyyy-MM-dd HH:mm'); // midday India time, so the day never slips
       var row = [];
       for (var k = 0; k < c.width; k++) row.push('');
       if (c.month >= 0) row[c.month] = Utilities.formatDate(d, TZ, 'MMMM');
@@ -109,6 +108,7 @@ function sync() {
       row[c.title] = a.title;
       if (c.notes >= 0) row[c.notes] = a.notes || '';
       sh.appendRow(row);
+      if (c.date >= 0) sh.getRange(sh.getLastRow(), c.date + 1).setNumberFormat('dd MMM yyyy'); // same look as the other rows
     });
     if ((out.append || []).length && c.date >= 0 && sh.getLastRow() > c.header + 1) {
       sh.getRange(c.header + 1, 1, sh.getLastRow() - c.header, sh.getLastColumn()).sort({ column: c.date + 1, ascending: true });
