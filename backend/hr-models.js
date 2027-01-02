@@ -64,6 +64,8 @@ const attendanceSchema = new Schema(
     planAt: Date, // when the tasks were added after check-in
     planEditedAt: Date, // today's tasks changed after they were first written (the first time stays in planAt)
     planEdits: { type: Number, default: 0 },
+    // the day's task list as tick boxes (one per line of plan): done true / false (not done, with a reason) / null (not marked yet)
+    planItems: [{ _id: false, text: String, done: { type: Boolean, default: null }, note: { type: String, default: '' }, at: Date, from: String }], // from: the day an unfinished task was first written (carried over)
     report: { type: String, default: '' }, // what got done, written at check-out
     // what HR should look at; the employee can explain each one, HR accepts or rejects it
     flags: [
@@ -105,7 +107,7 @@ export const Leave = model(
   )
 );
 
-export const Holiday = model('Holiday', new Schema({ day: { type: String, unique: true }, name: String }, { timestamps: true }));
+export const Holiday = model('Holiday', new Schema({ day: { type: String, unique: true }, name: String, gcal: { id: String, sig: String } }, { timestamps: true })); // gcal: the all-day event on everyone's Google Calendar
 
 // Work given by the admin to one employee
 export const HrTask = model(
@@ -125,6 +127,10 @@ export const HrTask = model(
       company: { type: id, ref: 'Company', index: true },
       deal: { type: id, ref: 'Deal', index: true },
       websiteLead: { type: id, ref: 'WebsiteLead', index: true }, // a website form the employee handles
+      givenBy: String, // who gave it (HR, the admin, or their head)
+      calKey: { type: String, index: true }, // a posting task made from the company calendar (e.g. "un:2027-01-04:World Braille Day")
+      passedFrom: String, // a head passed it on to someone in their team
+      meeting: { type: id, ref: 'CalMeeting', index: true }, // "Meeting: … · 4:00 pm" — made, moved, removed and ticked done with the meeting
     },
     { timestamps: true }
   )
@@ -259,5 +265,22 @@ export const WorkEvent = model(
       what: String, // e.g. "PUT /api/contacts/:id"
     },
     { versionKey: false }
+  )
+);
+
+// A notice on the employee portal's bell: added to a meeting, a meeting moved / cancelled …
+export const EmpNotice = model(
+  'EmpNotice',
+  new Schema(
+    {
+      user: { type: id, ref: 'User', required: true, index: true },
+      kind: { type: String, default: 'meeting' },
+      text: String,
+      link: String, // a Meet link to open, if any
+      tab: String, // the portal tab it opens
+      ref: { type: String, index: true }, // what it is about (so a daily job never sends it twice), e.g. "bday:2027-01-13:<user>"
+      read: { type: Boolean, default: false, index: true },
+    },
+    { timestamps: true }
   )
 );

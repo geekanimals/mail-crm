@@ -4,16 +4,17 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LuActivity, LuBan, LuBell, LuBriefcase, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUpload, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
+import { LuActivity, LuBan, LuBell, LuBriefcase, LuCalendarDays, LuCheck, LuFileUser, LuGlobe, LuHandshake, LuInbox, LuKanban, LuLayoutDashboard, LuLightbulb, LuLinkedin, LuLogOut, LuMenu, LuNewspaper, LuReply, LuSend, LuSettings, LuSheet, LuSparkles, LuTrendingUp, LuUpload, LuUserCog, LuUsers, LuX } from 'react-icons/lu';
 import { api, campaignName, getToken, setRole, setToken } from '@/lib/api';
 import { AccessProvider, INTERN_PAGES } from '@/lib/access';
 import { Avatar } from '@/lib/hr';
 import { Tracker } from '@/app/portal/WorkProof';
+import NewMenu from '@/components/NewMenu';
 
 const ICON = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png'; // square logo (always shown)
 const WORDMARK = process.env.NEXT_PUBLIC_BRAND_LOGO_URL || '/logo.png'; // brand name, next to the logo when the sidebar opens
 // which admin page each website form lives on
-const FORM_PAGE = { client: '/website-leads', career: '/job-applications', creator: '/creators', vendor: '/partners' };
+const FORM_PAGE = { client: '/website-leads', career: '/job-applications', creator: '/creators', vendor: '/vendors' };
 const MENU = [
   ['/', 'Dashboard', LuLayoutDashboard],
   ['/needs-you', 'Needs you', LuInbox], // the CRM's suggestions waiting for a decision
@@ -27,7 +28,8 @@ const MENU = [
   ['/website-leads', 'Website Leads', LuGlobe],
   ['/job-applications', 'Job Applications', LuFileUser],
   ['/creators', 'Creators', LuSparkles],
-  ['/partners', 'Partners', LuHandshake],
+  ['/meetings', 'Meetings', LuCalendarDays],
+  ['/vendors', 'Vendors', LuHandshake],
   ['/newsletter', 'Newsletter', LuNewspaper],
   ['/ideas', 'Idea Bucket', LuLightbulb],
   ['/insights', 'Insights', LuTrendingUp], // social media Insights Dashboard (its own area)
@@ -158,10 +160,12 @@ export default function AppLayout({ children }) {
       case 'replied': return { icon: LuReply, title: `${who} replied`, href: '/replies', extra: 'Follow-ups stopped' };
       case 'unsubscribed': return { icon: LuBan, title: `${who} unsubscribed`, href: '/contacts', extra: 'Will never be emailed again' };
       case 'action': return { icon: LuInbox, title: `${who}: needs your decision`, href: '/needs-you', extra: n.text || '' };
+      case 'vendor': return { icon: LuHandshake, title: `Vendor ${who} joined`, href: '/vendors', extra: n.text || '' };
+      case 'meeting': return { icon: LuCalendarDays, title: n.name || 'Meeting', href: '/meetings', extra: n.text || '' };
       case 'referral': return { icon: LuUsers, title: `${who} was brought in by a reply`, href: '/contacts', extra: 'Added to the same company' };
       case 'bounced': return { icon: LuX, title: `Email to ${who} bounced`, href: '/contacts?status=bounced', extra: n.text ? `Why: ${n.text}` : 'Address blocked' };
       case 'website': {
-        const page = /career/i.test(n.text || '') ? '/job-applications' : /creator/i.test(n.text || '') ? '/creators' : /partner/i.test(n.text || '') ? '/partners' : '/website-leads';
+        const page = /career/i.test(n.text || '') ? '/job-applications' : /creator/i.test(n.text || '') ? '/creators' : /partner/i.test(n.text || '') ? '/vendors' : '/website-leads';
         return { icon: LuGlobe, title: `${who} sent a website form`, href: page, extra: 'Website form' };
       }
       default: return { icon: LuX, title: `Couldn't send ${step(n.step).toLowerCase()} to ${who}`, href: n.campaign ? `/campaigns?open=${n.campaign._id}` : '/settings' };
@@ -231,6 +235,7 @@ export default function AppLayout({ children }) {
               <b>{greeting}, {user}</b>
             </div>
             <div className="top-right">
+              {!intern && <NewMenu />}
               {!intern && <div className="bell-wrap" ref={bellRef}>
                 <button className={`top-bell ${bellOpen ? 'on' : ''}`} onClick={toggleBell} aria-label="Notifications" aria-expanded={bellOpen}>
                   <LuBell />

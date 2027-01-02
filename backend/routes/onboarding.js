@@ -62,7 +62,8 @@ function fields(b, o = {}) {
     joiningDate: b.joiningDate !== undefined ? day(b.joiningDate) : o.joiningDate,
     days: str(b.days ?? o.days ?? 'Monday to Saturday (6 days a week)', 80) || 'Monday to Saturday (6 days a week)',
     workMode: str(b.workMode ?? o.workMode ?? 'Work From Office', 60) || 'Work From Office',
-    leavesPerMonth: b.leavesPerMonth !== undefined && b.leavesPerMonth !== '' ? Math.min(5, Math.max(0, Number(b.leavesPerMonth) || 0)) : o.leavesPerMonth ?? 0.5,
+    // interns get no paid leave
+    leavesPerMonth: type === 'intern' ? 0 : b.leavesPerMonth !== undefined && b.leavesPerMonth !== '' ? Math.min(5, Math.max(0, Number(b.leavesPerMonth) || 0)) : o.leavesPerMonth ?? 0.5,
     hours: { from: hm(b.hours?.from, o.hours?.from || (type === 'intern' ? '10:00' : '09:30')), to: hm(b.hours?.to, o.hours?.to || (type === 'intern' ? '18:00' : '18:30')) },
     pay: { paid: b.pay ? b.pay.paid !== false : o.pay?.paid ?? true, amount: b.pay ? num(b.pay.amount) : o.pay?.amount || 0, firstMonth: b.pay ? num(b.pay.firstMonth) : o.pay?.firstMonth || 0 },
     durationMonths: b.durationMonths !== undefined ? Math.min(24, num(b.durationMonths)) : o.durationMonths || 0,

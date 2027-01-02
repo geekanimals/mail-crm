@@ -46,15 +46,22 @@ export async function registerFor(user, month) {
     holidayMap(from, to),
   ]);
   const attendance = Object.fromEntries(rows.map((a) => [a.day, a]));
-  return monthRegister({ month, today: today(), joiningDate: user.employee?.joiningDate || '', attendance, leaves, holidays });
+  const { myBirthdayIn } = await import('./company-calendar.js');
+  const bday = myBirthdayIn(user, month);
+  return monthRegister({ month, today: today(), joiningDate: user.employee?.joiningDate || '', attendance, leaves, holidays, birthdays: new Set(bday ? [bday] : []) });
 }
 
 export async function balanceFor(user, year = +today().slice(0, 4)) {
   const leaves = await Leave.find({ user: user._id, from: { $gte: `${year}-01-01`, $lte: `${year}-12-31` } }).lean();
-  // Joining & Exit terms: no paid leave during probation, then the person's own rate (default 0.5 a month)
+  // Joining & Exit terms: no paid leave during probation, then the person's own rate (default 0.5 a month).
+  // Interns get no paid leave at all: a leave they take is unpaid.
   const t = user.terms || {};
-  return leaveBalance({ joiningDate: user.employee?.joiningDate || '', year, today: today(), leaves, probationMonths: Number(t.probationMonths) || 0, perMonth: t.leavesPerMonth != null && t.leavesPerMonth !== '' ? Number(t.leavesPerMonth) : 0.5 });
+  const perMonth = hiredAsIntern(user) ? 0 : t.leavesPerMonth != null && t.leavesPerMonth !== '' ? Number(t.leavesPerMonth) : 0.5;
+  return leaveBalance({ joiningDate: user.employee?.joiningDate || '', year, today: today(), leaves, probationMonths: Number(t.probationMonths) || 0, perMonth });
 }
+
+/** an intern (hired as an intern, or an intern position / title) */
+export const hiredAsIntern = (u) => ['intern', 'hr_intern'].includes(u?.position) || u?.terms?.type === 'intern' || /\bintern\b/i.test(u?.title || '');
 
 /** working days a leave asks for (Sundays and holidays are not counted) */
 export async function leaveDays(from, to, half) {

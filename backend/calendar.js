@@ -6,6 +6,7 @@
 import { config } from './config.js';
 import { Contact, getSetting, setSetting } from './models.js';
 import { suggestMeeting } from './actions.js';
+import { teamMeetings } from './meetings.js';
 
 const DAY = 86400000;
 export const calendarUrls = () => String(process.env.CALENDAR_ICS_URLS || '').split(/[,\s]+/).map((s) => s.trim()).filter((s) => /^https:\/\//i.test(s));
@@ -52,11 +53,22 @@ export function parseIcs(text) {
       const params = head.slice(name.length);
       if (name === 'UID') ev.uid = value.trim();
       else if (name === 'DTSTART') ev.start = icsDate(value.trim(), params);
+      else if (name === 'DTEND') ev.end = icsDate(value.trim(), params);
+      else if (name === 'LOCATION') ev.place = unescape(value).slice(0, 300);
+      else if (name === 'DESCRIPTION' || name === 'X-GOOGLE-CONFERENCE') {
+        const meet = unescape(value).match(/https:\/\/meet\.google\.com\/[a-z0-9-]+/i) || unescape(value).match(/https:\/\/[\w.-]*(zoom\.us|teams\.microsoft\.com)\/\S+/i);
+        if (meet && !ev.link) ev.link = meet[0];
+      }
       else if (name === 'SUMMARY') ev.title = unescape(value).slice(0, 300);
       else if (name === 'STATUS' && /CANCELLED/i.test(value)) ev.cancelled = true;
       else if (name === 'ATTENDEE' || name === 'ORGANIZER') {
         const mail = (value.match(/mailto:([^\s;]+)/i) || [])[1];
-        if (mail) ev.emails.push(mail.toLowerCase());
+        if (mail) {
+          ev.emails.push(mail.toLowerCase());
+          const cn = (params.match(/CN=("?)([^";:]+)\1/i) || [])[2];
+          if (cn) (ev.names ||= {})[mail.toLowerCase()] = cn.trim();
+          if (name === 'ORGANIZER') ev.organizer = mail.toLowerCase();
+        }
       }
     }
   }
@@ -105,6 +117,8 @@ export async function syncCalendars({ texts } = {}) {
     const soon = events.filter((e) => e.start && e.start.getTime() > now - 2 * DAY && e.start.getTime() < now + 60 * DAY);
     out.events = soon.length;
     const seen = (await getSetting('calendarSeen', {})) || {};
+    // meetings with team members (made straight in the calendar): into Meetings, the portal and their tasks
+    out.team = await teamMeetings(soon).catch((e) => (out.errors.push(`team meetings: ${e.message}`), 0));
     for (const ev of soon) {
       const outside = [...new Set(ev.emails)].filter((m) => !ours.has(domainOf(m)));
       if (!outside.length) continue;

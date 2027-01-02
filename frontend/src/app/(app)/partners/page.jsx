@@ -1,7 +1,12 @@
 'use client';
-// Partners (admin): partner / vendor forms from the website. The admin picks the employee who handles them.
-import WebsiteForms from '@/lib/website-forms';
+// Partners is now part of Vendors (website partner forms are its "From the website" tab): old links land there.
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 
 export default function PartnersPage() {
-  return <WebsiteForms form="vendor" title="Partners" intro="Partners and vendors who want to work with Geek, from the website's partner form." />;
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/vendors?tab=website');
+  }, [router]);
+  return null;
 }

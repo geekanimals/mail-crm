@@ -5,8 +5,11 @@
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { LuCircleCheck, LuLogOut } from 'react-icons/lu';
-import { api, date, getToken, notify, setRole, setToken } from '@/lib/api';
+import { api, date, getToken, notify, setRole, setToken, setUrlParams, urlParam } from '@/lib/api';
 import { Attendance, Documents, Home, Leaves, PasswordForm, Payslips, Profile, Report, Targets, Tasks, emCss } from './Employee';
+import MyOverview from './MyOverview';
+import MyTeam from './MyTeam';
+import MyCalendar from './MyCalendar';
 import { Tracker, wpCss } from './WorkProof';
 import Shell from './Shell';
 import SystemHealth from './SystemHealth';
@@ -24,7 +27,12 @@ export default function PortalPage() {
   const router = useRouter();
   const [data, setData] = useState(null);
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState('home');
+  // the open tab stays in the address (?tab=), so a refresh opens the same tab
+  const [tab, setTabState] = useState(() => urlParam('tab', 'home'));
+  const setTab = (k) => {
+    setTabState(k);
+    setUrlParams({ tab: k === 'home' ? '' : k, view: '', month: '' });
+  };
   const [pw, setPw] = useState(false); // client: change password box
   const [ideas, setIdeas] = useState(false); // client: Idea Bucket
   const [forms, setForms] = useState([]); // employee: website forms the admin gave them
@@ -122,6 +130,9 @@ export default function PortalPage() {
           {tab === 'data_issues' && me.hr && <SystemHealth audience="hr" />}
           {tab === 'campaign_tasks' && <CampaignTasks mode="mine" />}
           {tab === 'complaints' && (me.dev || me.hr) && <CampaignTasks mode="complaints" />}
+          {tab === 'overview' && <MyOverview />}
+          {tab === 'my_team' && <MyTeam />}
+          {tab === 'calendar' && <MyCalendar />}
           {tab === 'profile' && <Profile onPhoto={(photo) => setData((d) => ({ ...d, me: { ...d.me, photo } }))} />}
           {tab === 'accounts' && (
             <>

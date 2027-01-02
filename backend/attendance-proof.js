@@ -239,7 +239,7 @@ export function breakUsed(a, now = new Date()) {
 export function breakUsedMs(a, now = new Date()) {
   const end = a?.checkOut ? new Date(a.checkOut).getTime() : now.getTime();
   const ms = (a?.breaks || [])
-    .filter((b) => b.kind !== 'travel')
+    .filter((b) => b.kind !== 'travel' && b.kind !== 'pause') // a pause (employees) is not break time
     .reduce((n, b) => n + Math.max(0, Math.min(b.end ? new Date(b.end).getTime() : end, end) - new Date(b.start).getTime()), 0);
   return ms;
 }
@@ -258,6 +258,16 @@ export function breakFlags(a, rule, now = new Date()) {
   return [{ code: 'break_over', text, at: now, status: 'open' }];
 }
 export const onBreak = (a) => (a.breaks || []).some((b) => !b.end);
+/** Pause / Resume (employees, not interns): at most this many pauses a day, any length */
+export const PAUSES_A_DAY = 2;
+export const pausesToday = (a) => (a?.breaks || []).filter((b) => b.kind === 'pause').length;
+/** minutes worked so far: check-in to check-out (or now), minus pauses */
+export function workedMins(a, now = new Date()) {
+  if (!a?.checkIn) return 0;
+  const end = a.checkOut ? new Date(a.checkOut).getTime() : now.getTime();
+  const paused = (a.breaks || []).filter((b) => b.kind === 'pause').reduce((n, b) => n + Math.max(0, Math.min(b.end ? new Date(b.end).getTime() : end, end) - new Date(b.start).getTime()), 0);
+  return Math.max(0, Math.round((end - new Date(a.checkIn).getTime() - paused) / 60000));
+}
 
 /** a random check that falls in a break (or travel to a new place) is skipped: the person is away on purpose */
 const inBreakAt = (a, t) => (a.breaks || []).some((b) => new Date(b.start) <= t && (!b.end || new Date(b.end) >= t));
@@ -412,6 +422,8 @@ export function dayStats(a, rule, now = new Date(), work = 0) {
   const brk = (a.breaks || []).map((b) => [new Date(b.start).getTime(), b.end ? new Date(b.end).getTime() : end]);
   stats.breaks = Math.round(brk.reduce((n, [s, e]) => n + Math.max(0, Math.min(e, end) - s), 0) / 60000);
   stats.breakUsed = breakUsed(a, new Date(end)); // real breaks only (travel to a new place is shown as moving)
+  // paused by the employee (Pause / Resume): not work time, not break time
+  stats.paused = Math.round((a.breaks || []).filter((b) => b.kind === 'pause').reduce((n, b) => n + Math.max(0, Math.min(b.end ? new Date(b.end).getTime() : end, end) - new Date(b.start).getTime()), 0) / 60000);
   stats.breakMax = rule.breakMax || 0;
   const inBreak = (t) => brk.some(([s, e]) => t >= s && t <= e);
   // each report counts until the next one, at most one report interval (so extra location checks are not counted twice)
@@ -503,4 +515,30 @@ export function ruleFor(rule, user) {
   const h = user?.terms?.hours;
   const ok = (v) => /^\d{2}:\d{2}$/.test(String(v || ''));
   return h && (ok(h.from) || ok(h.to)) ? { ...rule, ...(ok(h.from) ? { start: h.from } : {}), ...(ok(h.to) ? { end: h.to } : {}) } : rule;
+}
+
+
+/* ---- the day's task list as tick boxes ---- */
+/** the lines of a task list, without "1." / "-" / "•" in front; empty lines dropped */
+export const planLines = (plan) => String(plan || '').split(/\r?\n/).map((l) => l.replace(/^\s*(?:\d+[.)]|[-*•–])\s*/, '').trim()).filter(Boolean).slice(0, 30);
+/** rebuild the tick boxes from the plan text, keeping what was already marked for the same task */
+export function planItemsFor(plan, old = [], carry = []) {
+  const was = new Map((old || []).map((x) => [String(x.text).toLowerCase(), x]));
+  const carried = new Map((carry || []).map((x) => [String(x.text).toLowerCase(), x.from]));
+  return planLines(plan).map((text) => {
+    const o = was.get(text.toLowerCase());
+    const from = o?.from || carried.get(text.toLowerCase());
+    return { text, done: o ? o.done ?? null : null, note: o?.note || '', at: o?.at || undefined, ...(from ? { from } : {}) };
+  });
+}
+/** the unfinished tasks (not done / not marked) of the person's last working day before `day`: they come to today's list */
+export async function carryFor(Attendance, user, day) {
+  const last = await Attendance.findOne({ user, day: { $lt: day }, checkIn: { $ne: null } }).sort({ day: -1 }).select('day planItems').lean();
+  return (last?.planItems || []).filter((x) => x.done !== true && x.text).map((x) => ({ text: x.text, from: x.from || last.day }));
+}
+/** "3 of 4 done" numbers for a day (null when the day has no tick boxes, e.g. older days) */
+export function planDone(a) {
+  const items = a?.planItems || [];
+  if (!items.length) return null;
+  return { done: items.filter((x) => x.done === true).length, notDone: items.filter((x) => x.done === false).length, total: items.length };
 }

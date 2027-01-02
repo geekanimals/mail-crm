@@ -10,8 +10,8 @@ import { api, notify } from '@/lib/api';
 const PERSON = { name: '', email: '', phone: '', title: '', linkedin: '' };
 const START = { name: '', stage: 'account', source: 'Outside lead', website: '', industry: '', location: '', linkedin: '', notes: '', billing: { legalName: '', address: '', gst: '' }, team: [], people: [{ ...PERSON }] };
 
-export default function AddCompany({ onClose, onSaved }) {
-  const [f, setF] = useState(START);
+export default function AddCompany({ onClose, onSaved, stage = 'account' }) {
+  const [f, setF] = useState({ ...START, stage }); // New + → Lead starts as a cold lead, → Account as an account
   const [team, setTeam] = useState([]);
   const [busy, setBusy] = useState(false);
   useEffect(() => {

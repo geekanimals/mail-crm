@@ -3,10 +3,11 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
-  LuActivity, LuBriefcase, LuClipboardCheck, LuShieldAlert, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuWallet, LuX,
+  LuActivity, LuBriefcase, LuCalendarRange, LuClipboardCheck, LuShieldAlert, LuCalendarDays, LuClock, LuEllipsis, LuFileText, LuFolder, LuGlobe, LuInbox, LuLayoutDashboard, LuLightbulb, LuListChecks, LuLogOut, LuPanelsTopLeft, LuSheet, LuTarget, LuUpload, LuUser, LuUsers, LuUsersRound, LuWallet, LuX,
 } from 'react-icons/lu';
 import { Avatar } from '@/lib/hr';
 import { api } from '@/lib/api';
+import { MeetingAlert, NoticeBell } from './Notices';
 
 const LOGO = process.env.NEXT_PUBLIC_LOGO_ICON_URL || '/fav.png';
 
@@ -17,7 +18,9 @@ export const NAV = [
     items: [
       ['needs', 'Needs you', LuInbox, 'Meetings to answer: how did they go?'],
       ['tasks', 'Tasks', LuListChecks, 'Work given to you'],
+      ['my_team', 'My team', LuUsersRound, 'Give tasks to your team and see their day'],
       ['campaign_tasks', 'Campaign tasks', LuClipboardCheck, 'Bounty campaign steps you must finish today'],
+      ['calendar', 'Calendar', LuCalendarRange, 'Holidays, birthdays, special days and your meetings'],
       ['attendance', 'Attendance', LuClock, 'Check-in, check-out and your month'],
       ['leaves', 'Leaves', LuCalendarDays, 'Apply for leave and see your balance'],
       ['report', 'Weekly report', LuFileText, 'Tell the team what you did this week'],
@@ -29,6 +32,7 @@ export const NAV = [
   {
     group: 'Me',
     items: [
+      ['overview', 'My overview', LuPanelsTopLeft, 'Your attendance, leaves, tasks and pay on one page'],
       ['documents', 'Documents', LuFolder, 'Your HR documents'],
       ['payslips', 'Payslips', LuWallet, 'Your salary slips'],
       ['profile', 'Profile', LuUser, 'Your details and password'],
@@ -67,7 +71,7 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
     api('/api/campaign-tasks/mine').then((d) => setWaiting((w) => ({ ...w, campMine: (d.mine || 0) + (d.sheet_open || 0), campStaff: ['manager', 'own'].includes(d.scope) }))).catch(() => {});
     if (me.dev || me.hr) api('/api/campaign-tasks/complaints').then((d) => setWaiting((w) => ({ ...w, compOpen: d.open || 0 }))).catch(() => {});
   }, [me.hr, me.dev]);
-  const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0) && (k !== 'campaign_tasks' || waiting.campStaff));
+  const items = (list) => list.filter(([k]) => (k !== 'accounts' || !hideAccounts) && (k !== 'forms' || showForms) && (k !== 'needs' || needs > 0) && (k !== 'campaign_tasks' || waiting.campStaff) && (k !== 'my_team' || me.teamSize > 0));
   const current = ALL.find(([k]) => k === tab) || ALL[0];
   const go = (k) => {
     setTab(k);
@@ -169,9 +173,12 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
               <b>{hello}, {me.name.split(' ')[0]}</b>
             </div>
           </div>
-          <button className="es-topme" onClick={() => go('profile')} aria-label="My profile">
-            <Avatar name={me.name} photo={me.photo} size={38} className="es-avatar sm" />
-          </button>
+          <div className="es-topright">
+            {me.role !== 'client' && <NoticeBell />}
+            <button className="es-topme" onClick={() => go('profile')} aria-label="My profile">
+              <Avatar name={me.name} photo={me.photo} size={38} className="es-avatar sm" />
+            </button>
+          </div>
         </header>
 
         <div className="es-content">
@@ -188,6 +195,7 @@ export default function Shell({ me, tab, setTab, hideAccounts, showForms = false
           {children}
         </div>
       </div>
+      {me.role !== 'client' && <MeetingAlert />}
 
       <nav className="es-bottom">
         {BOTTOM.map((k) => {
@@ -243,6 +251,7 @@ a.es-link { text-decoration: none; }
 .es-toplogo { display: none; width: 38px; height: 38px; border-radius: 12px; background: #fff; box-shadow: 0 6px 14px rgba(50,193,223,.25); }
 .es-topme { border: 0; background: none; padding: 0; cursor: pointer; }
 .es-taskbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; width: 100%; padding: 14px 18px; border-radius: 14px; border: 1px solid #ecd29a; background: #fff4da; color: #5c4300; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.es-topright { display: flex; align-items: center; gap: 12px; }
 .es-content { padding: 26px 0 48px; display: flex; flex-direction: column; gap: 18px; } /* full width, lined up with the top bar */
 @media (min-width: 1800px) { .es-main { max-width: 1640px; } } /* very wide screens: keep lines readable */
 .es-title { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }

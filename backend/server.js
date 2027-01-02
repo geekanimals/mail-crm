@@ -12,6 +12,9 @@ import healthRoutes from './routes/health.js';
 import campaignTaskRoutes from './routes/campaign-tasks.js';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
+import { router as vendorRoutes, publicRouter as vendorPublic } from './routes/vendors.js';
+import { router as meetingRoutes, callback as googleCalendarCallback } from './routes/meetings.js';
+import { router as calendarRoutes, sheetRouter as calendarSheet } from './routes/calendar.js';
 import { apiLimit, heavyLimit, publicLimit, testEmailLimit, websiteLeadLimit } from './limits.js';
 import { config, checkConfig } from './config.js';
 import { startWorker } from './worker.js';
@@ -132,6 +135,9 @@ app.use('/api/public/sheet-sync', sheetSyncRoutes); // the team's Google Sheet (
 app.use('/api/public/website-lead', websiteLeadLimit, websiteLeadHook); // the website's client form (shared secret, no login)
 app.use('/api/public/onboarding', publicLimit, onboardingPublic); // the onboarding Google Form's script (shared secret) + the set-password link
 app.use('/api/public/agreement', publicLimit, agreementPublic); // the client's "Review & accept" link (no login)
+app.use('/api/google-calendar', publicLimit, googleCalendarCallback); // Google sends HR ma'am back here after allowing the calendar
+app.use('/api/public/calendar-sync', calendarSheet); // the calendar Google Sheet's script (shared secret)
+app.use('/api/public/vendor-form', publicLimit, vendorPublic); // a vendor's joining form (the link's token, no login)
 app.use('/api/auth', authRoutes);
 app.use('/api/portal', requireAuth, portalRoutes); // team members + clients
 app.use('/api/me', requireAuth, meRoutes); // employee portal (team members)
@@ -152,7 +158,10 @@ app.use('/api/companies', ...admin, companyRoutes);
 app.use('/api/team', ...admin, teamRoutes);
 app.use('/api/hr/onboarding', ...admin, onboardingRoutes); // joining & exit flow (joinees, emails, letters)
 app.use('/api/hr/checklists', ...admin, checklistRoutes); // joining & exit checklists (HR side)
+app.use('/api/hr/calendar', ...admin, calendarRoutes); // the company calendar: holidays, birthdays, UN / Geek days, posting tasks
 app.use('/api/hr', ...admin, hrRoutes);
+app.use('/api/vendors', ...admin, vendorRoutes);
+app.use('/api/meetings', ...admin, meetingRoutes); // meetings made in the CRM (Google Calendar + Meet when connected) // vendors (printer, courier …) + their joining email and form templates
 app.use('/api/newsletter', ...admin, newsletterRoutes);
 app.use('/api/linkedin', ...admin, linkedinRoutes); // LinkedIn follow-ups board
 app.use('/api/documents', ...admin, documentRoutes);

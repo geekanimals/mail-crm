@@ -4,14 +4,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
 import { STATUS, dayLabel, hhmm, hours, monthLabel, shiftMonth, thisMonth, time, Who } from '@/lib/hr';
-import WorkProof from './WorkProof';
+import WorkProof, { ReportCard } from './WorkProof';
 
-export default function Attendance({ reloadOverview }) {
+export default function Attendance({ reloadOverview, view: shown, setView: show }) {
   const [month, setMonth] = useState(thisMonth());
   const [data, setData] = useState(null);
   const [requests, setRequests] = useState([]);
   const [edit, setEdit] = useState(null); // { user, name, day, checkIn, checkOut, note }
   const [person, setPerson] = useState('');
+  const [own, setOwn] = useState('today'); // today: everyone's day, live · month: report card + calendar (kept in the address by the page)
+  const view = shown || own;
+  const setView = show || setOwn;
 
   const load = useCallback(() => {
     api('/api/hr/attendance', { query: { month } }).then(setData).catch((e) => notify(e.message, 'error'));
@@ -47,14 +50,17 @@ export default function Attendance({ reloadOverview }) {
   const people = (data?.people || []).filter((p) => !person || String(p._id) === person);
   return (
     <>
-      <WorkProof />
+      <div className="hr-sub">
+        <button className={view === 'today' ? 'on' : ''} onClick={() => setView('today')}>Day</button>
+        <button className={view === 'month' ? 'on' : ''} onClick={() => setView('month')}>Month</button>
+      </div>
       {requests.length > 0 && (
         <div className="card">
           <h2>Time fix requests ({requests.length})</h2>
           {requests.map((r) => (
             <div key={r._id} className="hr-item">
               <div>
-                <Who name={r.name} photo={r.photo}><b>{r.name} · {dayLabel(r.day)}</b></Who>
+                <Who id={r.user?._id || r.user} name={r.name} photo={r.photo}><b>{r.name} · {dayLabel(r.day)}</b></Who>
                 {r.request.kind === 'resume'
                   ? <small><b>Checked out by mistake — asks to start the day again</b> (checked out at {time(r.checkOut)}; approving removes the check-out and tracking starts again)</small>
                   : <small>{r.request.kind === 'late' ? <b>Late check-in by mistake · </b> : null}{r.request.resume ? <b>+ checked out by mistake, start again · </b> : null}Asks for in {time(r.request.checkIn)}{r.request.checkOut ? `, out ${time(r.request.checkOut)}` : ''}{r.checkIn ? ` (now: in ${time(r.checkIn)}${r.checkOut ? `, out ${time(r.checkOut)}` : ''})` : ' (no check-in that day)'}</small>}
@@ -66,6 +72,9 @@ export default function Attendance({ reloadOverview }) {
         </div>
       )}
 
+      {view === 'today' && <WorkProof />}
+      {view === 'month' && <ReportCard />}
+      {view === 'month' && (
       <div className="card">
         <div className="row hr-between">
           <div className="row">
@@ -82,7 +91,7 @@ export default function Attendance({ reloadOverview }) {
         {!data ? <p className="muted">Loading…</p> : people.length === 0 ? <p className="empty">No active employees.</p> : people.map((p) => (
           <div key={p._id} className="hr-month">
             <div className="row hr-between">
-              <Who name={p.name} photo={p.photo} />
+              <Who id={p._id} name={p.name} photo={p.photo} />
               <span className="muted small">Present {p.summary.present} · Paid leave {p.summary.paidLeave} · Unpaid leave {p.summary.unpaidLeave} · Absent {p.summary.absent}{p.summary.pendingFix ? ` · ${p.summary.pendingFix} fix request(s)` : ''}</span>
             </div>
             <div className="hr-days">
@@ -101,6 +110,7 @@ export default function Attendance({ reloadOverview }) {
         ))}
         <p className="muted small">Click a day to set or fix its times. A working day with no check-in and no approved leave counts as absent (unpaid).</p>
       </div>
+      )}
 
       {edit && (
         <div className="hr-overlay" onClick={() => setEdit(null)}>

@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 // Helpers shared by the admin Employees page and the employee portal: files, dates, money, the payslip.
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -29,6 +30,7 @@ export const mondayOf = (day) => {
 };
 export const STATUS = {
   present: ['Present', '#16a34a'],
+  birthday: ['Birthday (paid holiday)', '#db2777'],
   absent: ['Absent', '#e11d48'],
   leave: ['Leave', '#7c3aed'],
   'half-leave': ['Half-day leave', '#a855f7'],
@@ -100,15 +102,21 @@ export function Avatar({ name, photo, size = 40, className = '' }) {
 }
 
 /** a person's profile photo (or initials) beside their name — used in every HR list */
-export function Who({ name, photo, size = 28, children }) {
-  return (
-    <span className="hr-who">
+/** one employee's whole page (Employees › name) */
+export const employeeHref = (id) => `/team/person?id=${id}`;
+
+export function Who({ name, photo, size = 28, children, id }) {
+  const body = (
+    <>
       <Avatar name={name} photo={photo} size={size} />
       <span className="hr-who-txt">{children ?? <b>{name}</b>}</span>
-      <style>{`.hr-who { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+      <style>{`.hr-who { display: inline-flex; align-items: center; gap: 10px; min-width: 0; color: inherit; text-decoration: none; }
+a.hr-who:hover .hr-who-txt b { color: #0e7490; text-decoration: underline; text-underline-offset: 3px; }
 .hr-who-txt { display: grid; gap: 2px; min-width: 0; }`}</style>
-    </span>
+    </>
   );
+  // with an id the name opens that person's page
+  return id ? <Link href={employeeHref(id)} className="hr-who" title={`Open ${name}'s page`} onClick={(e) => e.stopPropagation()}>{body}</Link> : <span className="hr-who">{body}</span>;
 }
 
 /** shrink a picked image to a 512px JPEG before upload, so photos stay small */
@@ -350,3 +358,28 @@ const ps = {
   net: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, padding: '12px 16px', borderRadius: 12, background: '#0b87a5', color: '#fff', fontSize: 16 },
   btn: { border: '1px solid #0b87a5', background: '#0b87a5', color: '#fff', borderRadius: 10, padding: '9px 14px', fontWeight: 600, cursor: 'pointer' },
 };
+
+/** the day's task list: ✓ done / ✗ not done (with the reason) / ○ not marked; older days (no tick boxes) show the text */
+export function PlanTicks({ items = [], plan = '' }) {
+  if (!items?.length) return <p className="hr-plantext">{plan || '—'}</p>;
+  return (
+    <ul className="hr-ticks">
+      <style>{`.hr-ticks { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 5px; }
+.hr-ticks li, .hr-ticks li span, .hr-ticks li small { text-transform: none !important; letter-spacing: normal !important; }
+.hr-ticks li { display: flex; gap: 8px; align-items: baseline; font-size: 14px; line-height: 1.45; color: #1e293b; }
+.hr-ticks li span { font-size: 14px; color: #1e293b; font-weight: 400; }
+.hr-ticks i { font-style: normal; font-weight: 700; width: 16px; flex: none; text-align: center; }
+.hr-ticks .y i { color: #059669; } .hr-ticks .n i { color: #dc2626; } .hr-ticks .u i { color: #94a3b8; }
+.hr-ticks .n span small { color: #b91c1c; } .hr-ticks small { margin-left: 6px; font-size: 12px; color: #64748b; }
+.hr-plantext { white-space: pre-line; margin: 4px 0 0; }
+.hr-ticks li small.hr-from { color: #b45309; background: #fef3c7; padding: 1px 7px; border-radius: 99px; }
+.hr-ticks .n span small { color: #b91c1c; } .hr-ticks li small { font-size: 12px; color: #64748b; }`}</style>
+      {items.map((x, i) => (
+        <li key={i} className={x.done === true ? 'y' : x.done === false ? 'n' : 'u'}>
+          <i>{x.done === true ? '✓' : x.done === false ? '✗' : '○'}</i>
+          <span>{x.text}{x.from && <small className="hr-from" title="Not finished that day — carried to the next day's list">from {new Date(`${x.from}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</small>}{x.done === false && <small>Not done{x.note ? ` — ${x.note}` : ''}</small>}{x.done == null && <small>not marked</small>}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}

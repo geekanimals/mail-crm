@@ -3,7 +3,7 @@
 //  client -> their own account: progress of the work the team is doing for them
 import { Router } from 'express';
 import { isSoftwareAdmin } from './health.js';
-import { Company, isIntern } from '../models.js';
+import { Company, User, isIntern } from '../models.js';
 import { DEAL_STEPS, Deal, STEP } from '../lifecycle.js';
 import { ah, checkId, fail, str } from '../utils.js';
 
@@ -13,6 +13,7 @@ router.get(
   '/',
   ah(async (req, res) => {
     const me = { _id: req.account?._id, name: req.user, role: req.role, email: req.account?.email, title: req.account?.title, mustChangePassword: Boolean(req.account?.mustChangePassword), google: Boolean(req.google), photo: req.account?.photo || '', full: Boolean(req.full), intern: isIntern(req.account), hr: req.account?.position === 'hr', dev: isSoftwareAdmin(req) };
+    if (req.role === 'team' && req.account?._id) me.teamSize = await User.countDocuments({ role: 'team', active: { $ne: false }, 'employee.reportsTo': String(req.account._id) }); // a head: "My team" in the portal
     if (req.role === 'team') {
       const list = await Company.find({ stage: { $in: ['account', 'old_client'] }, $or: [{ team: req.user }, { 'tasks.member': req.user }] }).select('name stage tasks team messages').lean();
       const accounts = list

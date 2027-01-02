@@ -5,7 +5,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LuCamera, LuChevronLeft, LuChevronRight, LuMapPin, LuRoute, LuSettings } from 'react-icons/lu';
 import { api, notify } from '@/lib/api';
-import { Avatar, addDay, dayLabel, monthLabel, shiftMonth, thisMonth, time, todayStr, Who } from '@/lib/hr';
+import Link from 'next/link';
+import { Avatar, addDay, dayLabel, employeeHref, monthLabel, shiftMonth, thisMonth, time, todayStr, Who, PlanTicks } from '@/lib/hr';
 
 const map = (l) => (l?.lat ? `https://www.google.com/maps?q=${l.lat},${l.lng}` : '');
 const metres = (a, b) => {
@@ -42,7 +43,7 @@ const WHY = { closed: 'Tab closed', signed_out: 'Signed out', offline: 'No inter
 const WHY_HELP = { locked: 'The screen was locked and the portal then sent nothing (often the laptop went to sleep after locking)', nosignal: 'Chrome closed, laptop off or asleep, or no internet — the portal could not say which', paused_likely: 'Nothing heard yet. Chrome already paused this person\'s tab earlier today (Energy / Memory Saver), so most likely the same again — it is told for sure when the tab wakes up' };
 /** "Tab closed 20m · No internet 10m" (biggest first) */
 const whySplit = (c) => Object.entries(c || {}).filter(([, m]) => m > 0).sort((x, y) => y[1] - x[1]).map(([k, m]) => `${WHY[k] || k} ${hm(m)}`).join(' · ');
-const LIVE = { active: ['Working', '#10b981'], idle: ['Idle', '#f59e0b'], locked: ['Screen locked', '#f97316'], break: ['On a break', '#60a5fa'], moving: ['Moving place', '#818cf8'], offline: ['Portal closed', '#64748b'], done: ['Checked out', '#94a3b8'], out: ['Not checked in', '#cbd5e1'] };
+const LIVE = { active: ['Working', '#10b981'], idle: ['Idle', '#f59e0b'], locked: ['Screen locked', '#f97316'], break: ['On a break', '#60a5fa'], moving: ['Moving place', '#818cf8'], paused: ['Paused', '#a78bfa'], offline: ['Portal closed', '#64748b'], done: ['Checked out', '#94a3b8'], out: ['Not checked in', '#cbd5e1'] };
 const RESULT = { full: 'Full day', half: 'Half day', absent: 'Absent' };
 // why this person's board may go quiet (from what their tracking tab last said)
 const NOTE = { old: 'Old portal open — ask them to refresh', nosound: 'Portal not clicked after refresh — tracking can pause' };
@@ -52,56 +53,45 @@ const routeUrl = (pts) => {
 };
 
 /** who is working right now (refreshes every minute) */
-function Live({ onCheck }) {
+/** live status of everyone (today only), refreshed every minute; ask(user|'all') asks for a selfie now */
+function useLive(on, onCheck) {
   const [d, setD] = useState(null);
   const load = useCallback(() => api('/api/hr/live').then(setD).catch(() => {}), []);
   useEffect(() => {
+    if (!on) return undefined;
     load();
     const iv = setInterval(load, 60000);
     return () => clearInterval(iv);
-  }, [load]);
-  if (!d) return null;
+  }, [on, load]);
   const ask = async (user) => {
     try {
       const r = await api('/api/hr/presence', { method: 'POST', body: { user } });
-      notify(r.asked ? `Asked ${r.asked === 1 && user !== 'all' ? 'them' : `${r.asked} people`} to show their face (answer within ${d.rules.answerIn} min)${r.open ? ` · ${r.open} already have one open` : ''}` : r.open ? 'A check is already open — wait for the answer' : 'Nobody is checked in');
+      notify(r.asked ? `Asked ${r.asked === 1 && user !== 'all' ? 'them' : `${r.asked} people`} to show their face (answer within ${d?.rules?.answerIn || ''} min)${r.open ? ` · ${r.open} already have one open` : ''}` : r.open ? 'A check is already open — wait for the answer' : 'Nobody is checked in');
       onCheck?.();
+      load();
     } catch (e) {
       notify(e.message, 'error');
     }
   };
+  const byId = new Map((on && d?.people ? d.people : []).map((p) => [String(p._id), p]));
+  return { byId, ask };
+}
+
+/** one line in a person's row: live status now, and what needs a look (today only) */
+function LiveLine({ p, onAsk }) {
+  const [label, color] = LIVE[p.status] || LIVE.out;
+  const problems = [
+    p.status !== 'done' && NOTE[p.note],
+    p.away && `Away from work location (${km(p.awayBy)})`,
+    p.stats?.breakMax > 0 && p.stats.breakUsed > p.stats.breakMax && `Break over by ${hm(p.stats.breakUsed - p.stats.breakMax)}`,
+    p.quiet && 'No work saved for 2+ hours',
+  ].filter(Boolean);
   return (
-    <div className="card">
-      <div className="wpa-head">
-        <h2>Live now</h2>
-        <button className="btn ghost sm" onClick={() => ask('all')}><LuCamera /> Check everyone now</button>
-      </div>
-      <div className="wpa-live">
-        {d.people.filter((p) => p.status !== 'out').map((p) => {
-          const [label, color] = LIVE[p.status] || LIVE.out;
-          const split = p.stats ? [p.stats.idle + p.stats.locked > 0 && `Idle / locked ${hm(p.stats.idle + p.stats.locked)}`, p.stats.offline > 0 && (whySplit(p.stats.closedWhy) || `Portal closed ${hm(p.stats.offline)}`)].filter(Boolean).join(' · ') : '';
-          const problems = [
-            p.status !== 'done' && NOTE[p.note],
-            p.away && `Away from work location (${km(p.awayBy)})`,
-            p.stats?.breakMax > 0 && p.stats.breakUsed > p.stats.breakMax && `Break over by ${hm(p.stats.breakUsed - p.stats.breakMax)}`,
-            p.quiet && 'No work saved for 2+ hours',
-            p.openFlags > 0 && `${p.openFlags} flag${p.openFlags > 1 ? 's' : ''} to check`,
-          ].filter(Boolean);
-          return (
-            <div key={p._id} className={`wpa-chip s-${p.status}`}>
-              <Avatar name={p.name} photo={p.photo} size={34} />
-              <div>
-                <b>{p.name}{p.ext && <em className="wpa-ext" title="The Geek Tracker extension is reporting for this person">Extension</em>}</b>
-                <small title={p.silent ? WHY_HELP[p.silent.why] || '' : ''}><i style={{ background: color }} />{p.status === 'offline' && p.silent ? `${WHY[p.silent.why] || label} ${['closed', 'signed_out'].includes(p.silent.why) ? 'at' : 'since'} ${time(p.silent.since)}` : <>{label}{p.lastSeen && p.status === 'offline' ? ` since ${time(p.lastSeen)}` : ''}{p.checkIn && p.status !== 'offline' ? ` · in ${time(p.checkIn)}` : ''}</>}</small>
-                {p.stats && <small title={split}>{`Active ${hm(p.stats.active + p.stats.unknown)} of ${hm(Math.max(0, p.stats.checkedIn - p.stats.breaks))} · Break ${hm(p.stats.breakUsed ?? p.stats.breaks)}${p.stats.breakMax ? `/${p.stats.breakMax}m` : ''} · ${p.stats.work} saved`}</small>}
-                {problems.length > 0 && <small className="wpa-warn">{problems.join(' · ')}</small>}
-              </div>
-              {['active', 'idle', 'locked', 'offline'].includes(p.status) && <button className="btn ghost sm" title="Ask for a selfie now" onClick={() => ask(p._id)}><LuCamera /></button>}
-            </div>
-          );
-        })}
-      </div>
-      {d.people.some((p) => p.status === 'out') && <p className="wpa-out">Not checked in: {d.people.filter((p) => p.status === 'out').map((p) => p.name).join(', ')}</p>}
+    <div className="wpa-liveline">
+      <span className="wpa-livedot" title={p.silent ? WHY_HELP[p.silent.why] || '' : ''}><i style={{ background: color }} />{p.status === 'offline' && p.silent ? `${WHY[p.silent.why] || label} ${['closed', 'signed_out'].includes(p.silent.why) ? 'at' : 'since'} ${time(p.silent.since)}` : <>{label}{p.lastSeen && p.status === 'offline' ? ` since ${time(p.lastSeen)}` : ''}</>}</span>
+      {p.ext && <em className="wpa-ext" title="The Geek Tracker extension is reporting for this person">Extension</em>}
+      {problems.length > 0 && <span className="wpa-warn">{problems.join(' · ')}</span>}
+      {['active', 'idle', 'locked', 'offline'].includes(p.status) && <button className="btn ghost sm" title="Ask for a selfie now" onClick={() => onAsk(p._id)}><LuCamera /> Selfie check</button>}
     </div>
   );
 }
@@ -125,7 +115,7 @@ function Timeline({ a }) {
       {(a.breaks || []).map((b, i) => {
         const s = new Date(b.start).getTime();
         const e = b.end ? new Date(b.end).getTime() : end;
-        return <span key={`b${i}`} className="brk" style={{ left: `${((s - start) / span) * 100}%`, width: `${Math.max(0.4, ((e - s) / span) * 100)}%` }} />;
+        return <span key={`b${i}`} className={b.kind === 'pause' ? 'brk pause' : 'brk'} title={`${b.kind === 'pause' ? 'Paused' : b.kind === 'travel' ? 'Moving' : 'Break'} ${time(b.start)}–${b.end ? time(b.end) : 'now'}`} style={{ left: `${((s - start) / span) * 100}%`, width: `${Math.max(0.4, ((e - s) / span) * 100)}%` }} />;
       })}
     </div>
   );
@@ -143,16 +133,11 @@ function Sites({ list, max }) {
   );
 }
 
-const firstLines = (t, n) => {
-  const lines = String(t || '').split('\n').filter((l) => l.trim());
-  return { short: lines.slice(0, n).join('\n'), more: Math.max(0, lines.length - n) };
-};
 
 /** one person's day: the summary always shows (times, active time, timeline, tasks, report, flags to decide);
  *  where, internet, laptop, gaps, checks, selfies and the rest open with "Details" */
-function PersonDay({ p, day, call }) {
+function PersonDay({ p, day, call, live, onAsk }) {
   const [open, setOpen] = useState(false);
-  const [allTasks, setAllTasks] = useState(false);
   const a = p.attendance;
   const unknown = [a?.in, a?.out].find((x) => x?.device && !x.knownDevice);
   const toDecide = (a?.flags || []).filter((f) => ['open', 'explained'].includes(f.status));
@@ -179,7 +164,7 @@ function PersonDay({ p, day, call }) {
       <div className="wpa-person slim">
         <div className="wpa-who">
           <Avatar name={p.name} photo={p.photo} size={32} />
-          <div><b>{p.name}</b><small>{p.title || ''} · {p.onLeave ? 'On leave' : day === todayStr() ? 'Not checked in yet' : 'No check-in'} · {p.workPlace?.lat ? `Usual: ${p.workPlace.label}${p.workPlace.status !== 'approved' ? ' (not approved)' : ''}` : 'No usual location saved'}</small></div>
+          <div><b><Link className="wpa-name" href={employeeHref(p._id)} title="Open their page">{p.name}</Link></b><small>{p.title || ''} · {p.onLeave ? 'On leave' : day === todayStr() ? 'Not checked in yet' : 'No check-in'} · {p.workPlace?.lat ? `Usual: ${p.workPlace.label}${p.workPlace.status !== 'approved' ? ' (not approved)' : ''}` : 'No usual location saved'}</small></div>
         </div>
         {devices}
       </div>
@@ -188,14 +173,13 @@ function PersonDay({ p, day, call }) {
   const working = Math.max(0, a.stats.checkedIn - a.stats.breaks);
   const active = a.stats.active + a.stats.unknown;
   const pct = working ? Math.round((active / working) * 100) : 0;
-  const tasks = firstLines(a.plan, 4);
   const showResult = a.checkOut || day < todayStr() || a.result?.final;
   return (
     <div className="wpa-person">
       <div className="wpa-who">
         <Avatar name={p.name} photo={a.in?.selfie || p.photo} size={44} />
         <div>
-          <b>{p.name} <small className="wpa-role">{p.title || ''}</small></b>
+          <b><Link className="wpa-name" href={employeeHref(p._id)} title="Open their page">{p.name}</Link> <small className="wpa-role">{p.title || ''}</small></b>
           <small>In {time(a.checkIn)}{a.in?.usual === false ? ` · another place: ${a.in.place || '—'}` : ''} · Out {a.checkOut ? time(a.checkOut) : '—'}</small>
         </div>
         <div className="wpa-kpis">
@@ -205,15 +189,13 @@ function PersonDay({ p, day, call }) {
           <button className="btn ghost sm" onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</button>
         </div>
       </div>
+      {live && <LiveLine p={live} onAsk={onAsk} />}
       <Timeline a={a} />
-      <div className="wpa-texts">
-        <div>
-          <span>Today&apos;s tasks{a.planEditedAt ? ` · edited ${a.planEdits > 1 ? `${a.planEdits} times, last ` : ''}at ${time(a.planEditedAt)}` : ''}</span>
-          <p>{allTasks ? a.plan || '—' : tasks.short || '—'}</p>
-          {tasks.more > 0 && <button className="wpa-link" onClick={() => setAllTasks(!allTasks)}>{allTasks ? 'Show less' : `+ ${tasks.more} more`}</button>}
-        </div>
-        <div><span>End-of-day report</span><p>{a.report || (a.checkOut ? '—' : 'Not checked out yet')}</p></div>
-      </div>
+      <small className="wpa-plansum">
+        Day&apos;s tasks: {a.planDone ? <b>{a.planDone.done} of {a.planDone.total} done</b> : a.plan ? 'written' : <b className="no">not written</b>}
+        {' · '}End-of-day report: {a.report ? 'sent' : a.checkOut ? '—' : 'not checked out yet'}
+        {' · '}<button type="button" className="wpa-a wpa-btnlink" onClick={() => window.dispatchEvent(new CustomEvent('hr-tab', { detail: 'work' }))}>See the list in Work</button>
+      </small>
       {a.sites?.length > 0 ? (
         <div className="wpa-web"><span>Websites today</span><Sites list={a.sites} max={6} /></div>
       ) : !a.ext && <small className="muted">Websites: not known — the Geek Tracker extension is not installed for {p.name.split(' ')[0]}</small>}
@@ -280,7 +262,7 @@ function PersonDay({ p, day, call }) {
 }
 
 /** daily task lists: one employee (or everyone) for a date range — what they planned, edits, report, finished tasks */
-function TaskLists({ people }) {
+export function TaskLists({ people }) {
   const [user, setUser] = useState('all');
   const [to, setTo] = useState(todayStr());
   const [from, setFrom] = useState(addDay(todayStr(), -6));
@@ -296,8 +278,9 @@ function TaskLists({ people }) {
   }
   return (
     <div className="card">
+      <style>{css}</style>
       <div className="wpa-head">
-        <h2>Task lists</h2>
+        <h2>Daily task lists</h2>
         <div className="row wpa-filters">
           <label>Employee<select value={user} onChange={(e) => setUser(e.target.value)}>
             <option value="all">Everyone</option>
@@ -321,7 +304,7 @@ function TaskLists({ people }) {
                     <small>In {time(r.checkIn)} · Out {r.checkOut ? time(r.checkOut) : '—'}{r.planEdits ? ` · list edited ${r.planEdits} time${r.planEdits > 1 ? 's' : ''}` : ''}</small>
                   </div>
                   <div className="wpa-texts">
-                    <div><span>Tasks for the day</span><p>{r.plan || '—'}</p></div>
+                    <div><span>Tasks for the day{r.planDone ? <b className={`wpa-donecount ${r.planDone.done === r.planDone.total ? 'all' : ''}`}> · {r.planDone.done} of {r.planDone.total} done</b> : null}</span><PlanTicks items={r.planItems} plan={r.plan} /></div>
                     <div><span>End-of-day report</span><p>{r.report || (r.checkOut ? '—' : 'Not checked out')}</p></div>
                   </div>
                   {r.doneTasks.length > 0 && <small className="wpa-done">Finished given tasks: {r.doneTasks.map((t) => `${t.title} (${time(t.at)})`).join(' · ')}</small>}
@@ -336,7 +319,7 @@ function TaskLists({ people }) {
 }
 
 /** a month of everyone */
-function ReportCard() {
+export function ReportCard() {
   const [month, setMonth] = useState(thisMonth());
   const [d, setD] = useState(null);
   useEffect(() => {
@@ -344,6 +327,7 @@ function ReportCard() {
   }, [month]);
   return (
     <div className="card">
+      <style>{css}</style>
       <div className="wpa-head">
         <div className="row">
           <button className="btn ghost sm" onClick={() => setMonth(shiftMonth(month, -1))}><LuChevronLeft /></button>
@@ -387,7 +371,6 @@ export default function WorkProof() {
   const [data, setData] = useState(null);
   const [places, setPlaces] = useState([]);
   const [rules, setRules] = useState(null); // the rules form, when open
-  const [view, setView] = useState('day');
   const load = useCallback(() => {
     api('/api/hr/proof', { query: { day } }).then(setData).catch((e) => notify(e.message, 'error'));
     api('/api/hr/work-places').then(setPlaces).catch(() => {});
@@ -416,16 +399,13 @@ export default function WorkProof() {
     }
   };
   const people = data?.people || [];
+  const isToday = day === todayStr();
+  const { byId: live, ask } = useLive(isToday, load);
   const inCount = people.filter((p) => p.attendance?.checkIn).length;
   const flagged = people.filter((p) => p.attendance?.flags?.some((f) => ['open', 'explained'].includes(f.status))).length;
   return (
     <>
       <style>{css}</style>
-      <div className="wpa-views">
-        {[['day', 'Live & day'], ['tasks', 'Task lists'], ['month', 'Report card']].map(([k, l]) => <button key={k} className={`btn sm ${view === k ? '' : 'ghost'}`} onClick={() => setView(k)}>{l}</button>)}
-      </div>
-      {view === 'tasks' ? <TaskLists people={people} /> : view === 'month' ? <ReportCard /> : <>
-      {day === todayStr() && <Live onCheck={load} />}
       {places.length > 0 && (
         <div className="card">
           <h2>Usual work locations to approve ({places.length})</h2>
@@ -447,11 +427,12 @@ export default function WorkProof() {
         <div className="wpa-head">
           <div className="row">
             <button className="btn ghost sm" onClick={() => setDay(addDay(day, -1))}><LuChevronLeft /></button>
-            <h2>Work from home · {dayLabel(day)}</h2>
+            <h2>{isToday ? `Today · ${dayLabel(day)}` : dayLabel(day)}</h2>
             <button className="btn ghost sm" disabled={day >= todayStr()} onClick={() => setDay(addDay(day, 1))}><LuChevronRight /></button>
           </div>
           <div className="row">
             <span className="wpa-count">{inCount} checked in · {flagged} with flags</span>
+            {isToday && <button className="btn ghost sm" onClick={() => ask('all')}><LuCamera /> Selfie check for everyone</button>}
             <button className="btn ghost sm" onClick={() => setRules(rules ? null : data?.rules)}><LuSettings /> Working hours</button>
           </div>
         </div>
@@ -475,7 +456,7 @@ export default function WorkProof() {
         )}
         {!data ? <p className="muted">Loading…</p> : (
           <div className="wpa-list">
-            {people.filter((p) => p.attendance?.checkIn).map((p) => <PersonDay key={p._id} p={p} day={day} call={call} />)}
+            {people.filter((p) => p.attendance?.checkIn).map((p) => <PersonDay key={p._id} p={p} day={day} call={call} live={live.get(String(p._id))} onAsk={ask} />)}
             {people.some((p) => !p.attendance?.checkIn) && (
               <details className="wpa-absent">
                 <summary>Not checked in ({people.filter((p) => !p.attendance?.checkIn).length}): {people.filter((p) => !p.attendance?.checkIn).map((p) => `${p.name}${p.onLeave ? ' (on leave)' : ''}`).join(', ')}</summary>
@@ -485,12 +466,22 @@ export default function WorkProof() {
           </div>
         )}
       </div>
-      </>}
     </>
   );
 }
 
 const css = `
+.wpa-liveline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 10px 0 2px; font-size: 13px; }
+.wpa-livedot { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: #334155; }
+.wpa-livedot i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.wpa-liveline .wpa-warn { color: #b91c1c; }
+.wpa-plansum { display: block; margin-top: 12px; color: #475569; font-size: 13px; }
+.wpa-plansum b.no { color: #b91c1c; }
+.wpa-a { color: var(--c-700); font-weight: 600; text-decoration: none; }
+.wpa-a:hover { text-decoration: underline; }
+.wpa-btnlink { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; cursor: pointer; }
+.wpa-donecount { color: #b45309; text-transform: none; letter-spacing: 0; }
+.wpa-donecount.all { color: #047857; }
 .wpa-views { display: flex; gap: 8px; margin-bottom: 16px; }
 .wpa-live { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .wpa-chip { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(148,163,184,.25); }
@@ -505,6 +496,7 @@ const css = `
 .wpa-tl { position: relative; height: 14px; border-radius: 7px; background: rgba(148,163,184,.15); overflow: hidden; }
 .wpa-tl span { position: absolute; top: 0; bottom: 0; }
 .wpa-tl span.brk { background: rgba(96,165,250,.7); }
+.wpa-tl span.brk.pause { background: rgba(167,139,250,.75); }
 .wpa-tl span.gap { background: repeating-linear-gradient(135deg, rgba(100,116,139,.35) 0 4px, transparent 4px 8px); }
 .wpa-tl span.gap.g-offline { background: repeating-linear-gradient(135deg, rgba(220,38,38,.35) 0 4px, transparent 4px 8px); }
 .wpa-typed { color: #b45309; font-weight: 600; }
@@ -555,6 +547,8 @@ const css = `
 .wpa-chip.s-offline { border-color: rgba(100,116,139,.35); background: rgba(100,116,139,.04); }
 .wpa-person.slim { padding: 12px 16px; gap: 6px; }
 .wpa-role { color: var(--muted, #64748b); font-weight: 400; font-size: 12.5px; margin-left: 6px; }
+.wpa-name { color: inherit; text-decoration: none; }
+.wpa-name:hover { color: #0e7490; text-decoration: underline; text-underline-offset: 3px; }
 .wpa-kpis { margin-left: auto; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted, #64748b); }
 .wpa-kpis b { color: var(--ink, #0f172a); }
 .wpa-kpis .over, .wpa-kpis .over b { color: #dc2626; }

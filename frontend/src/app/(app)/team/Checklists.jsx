@@ -35,7 +35,7 @@ const Progress = ({ s }) => (
   </div>
 );
 
-export default function Checklists({ team: given, reloadOverview, portal = false, startAdd = false }) {
+export default function Checklists({ team: given, reloadOverview, portal = false, startAdd = false, view: shown, setView: show }) {
   const [status, setStatus] = useState('open');
   const [own, setOwn] = useState(null); // the portal has no team list: load it here
   const team = given || own;
@@ -57,7 +57,9 @@ export default function Checklists({ team: given, reloadOverview, portal = false
     reloadOverview?.();
   };
 
-  const [view, setView] = useState('people'); // people joining & leaving (the flow) | checklists
+  const [ownView, setOwnView] = useState('people'); // people joining & leaving (the flow) | checklists (kept in the address by the Employees page)
+  const view = shown || ownView;
+  const setView = show || setOwnView;
   const [focus, setFocus] = useState(null); // open this person's joining & exit panel
   // the joining & leaving flow starts / ticks checklists: show them fresh every time this view opens
   useEffect(() => {
@@ -98,7 +100,7 @@ export default function Checklists({ team: given, reloadOverview, portal = false
             {status === 'open' && <p className="muted small">Use <b>Start joining</b> when someone joins, and <b>Start exit</b> when someone resigns. Their checklist also shows on the Home page of their portal.</p>}
           </div>
         ) : (
-          <>{colPick.picker}<div className="table-wrap">
+          <>{colPick.pickerFolded}<div className="table-wrap">
             <table className="cards">
               <thead><tr>{CK_COLS.filter((d) => onCol(d.k) && d.k !== 'open').map((d) => <th key={d.k}>{d.label}</th>)}<th /></tr></thead>
               <tbody>

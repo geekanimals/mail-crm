@@ -2,7 +2,7 @@
 // Work-from-home check-in / check-out (employee portal): live location, the laptop, a selfie, today's plan and the
 // end-of-day report. Nothing is blocked: what cannot be checked is flagged for HR, and the employee can explain a flag.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LuActivity, LuBell, LuCamera, LuCoffee, LuMapPin, LuRefreshCw } from 'react-icons/lu';
+import { LuActivity, LuBell, LuCamera, LuCoffee, LuMapPin, LuPause, LuPlay, LuRefreshCw } from 'react-icons/lu';
 import { API_URL, api, getToken, notify } from '@/lib/api';
 import { reportProblem } from '@/components/ReportErrors';
 import { uploadFile } from '@/lib/hr';
@@ -260,11 +260,20 @@ function Selfie({ value, onChange }) {
 }
 
 /** the check-in form: usual place or another place, today's tasks, selfie, live location */
-export function CheckIn({ workPlace, onDone, onCancel }) {
+const dayShort = (d) => new Date(`${d}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+const carryText = (carry) => carry.map((x) => x.text).join('\n');
+/** "2 unfinished tasks from Fri, 1 Jan are added below — remove any you don't need" */
+function CarryNote({ carry }) {
+  if (!carry?.length) return null;
+  const days = [...new Set(carry.map((x) => x.from))];
+  return <small className="wp-carry">{carry.length} unfinished task{carry.length > 1 ? 's' : ''} from {days.length === 1 ? dayShort(days[0]) : 'earlier days'} {carry.length > 1 ? 'are' : 'is'} added below — remove any you don&apos;t need.</small>;
+}
+
+export function CheckIn({ workPlace, onDone, onCancel, carry = [] }) {
   const [usual, setUsual] = useState(workPlace?.lat ? true : null);
   const [place, setPlace] = useState('');
   const [reason, setReason] = useState('');
-  const [plan, setPlan] = useState('');
+  const [plan, setPlan] = useState(() => carryText(carry));
   const [selfie, setSelfie] = useState('');
   const [noFace, setNoFace] = useState(false);
   const [where, setWhere] = useState(null);
@@ -314,7 +323,8 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
         <div>
           <b>Today&apos;s tasks</b>
           <small>One per line. You can also add them within 1 hour after check-in.</small>
-          <textarea rows={4} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} />
+          <CarryNote carry={carry} />
+          <textarea rows={Math.min(12, Math.max(4, plan.split('\n').length + 1))} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} />
         </div>
       </div>
       <div className="wp-step">
@@ -337,8 +347,12 @@ export function CheckIn({ workPlace, onDone, onCancel }) {
 }
 
 /** the check-out form: end-of-day report + live location */
-export function CheckOut({ again, onDone, onCancel, report: before = '', plan = '' }) {
+export function CheckOut({ again, onDone, onCancel, report: before = '', plan = '', items = [] }) {
   const [report, setReport] = useState(before);
+  // each of today's tasks: Done / Not done (with a reason) — all must be marked to check out
+  const [marks, setMarks] = useState(() => items.map((x) => ({ done: x.done ?? null, note: x.note || '' })));
+  const mark = (i, v) => setMarks((m) => m.map((x, j) => (j === i ? { ...x, ...v } : x)));
+  const unmarked = marks.filter((x) => x.done !== true && x.done !== false).length;
   const [where, setWhere] = useState(null);
   const [busy, setBusy] = useState(false);
   const locate = () => {
@@ -351,7 +365,7 @@ export function CheckOut({ again, onDone, onCancel, report: before = '', plan = 
     setBusy(true);
     try {
       const d = device();
-      await api('/api/me/check-out', { method: 'POST', body: { report, loc: where?.loc || null, locError: where?.error || '', device: d.id, deviceLabel: d.label } });
+      await api('/api/me/check-out', { method: 'POST', body: { report, items: marks, loc: where?.loc || null, locError: where?.error || '', device: d.id, deviceLabel: d.label } });
       notify('Checked out ✓');
       window.dispatchEvent(new Event('geek-attendance'));
       onDone();
@@ -363,19 +377,40 @@ export function CheckOut({ again, onDone, onCancel, report: before = '', plan = 
   return (
     <form className="wp-in" onSubmit={send}>
       <div className="wp-in-head"><b>{again ? 'Check out again (updates the time)' : 'Check out'}</b><button type="button" className="wp-x" onClick={onCancel} aria-label="Cancel">×</button></div>
+      {items.length > 0 && (
+        <div className="wp-step">
+          <span className="wp-n">1</span>
+          <div>
+            <b>Mark today&apos;s tasks</b>
+            <small>Done or Not done for each one{unmarked ? ` · ${unmarked} left to mark` : ' · all marked'}</small>
+            <ul className="wp-marks">
+              {items.map((x, i) => (
+                <li key={i} className={marks[i].done === true ? 'is-done' : marks[i].done === false ? 'is-not' : ''}>
+                  <span className="wp-mark-text">{x.text}</span>
+                  <span className="wp-seg">
+                    <button type="button" className={marks[i].done === true ? 'on' : ''} onClick={() => mark(i, { done: true, note: '' })}>Done</button>
+                    <button type="button" className={marks[i].done === false ? 'on not' : ''} onClick={() => mark(i, { done: false })}>Not done</button>
+                  </span>
+                  {marks[i].done === false && <input className="wp-mark-why" value={marks[i].note} maxLength={300} onChange={(e) => mark(i, { note: e.target.value })} placeholder="Why not done? (optional)" />}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       <div className="wp-step">
-        <span className="wp-n">1</span>
+        <span className="wp-n">{items.length ? 2 : 1}</span>
         <div>
           <b>What did you get done today?</b>
           <small>Tasks finished, links, and what is still pending.</small>
-          {plan && <div className="wp-planref"><span>Your tasks for today</span><p>{plan}</p></div>}
+          {plan && !items.length && <div className="wp-planref"><span>Your tasks for today</span><p>{plan}</p></div>}
           <textarea required rows={5} value={report} onChange={(e) => setReport(e.target.value)} placeholder={'Done: …\nPending: …'} />
         </div>
       </div>
       <div className="wp-in-foot">
         <LocationLine state={where} onRetry={locate} />
         <div className="em-row">
-          <button className="pt-btn solid" disabled={busy || !where}>{busy ? 'Checking out…' : 'Check out'}</button>
+          <button className="pt-btn solid" disabled={busy || !where || unmarked > 0} title={unmarked ? "Mark each of today's tasks first" : ''}>{busy ? 'Checking out…' : 'Check out'}</button>
           <button type="button" className="pt-btn" onClick={onCancel}>Cancel</button>
         </div>
       </div>
@@ -519,7 +554,20 @@ export function WorkPlace({ place, onSaved }) {
 }
 
 /** today's tasks, with Edit until check-out (HR sees when they were edited) */
-export function PlanBox({ plan, editedAt, canEdit, onSaved }) {
+export function PlanBox({ plan, items = [], editedAt, canEdit, onSaved }) {
+  const [list, setList] = useState(items);
+  const tickIt = async (i, done) => {
+    const before = list;
+    setList((l) => l.map((x, j) => (j === i ? { ...x, done } : x)));
+    try {
+      const r = await api('/api/me/plan/tick', { method: 'POST', body: { i, done } });
+      setList(r.planItems);
+    } catch (err) {
+      setList(before);
+      notify(err.message, 'error');
+    }
+  };
+  const doneCount = list.filter((x) => x.done === true).length;
   const [edit, setEdit] = useState(false);
   const [text, setText] = useState(plan);
   const [busy, setBusy] = useState(false);
@@ -551,17 +599,29 @@ export function PlanBox({ plan, editedAt, canEdit, onSaved }) {
   return (
     <div className="em-plan wp-planbox">
       <div className="em-row em-between">
-        <b>Today&apos;s tasks{editedAt ? <small> · edited {new Date(editedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small> : null}</b>
+        <b>Today&apos;s tasks{list.length ? <small> · {doneCount} of {list.length} done</small> : null}{editedAt ? <small> · edited {new Date(editedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small> : null}</b>
         {canEdit && <button type="button" className="pt-btn sm" onClick={() => (setText(plan), setEdit(true))}>Edit</button>}
       </div>
-      <p>{plan}</p>
+      {list.length ? (
+        <ul className="wp-ticks">
+          {list.map((x, i) => (
+            <li key={i} className={x.done === true ? 'is-done' : x.done === false ? 'is-not' : ''}>
+              <label>
+                <input type="checkbox" checked={x.done === true} disabled={!canEdit} onChange={(e) => tickIt(i, e.target.checked ? true : null)} />
+                <span>{x.text}{x.from && <em className="wp-from">from {dayShort(x.from)}</em>}</span>
+              </label>
+              {x.done === false && <small>Not done{x.note ? ` — ${x.note}` : ''}</small>}
+            </li>
+          ))}
+        </ul>
+      ) : <p>{plan}</p>}
     </div>
   );
 }
 
 /** today's tasks, when they were not written at check-in: allowed within 1 hour (later is saved too, HR sees it was late) */
-export function AddPlan({ by, onSaved }) {
-  const [plan, setPlan] = useState('');
+export function AddPlan({ by, onSaved, carry = [] }) {
+  const [plan, setPlan] = useState(() => carryText(carry));
   const [busy, setBusy] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => {
@@ -585,7 +645,8 @@ export function AddPlan({ by, onSaved }) {
     <form className="wp-plan" onSubmit={save}>
       <b>Add today&apos;s tasks</b>
       <small className={left <= 0 ? 'late' : ''}>{left > 0 ? `${left} min left (within 1 hour of check-in)` : 'The 1 hour is over — add them now; HR sees they were late'}</small>
-      <textarea required rows={3} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} />
+      <CarryNote carry={carry} />
+      <textarea required rows={Math.min(12, Math.max(3, plan.split('\n').length + 1))} value={plan} onChange={(e) => setPlan(e.target.value)} placeholder={'1. …\n2. …\n3. …'} />
       <button className="pt-btn solid" disabled={busy || !plan.trim()}>{busy ? 'Saving…' : 'Save tasks'}</button>
     </form>
   );
@@ -783,7 +844,7 @@ function stopKeepAlive() {
 }
 const keptAlive = () => Boolean(keepNode && soundCtx?.state === 'running');
 
-function beep(times = 3, loud = false) {
+export function beep(times = 3, loud = false) {
   try {
     const ctx = soundCtx || new (window.AudioContext || window.webkitAudioContext)();
     soundCtx = ctx;
@@ -808,6 +869,22 @@ const mmss = (sec) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
+/** minutes worked today (pauses not counted), counted on live from the server's number; stops while paused */
+function WorkedToday({ t }) {
+  const [, tick] = useState(0);
+  const running = !t.checkedOut && t.breakKind !== 'pause';
+  useEffect(() => {
+    if (!running) return undefined;
+    const iv = setInterval(() => tick((n) => n + 1), 30000);
+    return () => clearInterval(iv);
+  }, [running]);
+  const base = t.workedMins || 0;
+  const since = t.workedAt ? new Date(t.workedAt).getTime() : 0;
+  // eslint-disable-next-line react-hooks/purity -- a live clock: the current time is the point
+  const mins = base + (running && since ? Math.max(0, Math.floor((Date.now() - since) / 60000)) : 0);
+  return <span className="wp-worked" title="Time worked today (pauses not counted)">Worked today <b>{Math.floor(mins / 60)}h {String(mins % 60).padStart(2, '0')}m</b></span>;
+}
+
 /** break time: while a break is open, a live countdown of what is left today ("Break left 12:34");
  *  5 min before the end it beeps loudly (and shows a notification); past the limit it beeps loudly every minute until the break ends */
 function BreakUsed({ t, big = false, quiet = false }) {
@@ -817,7 +894,7 @@ function BreakUsed({ t, big = false, quiet = false }) {
   const since = useRef({ at: Date.now(), used: base, key: '' });
   const key = `${base}|${t.onBreak}`;
   if (since.current.key !== key) since.current = { at: Date.now(), used: base, key };
-  const real = t.onBreak && t.breakKind !== 'travel';
+  const real = t.onBreak && t.breakKind !== 'travel' && t.breakKind !== 'pause'; // a pause is not break time
   useEffect(() => {
     if (!real) return undefined;
     const iv = setInterval(() => tick((n) => n + 1), 1000);
@@ -1315,6 +1392,23 @@ export function Tracker({ compact = false }) {
       notify(e.message, 'error');
     }
   };
+  // Pause / Resume (employees only, twice a day): work time and tracking stop until Resume
+  const onPause = t.onBreak && t.breakKind === 'pause';
+  const pausesLeft = Math.max(0, (t.pausesMax || 0) - (t.pausesUsed || 0));
+  const pause = async (action) => {
+    try {
+      setT(await api('/api/me/pause', { method: 'POST', body: { action } }));
+      notify(action === 'pause' ? 'Paused — work time stopped' : 'Work started again');
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
+  const pauseBtn = t.canPause && (onPause
+    ? <button className="pt-btn solid" onClick={() => pause('resume')}><LuPlay /> Resume work</button>
+    : !t.onBreak && (pausesLeft > 0
+      ? <button className="pt-btn" onClick={() => pause('pause')} title={`You can pause ${t.pausesMax} times a day`}><LuPause /> Pause work ({pausesLeft} left)</button>
+      : <span className="wp-worked" title="Pause can be used twice a day">Pauses used {t.pausesUsed} of {t.pausesMax}</span>));
+  const label = (long) => (onPause ? 'Paused — work time stopped' : t.onBreak ? (t.breakKind === 'travel' ? (long ? 'Moving to a new place' : 'Moving') : 'On a break') : 'Work tracking on');
   const fix = paused && <PausedFix info={paused} onClose={() => setPaused(null)} />;
   // the click can't be missed: until the tab keeps itself running, the portal asks for it over the whole page
   const startCover = !compact && tracking && !awake && (
@@ -1341,12 +1435,14 @@ export function Tracker({ compact = false }) {
         <style>{wpCss + crmCss}</style>
         <div className={`wp-float ${t.onBreak ? 'brk' : ''}`}>
           <span className="wp-dot" />
-          <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving' : 'On a break') : 'Work tracking on'}</b>
-          {t.breakMax > 0 && <BreakUsed t={t} quiet={!leader} />}
+          <b>{label(false)}</b>
+          <WorkedToday t={t} />
+          {t.breakMax > 0 && !onPause && <BreakUsed t={t} quiet={!leader} />}
           {wake}
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
-          {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
-            : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Break</button>}
+          {pauseBtn}
+          {!onPause && (t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
+            : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Break</button>)}
         </div>
         {modals}
       </div>
@@ -1356,17 +1452,19 @@ export function Tracker({ compact = false }) {
     <>
       <div className={`wp-bar ${t.onBreak ? 'brk' : ''}`}>
         <span className="wp-dot" />
-        <b>{t.onBreak ? (t.breakKind === 'travel' ? 'Moving to a new place' : 'On a break') : 'Work tracking on'}</b>
-        <small>Keep this portal open in a tab while you work.</small>
-        {t.breakMax > 0 && <BreakUsed t={t} big quiet={!leader} />}
+        <b>{label(true)}</b>
+        <small>{onPause ? 'Press Resume work when you start again.' : 'Keep this portal open in a tab while you work.'}</small>
+        <WorkedToday t={t} />
+        {t.breakMax > 0 && !onPause && <BreakUsed t={t} big quiet={!leader} />}
         {wake && <small className="wp-warn">Click once anywhere on this page so tracking keeps running while you work in other tabs (Meet, Sheets, Gmail).</small>}
         <div className="em-row">
           {wake}
           {idle.supported && !idle.allowed && <button className="pt-btn solid" onClick={idle.ask}><LuActivity /> Allow activity check</button>}
           {typeof Notification !== 'undefined' && Notification.permission === 'default' && <button className="pt-btn" onClick={() => Notification.requestPermission().then(() => setT({ ...t }))}><LuBell /> Allow alerts</button>}
-          {t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
-            : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Start break</button>}
-          {!moving && <button className="pt-btn" onClick={() => setMoving(true)}><LuMapPin /> {t.breakKind === 'travel' ? 'Reached new place' : 'Change location'}</button>}
+          {pauseBtn}
+          {!onPause && (t.onBreak && t.breakKind !== 'travel' ? <button className="pt-btn" onClick={() => brk('end')}>End break</button>
+            : !t.onBreak && <button className="pt-btn" onClick={() => brk('start')}><LuCoffee /> Start break</button>)}
+          {!moving && !onPause && <button className="pt-btn" onClick={() => setMoving(true)}><LuMapPin /> {t.breakKind === 'travel' ? 'Reached new place' : 'Change location'}</button>}
         </div>
         {!idle.supported && <small className="wp-warn">This browser cannot check activity — please use Google Chrome for work.</small>}
       </div>
@@ -1421,7 +1519,25 @@ export const wpCss = `
 .wp-bar.brk { background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.3); }
 .wp-bar small { color: #6b7280; }
 .wp-bar .em-row { margin-left: auto; }
+.wp-carry { display: block; margin: 2px 0 6px; color: #d97706; font-size: 12.5px; }
+.wp-from { font-style: normal; font-size: 11.5px; margin-left: 8px; padding: 1px 7px; border-radius: 99px; background: rgba(217,119,6,.16); color: #f59e0b; text-decoration: none; display: inline-block; }
+.wp-ticks, .wp-marks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.wp-ticks li label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; line-height: 1.45; }
+.wp-ticks li input { width: 17px; height: 17px; margin-top: 2px; accent-color: #10b981; flex: none; }
+.wp-ticks li.is-done span { text-decoration: line-through; opacity: .6; }
+.wp-ticks li small { display: block; margin-left: 27px; color: #dc2626; font-size: 12px; }
+.wp-marks li { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(148,163,184,.35); }
+.wp-marks li.is-done { border-color: rgba(16,185,129,.5); }
+.wp-marks li.is-not { border-color: rgba(220,38,38,.45); }
+.wp-mark-text { line-height: 1.45; }
+.wp-seg { display: inline-flex; border-radius: 9px; overflow: hidden; border: 1px solid rgba(148,163,184,.45); }
+.wp-seg button { border: 0; background: transparent; color: inherit; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.wp-seg button.on { background: #10b981; color: #fff; }
+.wp-seg button.on.not { background: #dc2626; }
+.wp-mark-why { grid-column: 1 / -1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,.45); background: transparent; color: inherit; font: inherit; font-size: 13px; }
 .wp-dot { width: 10px; height: 10px; border-radius: 50%; background: #10b981; box-shadow: 0 0 0 4px rgba(16,185,129,.2); }
+.wp-worked { font-size: 13px; color: inherit; opacity: .85; white-space: nowrap; }
+.wp-worked b { font-weight: 700; }
 .wp-bar.brk .wp-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.2); }
 .wp-warn { width: 100%; color: #b45309 !important; }
 .wp-brkused { padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.55); color: #44403c !important; }

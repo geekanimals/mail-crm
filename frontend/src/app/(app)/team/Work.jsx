@@ -9,11 +9,12 @@ const PRI = { high: 'High', normal: 'Normal', low: 'Low' };
 const ST = { todo: 'To do', doing: 'Doing', done: 'Done' };
 
 /* ---------------- tasks ---------------- */
-export function Tasks({ team, reloadOverview }) {
+export function Tasks({ team, reloadOverview, startNew = false }) {
   const [filter, setFilter] = useState({ user: '', status: 'open' });
   const [list, setList] = useState(null);
-  const [form, setForm] = useState(null);
+  const [form, setForm] = useState(() => (startNew ? { user: '', title: '', details: '', due: '', priority: 'normal' } : null)); // New + → Task opens it
   const [comment, setComment] = useState({});
+  const firstId = team?.[0]?._id || '';
 
   const load = useCallback(() => api('/api/hr/tasks', { query: filter }).then(setList).catch((e) => notify(e.message, 'error')), [filter]);
   useEffect(() => {
@@ -25,7 +26,7 @@ export function Tasks({ team, reloadOverview }) {
     e.preventDefault();
     try {
       if (form._id) await api(`/api/hr/tasks/${form._id}`, { method: 'PUT', body: form });
-      else await api('/api/hr/tasks', { method: 'POST', body: form });
+      else await api('/api/hr/tasks', { method: 'POST', body: { ...form, user: form.user || firstId } });
       notify(form._id ? 'Task saved' : 'Task given');
       setForm(null);
       done();
@@ -65,7 +66,7 @@ export function Tasks({ team, reloadOverview }) {
 
       {form && (
         <form className="card hr-grid" onSubmit={save}>
-          <label className="field">Employee<select value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })}>{(team || []).map((m) => <option key={m._id} value={m._id}>{m.name}</option>)}</select></label>
+          <label className="field">Employee<select value={form.user || firstId} onChange={(e) => setForm({ ...form, user: e.target.value })}>{(team || []).map((m) => <option key={m._id} value={m._id}>{m.name}</option>)}</select></label>
           <label className="field">Due date<input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} /></label>
           <label className="field">Priority<select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>{Object.entries(PRI).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <label className="field hr-wide">Task *<input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Shortlist 20 creators for Bubz" /></label>
@@ -133,7 +134,7 @@ export function Reports() {
       {!data ? <p className="muted">Loading…</p> : data.people.map((p) => (
         <div key={p._id} className="hr-task">
           <div className="row hr-between">
-            <Who name={p.name} photo={p.photo} />
+            <Who id={p._id} name={p.name} photo={p.photo} />
             {p.report ? <span className="badge replied">Sent {date(p.report.updatedAt)}</span> : <span className="badge unsubscribed">Not sent</span>}
           </div>
           {p.report && (
@@ -191,7 +192,7 @@ export function Targets({ team }) {
         </div>
         <button className="btn" onClick={() => setForm({ user: team?.[0]?._id || '', title: '', items: [{ text: '' }, { text: '' }, { text: '' }], files: [], note: '' })}><LuPlus /> Set a target</button>
       </div>
-      <p className="muted small">Write the target as points. The employee ticks each point when it is done; what is not ticked is still pending. You can also attach a target file.</p>
+      <p className="muted small">Write the target as points; the employee ticks each one when done.</p>
 
       {form && (
         <form className="card hr-form" onSubmit={save}>
@@ -221,7 +222,7 @@ export function Targets({ team }) {
           return (
             <div key={t._id} className="hr-task">
               <div className="row hr-between">
-                <Who name={t.name} photo={t.photo} size={32}><b>{t.name}{t.title ? ` · ${t.title}` : ''}</b><small>{doneN} of {t.items.length} done</small></Who>
+                <Who id={t.user?._id || t.user} name={t.name} photo={t.photo} size={32}><b>{t.name}{t.title ? ` · ${t.title}` : ''}</b><small>{doneN} of {t.items.length} done</small></Who>
                 <div className="row">
                   <button className="btn ghost sm" onClick={() => setForm({ _id: t._id, user: t.user, title: t.title, items: t.items.map((i) => ({ _id: i._id, text: i.text, done: i.done })), files: t.files || [], note: t.note })}>Edit</button>
                   <button className="btn ghost sm tm-del" onClick={() => remove(t)}><LuTrash2 /></button>

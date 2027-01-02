@@ -54,7 +54,7 @@ export default function ContactsPage() {
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
-  const [form, setForm] = useState(null);
+  const [form, setForm] = useState(() => (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('new') === '1' ? EMPTY : null)); // New + → Contact opens the form
   const [seq, setSeq] = useState(''); // running / paused / not in follow-ups
   const [picked, setPicked] = useState(() => new Set()); // selected people (ids)
   const [liAdd, setLiAdd] = useState(null); // { ids, names } -> LinkedIn follow-up dialog

@@ -471,7 +471,7 @@ export async function giveAccess(o, by) {
     joiningDate: o.joiningDate || f.joiningDate || '',
     department: o.department || '',
   };
-  const terms = { type: o.type, days: o.days, workMode: o.workMode, leavesPerMonth: o.leavesPerMonth, hours: o.hours, pay: o.pay, durationMonths: o.durationMonths, probationMonths: o.probationMonths };
+  const terms = { type: o.type, days: o.days, workMode: o.workMode, leavesPerMonth: o.type === 'intern' ? 0 : o.leavesPerMonth, hours: o.hours, pay: o.pay, durationMonths: o.durationMonths, probationMonths: o.probationMonths };
   const token = crypto.randomBytes(24).toString('hex');
   const position = positionFor(o);
   if (!u) {

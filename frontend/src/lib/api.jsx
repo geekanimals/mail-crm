@@ -69,3 +69,13 @@ export const fileLine = (f, emailing) => {
     .filter(([k]) => f[k]).map(([k, l]) => `${f[k]} ${l}`);
   return [`${emailing} getting emails`, ...why].join(' · ');
 };
+
+/** the page's own place in the address (tab, part, month …), so a refresh opens the same place */
+export const urlParam = (name, fallback = '') => (typeof window === 'undefined' ? fallback : new URLSearchParams(window.location.search).get(name) || fallback);
+export function setUrlParams(values) {
+  if (typeof window === 'undefined') return;
+  const q = new URLSearchParams(window.location.search);
+  for (const [k, v] of Object.entries(values)) (v ? q.set(k, v) : q.delete(k));
+  const s = q.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${s ? `?${s}` : ''}`);
+}

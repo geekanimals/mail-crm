@@ -4,13 +4,13 @@ import { Router } from 'express';
 import { Attendance, Checklist, HrDocument, HrTask, Leave, Payslip, Target, WeeklyReport } from '../hr-models.js';
 import { autoTick, fileToDocuments, settle, summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, weekOf } from '../hr-calc.js';
-import { balanceFor, holidayMap, leaveDays, publicEmployee, registerFor, timeField, today } from '../hr-util.js';
+import { balanceFor, hiredAsIntern, holidayMap, leaveDays, publicEmployee, registerFor, timeField, today } from '../hr-util.js';
 import { fileRefs, photoFor, removeFile } from './files.js';
 import { User } from '../models.js';
 import { companyInfo } from './hr.js';
 import { ah, checkId, fail, str } from '../utils.js';
 import { closeDataIssue, reportDataIssue } from '../ops.js';
-import { ruleFor, checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck, clientInfo } from '../attendance-proof.js';
+import { ruleFor, checkInFlags, checkOutFlags, checkTimes, clientIp, distance, dueCheck, ipInfo, keep, missedChecks, onBreak, breakUsed, breakUsedMs, breakFlags, PAUSES_A_DAY, pausesToday, workedMins, planItemsFor, carryFor, pingFlags, point, rules, workSpot, placeName, findAddress, planFlags, autoCheck, clientInfo } from '../attendance-proof.js';
 
 const router = Router();
 router.use((req, _res, next) => {
@@ -38,7 +38,18 @@ router.get(
     res.json({
       me: publicEmployee(u),
       today: day,
-      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planEditedAt: att.planEditedAt || null, planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', request: att.request?.status === 'pending' ? { kind: att.request.kind || 'time', resume: att.request.kind === 'resume' || !!att.request.resume, status: 'pending', note: att.request.note } : null, place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
+      celebrate: await (async () => {
+        // the birthday surprise (tomorrow / today is mine) and the team's birthdays today / tomorrow, for the Home card
+        const cal = await import('../company-calendar.js');
+        const tmr = cal.addDays(day, 1);
+        const b = cal.birthdayOf(u);
+        const [todayList, tmrList, s] = await Promise.all([cal.birthdaysOn(day), cal.birthdaysOn(tmr), cal.settings()]);
+        const others = (list) => list.filter((x) => String(x._id) !== String(u._id)).map((x) => x.name);
+        return { mineTomorrow: b === tmr.slice(5), mineToday: b === day.slice(5), gift: s.gift, today: others(todayList), tomorrow: others(tmrList) };
+      })(),
+      // unfinished tasks of the last working day: filled into today's list (they can remove any) until today's list is written
+      carry: att?.plan ? [] : await carryFor(Attendance, u._id, day),
+      attendance: att ? { _id: att._id, checkIn: att.checkIn, checkOut: att.checkOut, plan: att.plan || '', planItems: (att.planItems || []).length ? att.planItems : att.plan && !att.checkOut ? planItemsFor(att.plan) : [], planEditedAt: att.planEditedAt || null, planBy: att.checkIn ? new Date(new Date(att.checkIn).getTime() + 3600000) : null, report: att.report || '', request: att.request?.status === 'pending' ? { kind: att.request.kind || 'time', resume: att.request.kind === 'resume' || !!att.request.resume, status: 'pending', note: att.request.note } : null, place: att.moves?.length ? `${att.moves[att.moves.length - 1].place} (moved)` : att.proof?.in ? (att.proof.in.usual ? 'Usual work location' : att.proof.in.place || 'Another place') : '', flags: att.flags || [] } : null,
       workProof: { place: u.workProof?.place || null, devices: (u.workProof?.devices || []).map((d) => ({ id: d.id, label: d.label, at: d.at })) },
       rules: await rules(),
       openTasks,
@@ -53,6 +64,173 @@ router.get(
 );
 
 router.get('/profile', ah(async (req, res) => res.json({ ...publicEmployee(me(req)), photo: me(req).photo || '', history: me(req).history || [] })));
+// my whole page (the same one HR sees, without work tracking, access or HR-only details)
+/* ---- My team (a head: people whose employee record says they report to me) ---- */
+const myTeam = (req) => User.find({ role: 'team', active: { $ne: false }, 'employee.reportsTo': String(me(req)._id) }).select('name email altEmails title position photo employee.code').sort({ name: 1 }).lean();
+async function teamMember(req, idv) {
+  const u = await User.findOne({ _id: checkId(idv), role: 'team', active: { $ne: false }, 'employee.reportsTo': String(me(req)._id) }).lean();
+  if (!u) throw fail(403, 'This person is not in your team');
+  return u;
+}
+const TASK_PRI = ['low', 'normal', 'high'];
+const headTask = (b = {}) => ({
+  title: str(b.title, 300),
+  details: str(b.details, 3000),
+  due: isDay(str(b.due, 10)) ? str(b.due, 10) : '',
+  priority: TASK_PRI.includes(b.priority) ? b.priority : 'normal',
+});
+
+// each member's day: check-in, the day's task list (done / not done), given tasks, meeting tasks, Bounty campaign tasks
+router.get(
+  '/team',
+  ah(async (req, res) => {
+    const team = await myTeam(req);
+    if (!team.length) return res.json({ team: [] });
+    const day = today();
+    const ids = team.map((u) => u._id);
+    const [att, tasks] = await Promise.all([
+      Attendance.find({ user: { $in: ids }, day }).select('user checkIn checkOut plan planItems report breaks').lean(),
+      HrTask.find({ user: { $in: ids }, $or: [{ status: { $ne: 'done' } }, { doneAt: { $gte: new Date(Date.now() - 7 * 86400000) } }] }).sort({ status: 1, due: 1, createdAt: -1 }).lean(),
+    ]);
+    const { link, linkReady } = await import('../bounty-link.js');
+    const { emailsOf } = await import('../models.js');
+    const out = [];
+    for (const u of team) {
+      const a = att.find((x) => String(x.user) === String(u._id));
+      const mine = tasks.filter((x) => String(x.user) === String(u._id));
+      let bounty = null;
+      if (linkReady()) {
+        try {
+          const emails = emailsOf(u);
+          const d = await link('tasks_for', { email: emails[0], emails, state: 'open', limit: 50 });
+          const list = (d.items || []).filter((x) => x.state !== 'done');
+          bounty = { open: list.length, items: list.slice(0, 8).map((x) => ({ step: x.step || 'Campaign task', campaign: x.campaign || '', count: x.count || 0, late: x.late || 0, due: x.due_at || null, complaint: !!x.complaint })) };
+        } catch {
+          bounty = { error: true };
+        }
+      }
+      const items = a?.planItems?.length ? a.planItems : [];
+      out.push({
+        _id: u._id, name: u.name, title: u.title || '', photo: u.photo || '', code: u.employee?.code || '',
+        today: a ? { checkIn: a.checkIn, checkOut: a.checkOut || null, onBreak: (a.breaks || []).some((b) => !b.end), paused: (a.breaks || []).some((b) => !b.end && b.kind === 'pause'), plan: a.plan || '', planItems: items, done: items.filter((x) => x.done === true).length, report: a.report || '' } : null,
+        given: mine.filter((x) => !x.meeting).map((x) => ({ _id: x._id, title: x.title, details: x.details, due: x.due, priority: x.priority, status: x.status, givenBy: x.givenBy || '', mineToEdit: x.givenBy === me(req).name })),
+        meetings: mine.filter((x) => x.meeting && x.due === day).map((x) => ({ _id: x._id, title: x.title, status: x.status })),
+        bounty,
+      });
+    }
+    res.json({ team: out, day });
+  })
+);
+router.post(
+  '/team/tasks',
+  ah(async (req, res) => {
+    const u = await teamMember(req, req.body?.user);
+    const body = headTask(req.body);
+    if (!body.title) throw fail(400, 'Write the task');
+    const t = await HrTask.create({ ...body, user: u._id, givenBy: me(req).name });
+    const { EmpNotice } = await import('../hr-models.js');
+    await EmpNotice.create({ user: u._id, kind: 'task', text: `New task from ${me(req).name}: ${t.title}${t.due ? ` (by ${t.due})` : ''}`, tab: 'tasks' }).catch(() => {});
+    res.status(201).json(t);
+  })
+);
+// a head changes or removes a task they gave (HR's tasks stay HR's)
+router.put(
+  '/team/tasks/:id',
+  ah(async (req, res) => {
+    const t = await HrTask.findById(checkId(req.params.id));
+    if (!t || t.givenBy !== me(req).name) throw fail(404, 'Task not found');
+    await teamMember(req, t.user);
+    const body = headTask(req.body);
+    if (!body.title) throw fail(400, 'Write the task');
+    Object.assign(t, body);
+    await t.save();
+    res.json(t);
+  })
+);
+router.delete(
+  '/team/tasks/:id',
+  ah(async (req, res) => {
+    const t = await HrTask.findById(checkId(req.params.id));
+    if (!t || t.givenBy !== me(req).name) throw fail(404, 'Task not found');
+    await teamMember(req, t.user);
+    await t.deleteOne();
+    res.json({ ok: true });
+  })
+);
+
+// my calendar: holidays, birthdays, Geek / UN days, my leaves and my meetings for a month (?month=YYYY-MM)
+router.get(
+  '/calendar',
+  ah(async (req, res) => {
+    const month = isMonth(str(req.query.month, 7)) ? str(req.query.month, 7) : today().slice(0, 7);
+    const from = `${month}-01`;
+    const to = `${month}-31`;
+    const cal = await import('../company-calendar.js');
+    const { CalMeeting } = await import('../meetings.js');
+    const [days, leaves, meetings] = await Promise.all([
+      cal.daysBetween(from, to),
+      Leave.find({ user: me(req)._id, status: { $in: ['approved', 'pending'] }, from: { $lte: to }, to: { $gte: from } }).lean(),
+      CalMeeting.find({ 'people.user': me(req)._id, status: { $ne: 'cancelled' }, at: { $gte: new Date(`${from}T00:00:00+05:30`), $lte: new Date(`${to}T23:59:59+05:30`) } }).sort({ at: 1 }).lean(),
+    ]);
+    res.json({
+      month, kinds: cal.KINDS, days,
+      leaves: leaves.map((l) => ({ from: l.from, to: l.to, half: !!l.half, status: l.status, reason: l.reason || '' })),
+      meetings: meetings.map((m) => ({ _id: m._id, title: m.title, at: m.at, mins: m.mins, link: m.link || '', status: m.status, with: m.people.filter((p) => String(p.user) !== String(me(req)._id)).map((p) => p.name || p.email) })),
+    });
+  })
+);
+
+// a head passes a task given to them (e.g. a posting task) to someone in their team
+router.post(
+  '/tasks/:id/pass',
+  ah(async (req, res) => {
+    const t = await HrTask.findOne({ _id: checkId(req.params.id), user: me(req)._id });
+    if (!t) throw fail(404, 'Task not found');
+    if (t.meeting) throw fail(400, 'A meeting task cannot be passed on');
+    const to = await teamMember(req, req.body?.to);
+    t.user = to._id;
+    t.passedFrom = me(req).name;
+    t.status = 'todo';
+    t.comments.push({ author: me(req).name, text: `Passed to ${to.name}${str(req.body?.note, 300) ? `: ${str(req.body.note, 300)}` : ''}` });
+    await t.save();
+    const { EmpNotice } = await import('../hr-models.js');
+    await EmpNotice.create({ user: to._id, kind: 'task', text: `${me(req).name} passed you a task: ${t.title}${t.due ? ` (by ${t.due})` : ''}`, tab: 'tasks' }).catch(() => {});
+    res.json(t);
+  })
+);
+
+// my notices (the portal bell): added to a meeting, moved, cancelled …
+router.get(
+  '/notices',
+  ah(async (req, res) => {
+    const { EmpNotice } = await import('../hr-models.js');
+    const [list, unread] = await Promise.all([
+      EmpNotice.find({ user: me(req)._id }).sort({ createdAt: -1 }).limit(30).lean(),
+      EmpNotice.countDocuments({ user: me(req)._id, read: false }),
+    ]);
+    res.json({ notices: list, unread });
+  })
+);
+router.post(
+  '/notices/read',
+  ah(async (req, res) => {
+    const { EmpNotice } = await import('../hr-models.js');
+    const q = { user: me(req)._id, ...(req.body?.id ? { _id: checkId(req.body.id) } : {}) };
+    await EmpNotice.updateMany(q, { $set: { read: true } });
+    res.json({ ok: true });
+  })
+);
+
+// my meetings (today and the next 7 days): the portal Home shows them with a Join button
+router.get('/meetings', ah(async (req, res) => res.json({ meetings: await (await import('./meetings.js')).mine(me(req)._id) })));
+
+router.get(
+  '/overview',
+  ah(async (req, res) => {
+    const { profileFor } = await import('../employee-profile.js');
+    res.json(await profileFor(me(req), isMonth(req.query.month) ? req.query.month : today().slice(0, 7), { full: false }));
+  })
+);
 
 // Employees may correct their own personal details and photo. Job, salary, bank and ID details stay with the admin.
 export const SELF_FIELDS = ['phone', 'personalEmail', 'dob', 'gender', 'address', 'emergencyName', 'emergencyPhone'];
@@ -156,7 +334,7 @@ router.post(
       // only a row without a check-in is filled: a second click at the same moment keeps the first check-in
       a = await Attendance.findOneAndUpdate(
         { user: me(req)._id, day, checkIn: null },
-        { $set: { checkIn: proof.at, plan, 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, ruleFor(await rules(), me(req))) }, $setOnInsert: { user: me(req)._id, day } },
+        { $set: { checkIn: proof.at, plan, planItems: planItemsFor(plan, [], await carryFor(Attendance, me(req)._id, day)), 'proof.in': keep(proof), flags, checks: checkTimes(proof.at, day, ruleFor(await rules(), me(req))) }, $setOnInsert: { user: me(req)._id, day } },
         { upsert: true, new: true }
       );
     } catch (e) {
@@ -176,6 +354,15 @@ router.post(
     if (!a?.checkIn) throw fail(400, 'Check in first');
     const report = str(req.body?.report, 5000);
     if (!report) throw fail(400, 'Write what you did today (end-of-day report) to check out');
+    // each of today's tasks is marked Done / Not done at check-out (sent with the report; a reason for each not done one)
+    if (a.plan && !a.planItems?.length) a.planItems = planItemsFor(a.plan);
+    const marks = Array.isArray(req.body?.items) ? req.body.items : [];
+    a.planItems.forEach((x, i) => {
+      const m = marks[i];
+      if (m && (m.done === true || m.done === false)) { x.done = m.done; x.note = m.done ? '' : str(m.note, 300); x.at = new Date(); }
+    });
+    if (a.planItems.some((x) => x.done !== true && x.done !== false)) throw fail(400, "Mark each of today's tasks Done or Not done to check out");
+    a.markModified('planItems');
     const proof = await proofFrom(req);
     const flags = checkOutFlags({ proof, inProof: a.proof?.in || {}, day: a.day, when: proof.at, rule: ruleFor(await rules(), me(req)) });
     for (const b of a.breaks) if (!b.end) b.end = proof.at; // a break still open ends at check-out
@@ -193,7 +380,7 @@ router.post(
 
 /* ---- during the day: the open portal reports activity; breaks, moves, "show your face" checks ---- */
 const todayRow = (req) => Attendance.findOne({ user: me(req)._id, day: today() });
-const tracking = (a, rule) => ({
+const tracking = (a, rule, u = null) => ({
   checkedIn: !!a?.checkIn,
   checkedOut: !!a?.checkOut,
   onBreak: a ? onBreak(a) : false,
@@ -201,6 +388,14 @@ const tracking = (a, rule) => ({
   breakUsedSec: a ? Math.floor(breakUsedMs(a) / 1000) : 0, // seconds, for the break countdown
   breakUsed: a ? breakUsed(a) : 0, // minutes so far today (the portal counts on from here while a break is open)
   breakMax: rule.breakMax || 0,
+  // Pause / Resume (employees only): how many used, and the minutes worked so far (pauses not counted)
+  canPause: !!u && !hiredAsIntern(u),
+  paused: a ? (a.breaks || []).some((b) => !b.end && b.kind === 'pause') : false,
+  pausesUsed: pausesToday(a),
+  pausesMax: PAUSES_A_DAY,
+  pauses: a ? (a.breaks || []).filter((b) => b.kind === 'pause').map((b) => ({ start: b.start, end: b.end || null })) : [],
+  workedMins: workedMins(a),
+  workedAt: new Date(),
   check: a && !a.checkOut ? dueCheck(a, rule) : null,
   rule: { ping: rule.ping, locEvery: rule.locEvery, answerIn: rule.answerIn, idleAsk: rule.idleAsk },
   lastLocAt: a ? [...(a.pings || [])].reverse().find((p) => p.loc || p.wantLoc)?.at || null : null,
@@ -208,7 +403,7 @@ const tracking = (a, rule) => ({
 });
 router.get(
   '/tracking',
-  ah(async (req, res) => res.json(tracking(await todayRow(req), await rules())))
+  ah(async (req, res) => res.json(tracking(await todayRow(req), await rules(), me(req))))
 );
 
 // one employee's reports run one after another (two tabs ping together) — the retry above stays for a
@@ -226,7 +421,7 @@ router.post(
   ah(async (req, res) => res.json(await oneAtATime(String(me(req)._id), () => onFreshRow(async () => {
     const rule = await rules();
     const a = await todayRow(req);
-    if (!a?.checkIn || a.checkOut) return tracking(a, rule);
+    if (!a?.checkIn || a.checkOut) return tracking(a, rule, me(req));
     const last = a.pings[a.pings.length - 1];
     const client = clientInfo(req.body?.client);
     if (client) a.client = client;
@@ -262,7 +457,7 @@ router.post(
     a.flags.push(...missedChecks(a, rule), ...planFlags(a, rule), ...breakFlags(a, rule));
     a.markModified('checks');
     await a.save();
-    return tracking(a, rule);
+    return tracking(a, rule, me(req));
   }))))
 );
 
@@ -378,7 +573,7 @@ router.post(
     const a = await todayRow(req);
     const c = a?.checks.id(req.body?.check);
     if (!c) throw fail(404, 'This check is not open');
-    if (c.answered) return res.json(tracking(a, rule));
+    if (c.answered) return res.json(tracking(a, rule, me(req)));
     if (new Date(c.ask).getTime() + rule.answerIn * 60000 < Date.now() - 30000) throw fail(400, 'The time to answer this check is over');
     const selfie = req.body?.selfie ? await photoFor(req.body.selfie, me(req)._id).catch(() => '') : '';
     if (!selfie) throw fail(400, 'Take the selfie first');
@@ -401,7 +596,7 @@ router.post(
     if (loc && c.d > rule.radius + Math.min(loc.acc || 0, 1000)) a.flags.push({ code: 'check_far', text: `Answered a "show your face" check ${c.d >= 1000 ? `${Math.round(c.d / 100) / 10} km` : `${c.d} m`} away from today's work location`, at: new Date(), status: 'open' });
     if (!loc) a.flags.push({ code: 'check_no_location', text: 'Answered a "show your face" check without location', at: new Date(), status: 'open' });
     await a.save();
-    return res.json(tracking(a, rule));
+    return res.json(tracking(a, rule, me(req)));
   }))
 );
 
@@ -419,7 +614,31 @@ router.post(
     } else if (open) open.end = new Date();
     a.flags.push(...breakFlags(a, rule));
     await a.save();
-    return res.json(tracking(a, rule));
+    return res.json(tracking(a, rule, me(req)));
+  }))
+);
+
+// Pause / Resume (employees, not interns): stop work for a while and start again — twice a day, any length.
+// While paused there is no tracking, no checks and no idle; the time is not counted as work (nor as break).
+router.post(
+  '/pause',
+  ah(async (req, res) => onFreshRow(async () => {
+    const rule = await rules();
+    const u = me(req);
+    if (hiredAsIntern(u)) throw fail(403, 'Pause is for employees only');
+    const a = await todayRow(req);
+    if (!a?.checkIn || a.checkOut) throw fail(400, 'Check in first');
+    const open = a.breaks.find((b) => !b.end);
+    if (req.body?.action === 'pause') {
+      if (open?.kind === 'pause') return res.json(tracking(a, rule, u));
+      if (open) throw fail(400, open.kind === 'travel' ? 'Finish moving to the new place first' : 'End your break first');
+      if (pausesToday(a) >= PAUSES_A_DAY) throw fail(400, `You can pause ${PAUSES_A_DAY} times a day — both are used today`);
+      a.breaks.push({ start: new Date(), kind: 'pause' });
+    } else if (req.body?.action === 'resume') {
+      if (open?.kind === 'pause') open.end = new Date();
+    } else throw fail(400, 'Unknown action');
+    await a.save();
+    return res.json(tracking(a, rule, u));
   }))
 );
 
@@ -445,7 +664,7 @@ router.post(
       a.flags.push({ code: 'moved', text: `Changed work location to ${place}`, at: new Date(), status: 'explained', why: reason });
     }
     await a.save();
-    return res.json(tracking(a, rule));
+    return res.json(tracking(a, rule, me(req)));
   }))
 );
 
@@ -473,7 +692,7 @@ router.post(
       a.away.push({ from, to, kind, note, flagId: String(a.flags[a.flags.length - 1]._id) });
     }
     await a.save();
-    return res.json(tracking(a, rule));
+    return res.json(tracking(a, rule, me(req)));
   }))
 );
 
@@ -494,9 +713,30 @@ router.post(
       if (!a.planAt) a.planAt = a.checkIn; // written at check-in
     } else a.planAt = new Date();
     a.plan = plan;
+    a.planItems = planItemsFor(plan, a.planItems, await carryFor(Attendance, me(req)._id, a.day));
     a.flags.push(...planFlags(a, await rules()));
     await a.save();
-    return res.json({ plan: a.plan });
+    return res.json({ plan: a.plan, planItems: a.planItems });
+  }))
+);
+
+// tick one of today's tasks during the day: done true / false (with a reason) / null (unmark)
+router.post(
+  '/plan/tick',
+  ah(async (req, res) => onFreshRow(async () => {
+    const a = await todayRow(req);
+    if (!a?.checkIn) throw fail(400, 'Check in first');
+    if (a.checkOut) throw fail(400, 'You have already checked out today');
+    if (a.plan && !a.planItems?.length) a.planItems = planItemsFor(a.plan);
+    const x = a.planItems[Number(req.body?.i)];
+    if (!x) throw fail(404, 'Task not found — refresh the page');
+    const d = req.body?.done;
+    x.done = d === true || d === false ? d : null;
+    x.note = d === false ? str(req.body?.note, 300) : '';
+    x.at = new Date();
+    a.markModified('planItems');
+    await a.save();
+    return res.json({ planItems: a.planItems });
   }))
 );
 

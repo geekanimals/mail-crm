@@ -53,7 +53,7 @@ export function Holidays() {
         </div>
         {list && <span className="muted small">{list.length} holiday{list.length === 1 ? '' : 's'}</span>}
       </div>
-      <p className="muted small">Holidays are not working days: nobody is marked absent and leave is not counted on them. Sunday is the weekly off.</p>
+      <p className="muted small">Holidays and Sundays are off: nobody is marked absent on them.</p>
       <form className="row hr-addrow" onSubmit={add}>
         <input type="date" required value={form.day} onChange={(e) => setForm({ ...form, day: e.target.value })} />
         <input required placeholder="Holiday name, e.g. Diwali" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -127,12 +127,10 @@ export function Payroll() {
           {data && <span className="muted small">Total net pay {rupees(total)}</span>}
         </div>
         <p className="muted small">
-          Salary per day = monthly gross ÷ days in the month. Absent days, unpaid leave and days before joining are cut as loss of pay.
-          {month === thisMonth() ? ' This month is not over yet: the rest of the month is counted as paid for now.' : ''}
-          {' '}Change PT / TDS for this month only in the boxes, then save. “Finalise” shows the slip to the employee.
+          Absent days and unpaid leave are cut from pay.{month === thisMonth() ? ' The rest of this month counts as paid for now.' : ''} “Finalise” shows the slip to the employee.
         </p>
         {!data ? <p className="muted">Loading…</p> : (
-          <>{colPick.picker}<div className="table-wrap">
+          <>{colPick.pickerFolded}<div className="table-wrap">
             <table className="cards">
               <thead><tr>{PY_COLS.filter((d) => onCol(d.k) && d.k !== 'slip').map((d) => <th key={d.k}>{d.label}</th>)}<th>Slip</th></tr></thead>
               <tbody>
@@ -142,7 +140,7 @@ export function Payroll() {
                   const locked = s?.status === 'paid';
                   return (
                     <tr key={`${p._id}-${month}-${s?.updatedAt || ''}`}>
-                      <td><Who name={p.name} photo={p.photo} size={32}><b>{p.name}</b><small className="tm-sub">{[p.code, p.title].filter(Boolean).join(' · ')}</small></Who></td>
+                      <td><Who id={p._id} name={p.name} photo={p.photo} size={32}><b>{p.name}</b><small className="tm-sub">{[p.code, p.title].filter(Boolean).join(' · ')}</small></Who></td>
                       {onCol('days') && <td data-label="Days">{c.paidDays} / {c.unpaidDays}<small className="tm-sub">Present {c.present} · Leave {c.paidLeave}</small></td>}
                       {onCol('gross') && <td data-label="Gross">{rupees(c.gross)}</td>}
                       {onCol('lop') && <td data-label="Loss of pay">{rupees(c.lossOfPay)}</td>}

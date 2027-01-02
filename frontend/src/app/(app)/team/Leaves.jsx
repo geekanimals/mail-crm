@@ -49,7 +49,7 @@ export default function Leaves({ team, reloadOverview }) {
         </div>
         <button className="btn" onClick={() => setForm({ user: team?.[0]?._id || '', from: todayStr(), to: todayStr(), half: false, reason: '' })}><LuPlus /> Add leave</button>
       </div>
-      <p className="muted small">Paid leave: 0.5 day for every month from the joining date, lapses on 31 December. When you approve, days beyond the balance become unpaid (salary cut). Sundays and holidays are not counted.</p>
+      <p className="muted small">Paid leave: 0.5 day a month from joining (interns get none). Days beyond the balance are unpaid.</p>
 
       {form && (
         <form className="card hr-grid" onSubmit={add}>
@@ -66,7 +66,7 @@ export default function Leaves({ team, reloadOverview }) {
         {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="empty">No {status || ''} leave requests.</p> : list.map((l) => (
           <div key={l._id} className="hr-item">
             <div>
-              <Who name={l.name} photo={l.photo}><b>{l.name} · {span(l)} · {l.half ? 'half day' : len(l.days)}</b></Who>
+              <Who id={l.user?._id || l.user} name={l.name} photo={l.photo}><b>{l.name} · {span(l)} · {l.half ? 'half day' : len(l.days)}</b></Who>
               <small>“{l.reason}”</small>
               {l.status === 'pending' && l.balance && (
                 <small>Balance {l.balance.available} day(s) → {Math.min(l.days, l.balance.available)} paid{l.days > l.balance.available ? `, ${l.days - Math.min(l.days, l.balance.available)} unpaid` : ''}</small>

@@ -1,9 +1,10 @@
 'use client';
 // Employees: add a person (login + all HR details), change details, salary, reset password, block login, documents.
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { LuCopy, LuKeyRound, LuRefreshCw, LuPencil, LuPlus, LuTrash2, LuUserCheck, LuUserPlus, LuUserX } from 'react-icons/lu';
 import { api, date, notify } from '@/lib/api';
-import { AttachButton, Avatar, ConfirmDialog, FileList, PhotoPicker, fullDay, rupees, time } from '@/lib/hr';
+import { AttachButton, Avatar, ConfirmDialog, FileList, PhotoPicker, employeeHref, fullDay, rupees, time } from '@/lib/hr';
 import { useColumns } from '@/lib/columns';
 
 // tick chips above the employees table (Name and Actions always show; bank and PAN details stay only on the employee page)
@@ -50,7 +51,7 @@ const EMP = [
   ['pan', 'PAN', ''], ['bankName', 'Bank name', ''], ['bankAccount', 'Bank account no.', ''], ['ifsc', 'IFSC', ''],
 ];
 const SAL = [['basic', 'Basic'], ['hra', 'HRA'], ['allowances', 'Allowances'], ['pt', 'Professional tax (monthly)'], ['tds', 'TDS (monthly)'], ['otherDeductions', 'Other deductions']];
-const blankEmp = () => Object.fromEntries([...EMP.map(([k]) => [k, '']), ['address', ''], ['notes', '']]);
+const blankEmp = () => Object.fromEntries([...EMP.map(([k]) => [k, '']), ['address', ''], ['notes', ''], ['reportsTo', '']]);
 const blankSal = () => Object.fromEntries(SAL.map(([k]) => [k, '']));
 const makePassword = () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -107,8 +108,11 @@ function BountySync({ reload }) {
 
 const DOC_TYPES = ['Offer letter', 'Contract', 'ID proof', 'Address proof', 'PAN card', 'Certificate', 'Other'];
 
-export default function People({ overview, team, reload, onAddJoinee }) {
-  const [form, setForm] = useState(null); // add / edit
+const toForm = (m) => ({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', position: m.position || 'employee', email: m.email, altEmails: (m.altEmails || []).join(', '), employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
+
+export default function People({ overview, team, reload, onAddJoinee, editReq }) {
+  // add / edit ("Edit details" on a profile page opens the form straight away)
+  const [form, setForm] = useState(() => (editReq ? toForm(editReq) : null));
   const [made, setMade] = useState(null); // login details to share once
   const [reset, setReset] = useState(null);
   const [open, setOpen] = useState(null); // employee details panel
@@ -118,7 +122,7 @@ export default function People({ overview, team, reload, onAddJoinee }) {
   const onCol = colPick.show;
 
   const startAdd = () => setForm({ name: '', title: '', position: 'employee', email: '', altEmails: '', password: makePassword(), employee: blankEmp(), salary: blankSal() });
-  const startEdit = (m) => setForm({ _id: m._id, photo: m.photo || '', name: m.name, title: m.title || '', position: m.position || 'employee', email: m.email, altEmails: (m.altEmails || []).join(', '), employee: { ...blankEmp(), ...(m.employee || {}) }, salary: { ...blankSal(), ...(m.salary || {}) } });
+  const startEdit = (m) => setForm(toForm(m));
 
   const save = async (e) => {
     e.preventDefault();
@@ -194,7 +198,7 @@ export default function People({ overview, team, reload, onAddJoinee }) {
   return (
     <>
       <div className="row hr-toolbar">
-        <p className="muted small">New interns and employees are added from <b>Joining &amp; Exit → Add joinee</b>: their onboarding email, form, login and joining checklist follow from there.</p>
+        <span />
         {onAddJoinee && <button className="btn" onClick={onAddJoinee}><LuUserPlus /> Add joinee</button>}
       </div>
 
@@ -235,6 +239,13 @@ export default function People({ overview, team, reload, onAddJoinee }) {
               <select value={form.position || 'employee'} onChange={(e) => setForm({ ...form, position: e.target.value })}>
                 {POSITIONS.map(([k, v]) => <option key={k} value={k}>{v}{FULL.includes(k) ? ' – full access' : k === 'hr_intern' ? ' – upload leads, view contacts, team sheet' : ''}</option>)}
               </select>
+            </label>
+            <label className="field">Reports to (their head)
+              <select value={form.employee?.reportsTo || ''} onChange={(e) => setE('reportsTo', e.target.value)}>
+                <option value="">— Nobody (HR / admin give tasks) —</option>
+                {(team || []).filter((m) => m.active && String(m._id) !== String(form._id)).map((m) => <option key={m._id} value={m._id}>{m.name}</option>)}
+              </select>
+              <small className="muted">Their head can give them tasks and see their day. HR and the admin can always.</small>
             </label>
             <label className="field">Email (login ID) *<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
             <label className="field">Other login emails
@@ -294,7 +305,7 @@ export default function People({ overview, team, reload, onAddJoinee }) {
         ) : team.length === 0 ? (
           <p className="empty">No employees yet. Add your team to give them a login.</p>
         ) : (
-          <>{colPick.picker}<div className="table-wrap">
+          <>{colPick.pickerFolded}<div className="table-wrap">
             <table className="cards">
               <thead><tr>{TM_COLS.filter((d) => onCol(d.k) && d.k !== 'actions').map((d) => <th key={d.k}>{d.label}</th>)}<th>Actions</th></tr></thead>
               <tbody>
@@ -302,7 +313,7 @@ export default function People({ overview, team, reload, onAddJoinee }) {
                   const t = today.get(String(m._id));
                   return (
                     <tr key={m._id} className={m.active ? '' : 'tm-off'}>
-                      <td><div className="tm-who"><Avatar name={m.name} photo={m.photo} size={36} /><div><button className="hr-link" onClick={() => showDetails(m._id)}><b>{m.name}</b></button><small className="tm-sub">{[m.employee?.code, m.title, positionName(m.position)].filter(Boolean).join(' · ')}</small></div></div></td>
+                      <td><div className="tm-who"><Avatar name={m.name} photo={m.photo} size={36} /><div><Link className="hr-link" href={employeeHref(m._id)} title="Open their page"><b>{m.name}</b></Link><small className="tm-sub">{[m.employee?.code, m.title, positionName(m.position)].filter(Boolean).join(' · ')}</small></div></div></td>
                       {onCol('email') && <td data-label="Email">{m.email}{m.altEmails?.length > 0 && <small className="tm-sub">Also: {m.altEmails.join(', ')}</small>}{m.mustChangePassword && <small className="tm-sub">Has not set own password yet</small>}</td>}
                       {onCol('today') && <td data-label="Today">{t?.onLeave ? <span className="badge paused">On leave</span> : t?.checkIn ? <span className="badge active">In {time(t.checkIn)}{t.checkOut ? ` · out ${time(t.checkOut)}` : ''}</span> : <span className="muted small">Not checked in</span>}</td>}
                       {onCol('tasks') && <td data-label="Open tasks">{t?.openTasks || '—'}</td>}
@@ -369,7 +380,7 @@ export default function People({ overview, team, reload, onAddJoinee }) {
   );
 }
 
-function Details({ e, onClose, onEdit, reload }) {
+export function Details({ e, onClose, onEdit, reload, embedded = false }) {
   const [doc, setDoc] = useState(null);
   const emp = e.employee || {};
   const sal = e.salary || {};
@@ -395,27 +406,40 @@ function Details({ e, onClose, onEdit, reload }) {
       reload();
     },
   });
-  return (
-    <div className="hr-overlay" onClick={onClose}>
-      <div className="hr-panel" onClick={(ev) => ev.stopPropagation()}>
-        <div className="row hr-panel-head">
-          <div className="tm-who"><Avatar name={e.name} photo={e.photo} size={52} /><div><h2>{e.name}</h2><p className="muted small">{[emp.code, e.title, emp.department].filter(Boolean).join(' · ') || 'No details yet'}</p></div></div>
-          <div className="row"><button className="btn ghost sm" onClick={onEdit}><LuPencil /> Edit</button><button className="btn ghost sm" onClick={onClose}>Close</button></div>
+  // a plain function, not a component: the form inside keeps its focus while typing
+  const wrap = (children) =>
+    embedded ? (
+      <div className="ep-card hr-embedded">{children}</div>
+    ) : (
+      <div className="hr-overlay" onClick={onClose}>
+        <div className="hr-panel" onClick={(ev) => ev.stopPropagation()}>
+          <div className="row hr-panel-head">
+            <div className="tm-who"><Avatar name={e.name} photo={e.photo} size={52} /><div><h2>{e.name}</h2><p className="muted small">{[emp.code, e.title, emp.department].filter(Boolean).join(' · ') || 'No details yet'}</p></div></div>
+            <div className="row"><button className="btn ghost sm" onClick={onEdit}><LuPencil /> Edit</button><button className="btn ghost sm" onClick={onClose}>Close</button></div>
+          </div>
+          {children}
         </div>
+      </div>
+    );
+  return wrap(
+    <>
         <PhotoPicker name={e.name} photo={e.photo} forUser={e._id} btnClass="btn ghost sm" avatar={false} onSave={async (photo) => {
           await api(`/api/team/${e._id}`, { method: 'PUT', body: { photo } });
           reload();
         }} />
-        <h3>Paid leave {e.balance?.year}</h3>
-        <div className="hr-stats">
-          <div><b>{e.balance?.available ?? 0}</b><span>Available</span></div>
-          <div><b>{e.balance?.earned ?? 0}</b><span>Earned</span></div>
-          <div><b>{e.balance?.used ?? 0}</b><span>Used</span></div>
-          <div><b>{e.balance?.unpaid ?? 0}</b><span>Unpaid days</span></div>
-        </div>
+        {/* on the employee's own page, paid leave and the email are already at the top / in Leaves: shown once */}
+        {!embedded && <>
+          <h3>Paid leave {e.balance?.year}</h3>
+          <div className="hr-stats">
+            <div><b>{e.balance?.available ?? 0}</b><span>Available</span></div>
+            <div><b>{e.balance?.earned ?? 0}</b><span>Earned</span></div>
+            <div><b>{e.balance?.used ?? 0}</b><span>Used</span></div>
+            <div><b>{e.balance?.unpaid ?? 0}</b><span>Unpaid days</span></div>
+          </div>
+        </>}
         <h3>Details</h3>
         <dl className="hr-dl">
-          <dt>Email</dt><dd>{e.email}</dd>
+          {!embedded && <><dt>Email</dt><dd>{e.email}</dd></>}
           {EMP.map(([k, l, , type]) => emp[k] ? <div className="hr-pair" key={k}><dt>{l}</dt><dd>{type === 'date' ? fullDay(emp[k]) : emp[k]}</dd></div> : null)}
           {emp.address && <><dt>Address</dt><dd>{emp.address}</dd></>}
           {emp.notes && <><dt>Notes</dt><dd>{emp.notes}</dd></>}
@@ -451,7 +475,6 @@ function Details({ e, onClose, onEdit, reload }) {
         {(e.history || []).length === 0 && <p className="muted small">Nothing yet.</p>}
         {[...(e.history || [])].reverse().map((h, i) => <div key={i} className="hr-item"><div><b>{h.text}</b><small>{fullDay(h.date)}</small></div></div>)}
         <ConfirmDialog ask={ask} onClose={() => setAsk(null)} />
-      </div>
-    </div>
+    </>
   );
 }

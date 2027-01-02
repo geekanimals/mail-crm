@@ -71,7 +71,7 @@ function nextStep(o) {
 export default function Joinees({ onChanged: tellParent, onOpenChecklist, focus, startAdd = false }) {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('joining');
-  const [adding, setAdding] = useState(startAdd); // opened from Employees → "Add joinee"
+  const [adding, setAdding] = useState(!!startAdd); // opened from Employees → "Add joinee", or New + → Employee / Intern ('employee' | 'intern')
   const [openId, setOpenId] = useState(() => focus?.id || null); // opened from the Checklists view: straight to that person's panel
   const [templates, setTemplates] = useState(false);
   const [teamExit, setTeamExit] = useState(false);
@@ -143,7 +143,7 @@ export default function Joinees({ onChanged: tellParent, onOpenChecklist, focus,
         </div>
       )}
     </div>
-      {adding && <AddJoinee onClose={() => setAdding(false)} onDone={(o) => { setAdding(false); load(); setOpenId(o._id); }} />}
+      {adding && <AddJoinee type={typeof startAdd === 'string' ? startAdd : 'intern'} onClose={() => setAdding(false)} onDone={(o) => { setAdding(false); load(); setOpenId(o._id); }} />}
       {openId && <Person id={openId} onClose={() => setOpenId(null)} onChanged={load} onOpenChecklist={onOpenChecklist ? (cid) => { setOpenId(null); onOpenChecklist(cid); } : null} />}
       {templates && <Templates onClose={() => setTemplates(false)} />}
       {teamExit && <TeamExit list={list} onClose={() => setTeamExit(false)} onDone={(o) => { setTeamExit(false); load(); setFilter('leaving'); setOpenId(o._id); }} />}
@@ -210,8 +210,8 @@ function JoineeFields({ f, setF }) {
   );
 }
 
-function AddJoinee({ onClose, onDone }) {
-  const [f, setF] = useState({ type: 'intern', name: '', email: '', phone: '', designation: '', department: '', joiningDate: todayStr(), days: 'Monday to Saturday (6 days a week)', workMode: 'Work From Office', leavesPerMonth: 0.5, hours: { from: '10:00', to: '18:00' }, pay: { paid: true, amount: '', firstMonth: '' }, durationMonths: '', probationMonths: '' });
+function AddJoinee({ type = 'intern', onClose, onDone }) {
+  const [f, setF] = useState({ type, name: '', email: '', phone: '', designation: '', department: '', joiningDate: todayStr(), days: 'Monday to Saturday (6 days a week)', workMode: 'Work From Office', leavesPerMonth: 0.5, hours: type === 'intern' ? { from: '10:00', to: '18:00' } : { from: '09:30', to: '18:30' }, pay: { paid: true, amount: '', firstMonth: '' }, durationMonths: '', probationMonths: '' });
   const [busy, setBusy] = useState(false);
   const save = async (e) => {
     e.preventDefault();

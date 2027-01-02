@@ -202,6 +202,20 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
       setBusy(false);
     }
   };
+  // the date a payment came in (a payment from the team sheet gets the day it was typed)
+  const payDate = async (p, date) => {
+    if (busy || date === p.date) return;
+    setBusy(true);
+    try {
+      setD(await api(`/api/deals/${id}/payments/${p._id}`, { method: 'PUT', body: { date } }));
+      notify('Payment date saved');
+      onChanged?.();
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
   const saveEmail = async (e) => {
     e.preventDefault();
     try {
@@ -342,7 +356,17 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
           {(d.payments.length > 0 || d.caseStudyLink || d.content.some((c) => c.link)) && (
             <section className="dv-card">
               <h3>Payments and links</h3>
-              {d.payments.map((p) => <div key={p._id} className="dv-line"><b>{p.kind === 'advance' ? 'Advance' : 'Full payment'} {rupees(p.amount)}{p.tds ? ` + TDS ${rupees(p.tds)}` : ''}</b><span>{fullDay(p.date)}{p.reference ? ` · ref ${p.reference}` : ''} · {p.by}</span></div>)}
+              {d.payments.map((p) => (
+                <div key={p._id} className="dv-line">
+                  <b>{p.kind === 'advance' ? 'Advance' : 'Full payment'} {rupees(p.amount)}{p.tds ? ` + TDS ${rupees(p.tds)}` : ''}</b>
+                  <span>
+                    {isAdmin ? (
+                      <input type="date" className="dv-paydate" title="Date it came in" value={p.date || ''} max={new Date().toISOString().slice(0, 10)} disabled={busy} onChange={(e) => e.target.value && payDate(p, e.target.value)} />
+                    ) : fullDay(p.date)}
+                    {p.reference ? ` · ref ${p.reference}` : ''} · {p.by}
+                  </span>
+                </div>
+              ))}
               {d.caseStudyLink && <div className="dv-line"><b>Case study</b><a href={d.caseStudyLink} target="_blank" rel="noopener noreferrer">{d.caseStudyLink}</a></div>}
               {d.content.filter((c) => c.link).map((c) => <div key={c.channel} className="dv-line"><b>{d.channels.find((x) => x.key === c.channel)?.label}</b><a href={c.link} target="_blank" rel="noopener noreferrer">{c.link}</a></div>)}
             </section>
@@ -416,6 +440,7 @@ const css = `
 .dv-docform input { font: inherit; font-weight: 400; font-size: 13.5px; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; }
 .dv-docform .dv-wide { grid-column: 1 / -1; }
 .dv-line { display: flex; gap: 10px; font-size: 13px; padding: 4px 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+.dv-paydate { width: 150px; margin-right: 4px; font: inherit; font-size: 12.5px; padding: 2px 6px; border: 1px solid #d5e3ea; border-radius: 8px; background: #fff; color: inherit; }
 .dv-when { color: #64748b; min-width: 120px; }
 .dv-tick { width: 20px; height: 20px; border-radius: 6px; border: 1px solid rgba(148,163,184,.5); display: grid; place-items: center; color: #fff; flex: none; }
 .dv-tick.on { background: #22c55e; border-color: #22c55e; }

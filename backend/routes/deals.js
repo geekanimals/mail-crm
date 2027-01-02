@@ -181,6 +181,26 @@ router.delete(
   })
 );
 
+// the date a payment came in (admin): e.g. a payment from the team sheet, which has no receipt date, got the day it was typed
+router.put(
+  '/:id/payments/:paymentId',
+  ah(async (req, res) => {
+    adminOnly(req);
+    const d = await load(req);
+    const p = d.payments.id(checkId(req.params.paymentId));
+    if (!p) throw fail(404, 'Payment not found');
+    const date = String(req.body?.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw fail(400, 'Date must be YYYY-MM-DD');
+    if (date > new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)) throw fail(400, 'The date is in the future');
+    if (date !== p.date) {
+      d.timeline.push({ by: req.user || 'admin', text: `Payment of ₹${p.amount} — date changed from ${p.date || 'none'} to ${date}` });
+      p.date = date;
+      await d.save();
+    }
+    res.json(await full(d));
+  })
+);
+
 // delete a deal (admin) - its tasks and files go too
 router.delete(
   '/:id',

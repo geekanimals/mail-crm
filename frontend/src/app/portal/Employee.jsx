@@ -37,6 +37,7 @@ export function Home({ go }) {
   return (
     <>
       <style>{wpCss}</style>
+      <Celebrate c={d.celebrate} name={d.me?.name} />
       <WorkPlace place={d.workProof?.place} onSaved={load} />
       <section className="pt-card em-today">
         <h2>Today · {dayLabel(d.today)}</h2>
@@ -47,10 +48,10 @@ export function Home({ go }) {
         </div>
         {a?.place && <p className="pt-muted">Working from: {a.place}</p>}
         {/* the check-in / check-out form opens right here, where its button is */}
-        {form === 'in' && <CheckIn workPlace={d.workProof?.place} onDone={done} onCancel={() => setForm('')} />}
-        {form === 'out' && <CheckOut again={!!a?.checkOut} report={a?.report || ''} plan={a?.plan || ''} onDone={done} onCancel={() => setForm('')} />}
-        {!form && a?.plan && <PlanBox key={a.plan} plan={a.plan} editedAt={a.planEditedAt} canEdit={!!a.checkIn && !a.checkOut} onSaved={load} />}
-        {!form && a?.checkIn && !a.checkOut && !a.plan && <AddPlan by={a.planBy} onSaved={load} />}
+        {form === 'in' && <CheckIn workPlace={d.workProof?.place} carry={d.carry || []} onDone={done} onCancel={() => setForm('')} />}
+        {form === 'out' && <CheckOut again={!!a?.checkOut} report={a?.report || ''} plan={a?.plan || ''} items={a?.planItems || []} onDone={done} onCancel={() => setForm('')} />}
+        {!form && a?.plan && <PlanBox key={a.plan + JSON.stringify(a.planItems || [])} plan={a.plan} items={a.planItems || []} editedAt={a.planEditedAt} canEdit={!!a.checkIn && !a.checkOut} onSaved={load} />}
+        {!form && a?.checkIn && !a.checkOut && !a.plan && <AddPlan by={a.planBy} carry={d.carry || []} onSaved={load} />}
         {!form && (
           <div className="em-row">
             {!a?.checkIn ? <button className="pt-btn solid" onClick={() => setForm('in')}>Check in</button>
@@ -61,6 +62,7 @@ export function Home({ go }) {
         {a?.checkOut && <ResumeAsk request={a.request} onDone={load} />}
         <MyFlags attendanceId={a?._id} flags={a?.flags} day={d.today} request={a?.request} onChanged={load} />
       </section>
+      <MyMeetings />
       {d.checklists?.map((c) => <MyChecklist key={c._id} c={c} onChanged={load} />)}
       <div className="em-tiles">
         <button onClick={() => go('tasks')}><b>{d.openTasks}</b><span>Open tasks</span></button>
@@ -69,6 +71,75 @@ export function Home({ go }) {
         <button onClick={() => go('report')}><b>{d.reportThisWeek ? '✓' : '!'}</b><span>{d.reportThisWeek ? 'Weekly report sent' : 'Weekly report not sent'}</span></button>
       </div>
     </>
+  );
+}
+
+/* ---------------- birthdays (Home): my surprise the day before, my day, and the team's birthdays ---------------- */
+function Celebrate({ c, name }) {
+  if (!c) return null;
+  const first = String(name || '').split(' ')[0];
+  const list = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+  return (
+    <>
+      {c.mineTomorrow && (
+        <section className="pt-card em-bday me">
+          <span className="em-bday-icon">🎁</span>
+          <div>
+            <h2>Psst, {first}… tomorrow is your birthday! 🎂</h2>
+            <p>{c.gift}</p>
+            <small>The whole Geek team is looking forward to celebrating with you.</small>
+          </div>
+        </section>
+      )}
+      {c.mineToday && (
+        <section className="pt-card em-bday me">
+          <span className="em-bday-icon">🎉</span>
+          <div>
+            <h2>Happy birthday, {first}!</h2>
+            <p>Everyone at Geek wishes you a wonderful year ahead. Today is your paid day off — enjoy every moment of it.</p>
+          </div>
+        </section>
+      )}
+      {c.today?.length > 0 && <section className="pt-card em-bday"><span className="em-bday-icon">🎂</span><div><h2>Today is {list(c.today)}&apos;s birthday</h2><p>Send them your warm wishes!</p></div></section>}
+      {c.tomorrow?.length > 0 && <section className="pt-card em-bday soft"><span className="em-bday-icon">🎈</span><div><h2>Tomorrow is {list(c.tomorrow)}&apos;s birthday</h2><p>Don&apos;t forget to wish them tomorrow.</p></div></section>}
+    </>
+  );
+}
+
+/* ---------------- my meetings (Home): made in the CRM, with the Join link ---------------- */
+function MyMeetings() {
+  const [list, setList] = useState(null);
+  useEffect(() => {
+    const get = () => api('/api/me/meetings').then((r) => setList(r.meetings)).catch(() => {});
+    get();
+    const iv = setInterval(get, 5 * 60000);
+    return () => clearInterval(iv);
+  }, []);
+  if (!list?.length) return null;
+  const ist = (x, o) => new Date(x).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...o });
+  const today = ist(new Date(), { dateStyle: 'short' });
+  // eslint-disable-next-line react-hooks/purity -- "now" decides which meeting is live
+  const now = Date.now();
+  return (
+    <section className="pt-card em-meet">
+      <h2>Your meetings</h2>
+      {list.map((m) => {
+        const start = new Date(m.at).getTime();
+        const live = now >= start - 10 * 60000 && now <= start + m.mins * 60000;
+        const day = ist(m.at, { dateStyle: 'short' }) === today ? 'Today' : ist(m.at, { weekday: 'short', day: 'numeric', month: 'short' });
+        return (
+          <div key={m._id} className={`em-meet-row ${live ? 'live' : ''}`}>
+            <div className="em-meet-time"><b>{ist(m.at, { hour: 'numeric', minute: '2-digit' })}</b><small>{day} · {m.mins} min</small></div>
+            <div className="em-meet-main">
+              <b>{m.title}</b>
+              {m.with.length > 0 && <small>With {m.with.slice(0, 4).join(', ')}{m.with.length > 4 ? ` +${m.with.length - 4}` : ''}</small>}
+              {m.place && <small>Place: {m.place}</small>}
+            </div>
+            {m.link && <a className={`pt-btn ${live ? 'solid' : ''}`} href={m.link} target="_blank" rel="noreferrer">{live ? 'Join now' : 'Join link'}</a>}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -171,6 +242,21 @@ export function Tasks({ me }) {
   const [showDone, setShowDone] = useState(false);
   const [deal, setDeal] = useState(null); // client project opened from a task
   const [comment, setComment] = useState({});
+  // a head can pass a task to someone in their team (e.g. a posting task from the company calendar)
+  const [team, setTeam] = useState([]);
+  useEffect(() => {
+    if (me?.teamSize > 0) api('/api/me/team').then((r) => setTeam(r.team.map((x) => ({ _id: x._id, name: x.name })))).catch(() => {});
+  }, [me?.teamSize]);
+  const pass = async (t, to) => {
+    if (!to) return;
+    try {
+      await api(`/api/me/tasks/${t._id}/pass`, { method: 'POST', body: { to } });
+      notify(`Passed to ${team.find((x) => x._id === to)?.name || 'your team'} — they are told on their portal`);
+      load();
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  };
   const setStatus = (t, status) => api(`/api/me/tasks/${t._id}`, { method: 'PUT', body: { status } }).then(() => { notify(status === 'done' ? 'Done ✓' : 'Updated'); load(); }).catch((e) => notify(e.message, 'error'));
   const send = async (t) => {
     const text = (comment[t._id] || '').trim();
@@ -197,7 +283,7 @@ export function Tasks({ me }) {
           <div className="em-row em-between">
             <div>
               <b>{t.title}</b>
-              <small>{PRI[t.priority]} priority{t.due ? ` · due ${dayLabel(t.due)}` : ''}{t.due && t.due < todayStr() && t.status !== 'done' ? ' · overdue' : ''}</small>
+              <small>{PRI[t.priority]} priority{t.due ? ` · due ${dayLabel(t.due)}` : ''}{t.due && t.due < todayStr() && t.status !== 'done' ? ' · overdue' : ''}{t.givenBy ? ` · from ${t.givenBy}` : ''}{t.passedFrom ? ` · passed by ${t.passedFrom}` : ''}</small>
             </div>
             {t.step ? (
               <span className="em-row">
@@ -206,7 +292,15 @@ export function Tasks({ me }) {
                 {t.status === 'done' && <span className="em-auto done">Done</span>}
               </span>
             ) : (
-              <select value={t.status} onChange={(e) => setStatus(t, e.target.value)}>{Object.entries(ST).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+              <span className="em-row">
+                {team.length > 0 && !t.meeting && t.status !== 'done' && (
+                  <select value="" onChange={(e) => pass(t, e.target.value)} title="Give this task to someone in your team">
+                    <option value="">Pass to…</option>
+                    {team.map((m) => <option key={m._id} value={m._id}>{m.name}</option>)}
+                  </select>
+                )}
+                <select value={t.status} onChange={(e) => setStatus(t, e.target.value)}>{Object.entries(ST).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+              </span>
             )}
           </div>
           {t.details && <p className="em-pre">{t.details}</p>}
@@ -645,6 +739,22 @@ export const emCss = `
 .em-punch span { font-size: 12px; color: #64748b; }
 .em-punch b { font-size: 22px; color: #0b87a5; }
 .em-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.pt-card.em-bday { display: flex; flex-direction: row; gap: 18px; align-items: center; justify-content: flex-start; text-align: left; }
+.em-bday h2 { margin: 0 0 4px; font-size: 18px; }
+.em-bday p { margin: 0; line-height: 1.55; }
+.em-bday small { display: block; margin-top: 6px; color: #8a7a6e; }
+.em-bday-icon { font-size: 34px; line-height: 1; }
+.pt-card.em-bday.me { background: linear-gradient(120deg, #fff1f2, #fef3c7); border: 1px solid #fbcfe8; }
+.em-bday.soft { opacity: .92; }
+.em-meet { display: grid; gap: 10px; }
+.em-meet h2 { margin: 0 0 4px; }
+.em-meet-row { display: grid; grid-template-columns: 120px 1fr auto; gap: 16px; align-items: center; padding: 12px 14px; border-radius: 14px; border: 1px solid rgba(148,163,184,.25); }
+.em-meet-row.live { border-color: rgba(16,185,129,.55); background: rgba(16,185,129,.06); }
+.em-meet-time { display: grid; gap: 2px; }
+.em-meet-time b { font-size: 17px; }
+.em-meet-time small, .em-meet-main small { color: #64748b; font-size: 12.5px; }
+.em-meet-main { display: grid; gap: 3px; min-width: 0; }
+@media (max-width: 640px) { .em-meet-row { grid-template-columns: 1fr; } }
 .em-tiles > * { background: rgba(255,255,255,.8); border: 1px solid rgba(255,255,255,.9); box-shadow: 0 10px 30px rgba(30,41,99,.06); border-radius: 18px; padding: 14px; text-align: left; font: inherit; color: inherit; display: flex; flex-direction: column; gap: 2px; }
 .em-tiles button { cursor: pointer; }
 .em-tiles.small > * { box-shadow: none; background: #fff; border-color: rgba(148,163,184,.2); }

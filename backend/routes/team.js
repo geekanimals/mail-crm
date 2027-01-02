@@ -11,7 +11,7 @@ import { ah, checkId, fail, str, validEmail } from '../utils.js';
 import { deleteFile, getFile, lighterImage, putFile } from '../storage.js';
 
 const router = Router();
-const EMP = ['code', 'department', 'phone', 'personalEmail', 'dob', 'gender', 'address', 'joiningDate', 'emergencyName', 'emergencyPhone', 'pan', 'bankName', 'bankAccount', 'ifsc', 'notes'];
+const EMP = ['reportsTo', 'birthday', 'code', 'department', 'phone', 'personalEmail', 'dob', 'gender', 'address', 'joiningDate', 'emergencyName', 'emergencyPhone', 'pan', 'bankName', 'bankAccount', 'ifsc', 'notes'];
 const SAL = ['basic', 'hra', 'allowances', 'pt', 'tds', 'otherDeductions'];
 const empFields = (b = {}, old = {}) => Object.fromEntries(EMP.map((k) => [k, b[k] !== undefined ? str(b[k], k === 'address' || k === 'notes' ? 1000 : 150) : old[k] || '']));
 const salFields = (b = {}, old = {}) => Object.fromEntries(SAL.map((k) => [k, b[k] !== undefined && b[k] !== '' ? Math.max(0, Math.round(Number(b[k]) || 0)) : old[k] || 0]));
@@ -120,6 +120,7 @@ router.put(
     if (req.body?.employee && typeof req.body.employee === 'object') {
       const e = empFields(req.body.employee, u.toObject().employee || {});
       if (e.code && (await User.exists({ _id: { $ne: u._id }, role: 'team', 'employee.code': e.code }))) throw fail(409, 'This employee ID is already used');
+      if (e.reportsTo && (e.reportsTo === String(u._id) || !(await User.exists({ _id: e.reportsTo, role: 'team' })))) throw fail(400, 'Choose another person as their head');
       u.employee = e;
     }
     if (req.body?.photo !== undefined) {

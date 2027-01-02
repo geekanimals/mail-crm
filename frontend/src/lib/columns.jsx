@@ -11,7 +11,7 @@
 //   {cols.picker}
 //   <th>…</th> {cols.show('gst') && <th>GST</th>}
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LuCheck, LuLock, LuRotateCcw } from 'react-icons/lu';
+import { LuCheck, LuColumns3, LuLock, LuRotateCcw } from 'react-icons/lu';
 import { api, getToken } from '@/lib/api';
 
 // one load per login (the token), shared by every table on the page
@@ -25,6 +25,7 @@ function loadAll() {
 export function useColumns(table, defs) {
   const [saved, setSaved] = useState({}); // { columnKey: true | false } – only what this login changed
   const timer = useRef(null);
+  const [open, setOpen] = useState(false); // the folded picker: chips show only after "Columns" is clicked
   useEffect(() => {
     let live = true;
     loadAll().then((all) => live && setSaved(all[table] || {}));
@@ -85,10 +86,26 @@ export function useColumns(table, defs) {
     </div>
   );
 
-  return { show, picker, count };
+  // the same picker behind one small button, for pages that should stay calm
+  const pickerFolded = (
+    <div className="colfold">
+      <style>{colCss}</style>
+      <button type="button" className={`colfold-btn${open ? ' on' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open}>
+        <LuColumns3 /> Columns <small>{count}/{defs.length}</small>
+      </button>
+      {open && picker}
+    </div>
+  );
+
+  return { show, picker, pickerFolded, count };
 }
 
 export const colCss = `
+.colfold { margin: 0 0 14px; display: grid; gap: 12px; justify-items: start; }
+.colfold .colpick { margin: 0; }
+.colfold-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(148,163,184,.35); background: #fff; color: #475569; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.colfold-btn small { color: #94a3b8; }
+.colfold-btn.on, .colfold-btn:hover { border-color: var(--c-200, #a5e4f3); color: var(--c-700, #0b87a5); }
 .colpick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
 .colpick-l { font-size: 12px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .04em; margin-right: 4px; }
 .colpick-l small { font-weight: 500; text-transform: none; letter-spacing: 0; color: #94a3b8; margin-left: 4px; }

@@ -75,7 +75,7 @@ export function splitLeave(days, available) {
  * attendance: { day: { checkIn, checkOut, request } }, leaves: approved leaves, holidays: Map(day -> name)
  * status: before-join | off | holiday | present | leave | half-leave | absent | today | future
  */
-export function monthRegister({ month, today, joiningDate = '', attendance = {}, leaves = [], holidays = new Map() }) {
+export function monthRegister({ month, today, joiningDate = '', attendance = {}, leaves = [], holidays = new Map(), birthdays = new Set() }) {
   const leaveOf = {};
   for (const l of leaves) {
     if (l.status !== 'approved') continue;
@@ -93,6 +93,8 @@ export function monthRegister({ month, today, joiningDate = '', attendance = {},
     if (isDay(joiningDate) && day < joiningDate) { sum.beforeJoin++; return { ...row, status: 'before-join' }; }
     if (isSunday(day)) { sum.sundays++; return { ...row, status: a?.checkIn ? 'present' : 'off', extra: true }; }
     if (holidays.has(day)) { sum.holidays++; return { ...row, status: a?.checkIn ? 'present' : 'holiday', holiday: holidays.get(day), extra: true }; }
+    // their birthday: a paid holiday from Geek (not absent, not from their paid leave)
+    if (birthdays.has(day)) { sum.holidays++; return { ...row, status: a?.checkIn ? 'present' : 'birthday', extra: true }; } // the status says it: "Birthday (paid holiday)"
     sum.workingDays++;
     if (a?.checkIn) {
       // HR's decision from the work-from-home check (not enough active time): a half day or absent, for payroll

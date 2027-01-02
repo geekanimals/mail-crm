@@ -1051,8 +1051,11 @@ export function startWorker() {
     const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date()));
     if (h >= 9 && h < 20) await (await import('./linkedin.js')).linkedinDigest().catch((e) => console.error('[linkedin]', e.message));
   });
-  cron.schedule('7,37 * * * *', () => syncCalendars().catch((e) => console.error('[calendar]', e.message))); // meetings from the calendars (CALENDAR_ICS_URLS)
+  cron.schedule('*/10 * * * *', () => syncCalendars().catch((e) => console.error('[calendar]', e.message))); // meetings from the calendars (CALENDAR_ICS_URLS)
   setTimeout(() => syncCalendars().catch((e) => console.error('[calendar]', e.message)), 30000);
+  cron.schedule('0 9 * * *', () => import('./company-calendar.js').then((x) => x.morning()).catch((e) => console.error('[calendar]', e.message)), { timezone: config.timezone || 'Asia/Kolkata' }); // posting tasks + birthday wishes
+  setTimeout(() => import('./company-calendar.js').then((x) => x.morning()).catch((e) => console.error('[calendar]', e.message)), 60000); // a missed morning (server restarted) is made up: nothing is sent twice
+  cron.schedule('3,13,23,33,43,53 * * * *', () => import('./meetings.js').then((x) => x.tickEndedMeetings()).catch((e) => console.error('[meetings]', e.message))); // ended meetings: their tasks ticked done
   setTimeout(async () => {
     try {
       if (!(await getSetting('referral_rescan_2026_12_22', false))) {

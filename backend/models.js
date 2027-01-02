@@ -181,6 +181,8 @@ export const User = model(
       setPassUntil: { type: Date, default: undefined },
       employee: {
         code: { type: String, default: '' }, // employee ID, e.g. GEEK-001
+        reportsTo: { type: String, default: '', index: true },
+        birthday: { type: String, default: '' }, // MM-DD (from the company calendar, or their date of birth) // their head's user id: the head gives them tasks and sees their day
         department: { type: String, default: '' },
         phone: { type: String, default: '' },
         personalEmail: { type: String, default: '' },
@@ -385,7 +387,7 @@ export const setSetting = (key, value) => Setting.updateOne({ key }, { $set: { v
 
 // Activity feed for the bell: every email sent, reply, unsubscribe, bounce, failure (kept 60 days)
 const notificationSchema = new Schema({
-  type: { type: String, enum: ['sent', 'replied', 'unsubscribed', 'bounced', 'failed', 'website', 'referral', 'action', 'onboarding'], required: true },
+  type: { type: String, enum: ['sent', 'replied', 'unsubscribed', 'bounced', 'failed', 'website', 'referral', 'action', 'onboarding', 'vendor', 'meeting'], required: true },
   contact: { type: id, ref: 'Contact' },
   campaign: { type: id, ref: 'Campaign' },
   name: String, // person's name or email at the time

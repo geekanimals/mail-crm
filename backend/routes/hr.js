@@ -5,13 +5,13 @@ import path from 'node:path';
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { User, getSetting, setSetting } from '../models.js';
-import { Attendance, Checklist, HrDocument, HrFile, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport, WorkEvent } from '../hr-models.js';
+import { Attendance, Checklist, HrDocument, HrFile, HrTask, Holiday, Leave, Payslip, Target, WeeklyReport, WorkEvent, EmpNotice } from '../hr-models.js';
 import { summary as checkSummary } from '../checklists.js';
 import { isDay, isMonth, payroll, splitLeave, weekOf } from '../hr-calc.js';
 import { balanceFor, leaveDays, registerFor, timeField, today, atTime } from '../hr-util.js';
 import { UPLOAD_DIR, fileRefs } from './files.js';
 import { ah, checkId, fail, str } from '../utils.js';
-import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, trackingNote, rules as attendanceRules, ruleFor } from '../attendance-proof.js';
+import { RULE_DEFAULTS, breakFlags, breakUsed, dayStats, missedChecks, onBreak, silentNow, planFlags, planDone, trackingNote, rules as attendanceRules, ruleFor } from '../attendance-proof.js';
 import { deleteFile } from '../storage.js';
 
 const router = Router();
@@ -37,7 +37,7 @@ router.get(
     const [list, todayRows, pendingLeaves, pendingFixes, openTasks, checks] = await Promise.all([
       employees(),
       Attendance.find({ day }).lean(),
-      Leave.countDocuments({ status: 'pending' }),
+      User.distinct('_id').then((ids) => Leave.countDocuments({ status: 'pending', user: { $in: ids } })), // a deleted person's request is not waiting
       Attendance.countDocuments({ 'request.status': 'pending' }),
       HrTask.aggregate([{ $match: { status: { $ne: 'done' } } }, { $group: { _id: '$user', n: { $sum: 1 } } }]),
       Checklist.find({ status: 'open' }).select('kind items.done items.due items.who').lean(),
@@ -67,6 +67,16 @@ router.get(
     const u = await employee(req.params.id);
     const [balance, documents] = await Promise.all([balanceFor(u), HrDocument.find({ user: u._id }).sort({ createdAt: -1 }).lean()]);
     res.json({ ...u, passwordHash: undefined, balance, documents });
+  })
+);
+
+// one employee on one page (profile): everything, for HR / admin
+router.get(
+  '/employees/:id/profile',
+  ah(async (req, res) => {
+    const u = await employee(req.params.id);
+    const { profileFor } = await import('../employee-profile.js');
+    res.json(await profileFor(u, isMonth(req.query.month) ? req.query.month : today().slice(0, 7), { full: true }));
   })
 );
 
@@ -190,6 +200,8 @@ router.get(
                 checkIn: a.checkIn || null,
                 checkOut: a.checkOut || null,
                 plan: a.plan || '',
+                planItems: a.planItems || [],
+                planDone: planDone(a),
                 planEditedAt: a.planEditedAt || null,
                 planEdits: a.planEdits || 0,
                 report: a.report || '',
@@ -336,7 +348,7 @@ router.get(
         let status = 'out';
         if (a?.checkOut) status = 'done';
         else if (a?.checkIn) {
-          if (onBreak(a)) status = (a.breaks || []).find((b) => !b.end)?.kind === 'travel' ? 'moving' : 'break';
+          if (onBreak(a)) { const k = (a.breaks || []).find((b) => !b.end)?.kind; status = k === 'travel' ? 'moving' : k === 'pause' ? 'paused' : 'break'; }
           else if (!last || now - new Date(last.at).getTime() > (rule.ping * 2 + 1) * 60000) status = 'offline';
           else status = last.s === 'idle' ? 'idle' : last.s === 'locked' ? 'locked' : 'active';
         }
@@ -379,7 +391,7 @@ router.get(
     const people = await employees({ active: true });
     const ids = req.query.user && req.query.user !== 'all' ? [checkId(req.query.user)] : people.map((u) => u._id);
     const [rows, tasks] = await Promise.all([
-      Attendance.find({ user: { $in: ids }, day: { $gte: from, $lte: to } }).select('user day checkIn checkOut plan planAt planEditedAt planEdits report').lean(),
+      Attendance.find({ user: { $in: ids }, day: { $gte: from, $lte: to } }).select('user day checkIn checkOut plan planItems planAt planEditedAt planEdits report').lean(),
       HrTask.find({ user: { $in: ids }, status: 'done', doneAt: { $gte: new Date(`${from}T00:00:00+05:30`), $lte: new Date(`${to}T23:59:59+05:30`) } }).select('user title doneAt').lean(),
     ]);
     const name = new Map(people.map((u) => [String(u._id), { name: u.name, photo: u.photo || '' }]));
@@ -398,6 +410,8 @@ router.get(
         checkIn: a.checkIn || null,
         checkOut: a.checkOut || null,
         plan: a.plan || '',
+        planItems: a.planItems || [],
+        planDone: planDone(a),
         planEdits: a.planEdits || 0,
         planEditedAt: a.planEditedAt || null,
         report: a.report || '',
@@ -571,6 +585,7 @@ router.get(
     const out = [];
     for (const l of withName(list, map)) {
       const u = people.get(String(l.user));
+      if (l.status === 'pending' && !u) continue; // the person was deleted: nothing to decide
       out.push(u ? { ...l, balance: await balanceFor(u, +l.from.slice(0, 4)) } : l);
     }
     res.json(out);
@@ -666,7 +681,9 @@ router.post(
     const u = await employee(req.body?.user);
     const body = taskBody(req.body);
     if (!body.title) throw fail(400, 'Write the task');
-    res.status(201).json(await HrTask.create({ ...body, user: u._id }));
+    const t = await HrTask.create({ ...body, user: u._id, givenBy: req.user });
+    await EmpNotice.create({ user: u._id, kind: 'task', text: `New task from ${req.user}: ${t.title}${t.due ? ` (by ${t.due})` : ''}`, tab: 'tasks' }).catch(() => {});
+    res.status(201).json(t);
   })
 );
 router.put(
