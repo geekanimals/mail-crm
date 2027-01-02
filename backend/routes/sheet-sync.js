@@ -694,6 +694,16 @@ router.post(
     if (deal) {
       const kind = { invoice_advance: 'invoice_advance', invoice_final: 'invoice_final', po: 'po', contract: 'contract', estimate: 'estimate' }[info.kind] || 'other';
       const label = { invoice_advance: 'Tax invoice', invoice_final: 'Tax invoice', po: 'Purchase order', contract: 'Agreement', estimate: 'Estimate', gst: 'GST certificate' }[info.kind] || name.replace(/\.[a-z]+$/i, '');
+      // the same invoice / PO number is on the deal already (the same bill saved again, or a new copy of its PDF):
+      // the file goes on that one, no second copy (GOV2627-021 = GOV2627-0021)
+      const numKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').replace(/-0+(\d)/g, '-$1').replace(/-/g, '');
+      const family = (k) => (/^invoice_/.test(k) ? 'invoice' : k);
+      const same = info.number && deal.documents.find((x) => x.number && numKey(x.number) === numKey(info.number) && family(x.kind) === family(kind));
+      if (same) {
+        if (!same.file?.id) same.file = file;
+        await deal.save();
+        return res.json({ ok: true, kind: info.kind, number: info.number, total: info.total, note: `${info.number} was already on the account — file attached`, already: true });
+      }
       deal.documents.push({ kind, name: info.number ? `${label} ${info.number}` : label, number: info.number, amount: Math.round(info.total || 0), file, note: `From the Google Drive folder${done ? ` · ${done}` : ''}`, by: 'Google Drive' });
       await deal.save();
     }

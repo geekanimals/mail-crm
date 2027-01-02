@@ -164,6 +164,23 @@ router.put(
   })
 );
 
+// remove one wrong document from the deal (admin): e.g. an invoice the Drive folder added twice. Its file stays in the
+// company's files; the timeline keeps what it was. Payments are kept (they stay on the invoice number).
+router.delete(
+  '/:id/documents/:docId',
+  ah(async (req, res) => {
+    adminOnly(req);
+    const d = await load(req);
+    const x = d.documents.id(checkId(req.params.docId));
+    if (!x) throw fail(404, 'Document not found');
+    const what = [x.name || x.kind, x.number && !String(x.name || '').includes(x.number) ? x.number : '', x.amount ? `₹${x.amount}` : '', x.date].filter(Boolean).join(' · ');
+    x.deleteOne();
+    d.timeline.push({ by: req.user || 'admin', text: `Removed: ${what}` });
+    await d.save();
+    res.json(await full(d));
+  })
+);
+
 // delete a deal (admin) - its tasks and files go too
 router.delete(
   '/:id',

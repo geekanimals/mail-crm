@@ -186,6 +186,22 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
       setBusy(false);
     }
   };
+  // a wrong document (e.g. an invoice the Drive folder added twice): payments and the file stay
+  const removeDoc = async (x) => {
+    if (busy) return;
+    if (!window.confirm(`Remove ${KIND[x.kind] || 'this document'}${x.number ? ` ${x.number}` : ''}${x.amount ? ` (${rupees(x.amount)})` : ''} from this deal?\n\nPayments stay. The timeline keeps a note of it.`)) return;
+    setBusy(true);
+    try {
+      setD(await api(`/api/deals/${id}/documents/${x._id}`, { method: 'DELETE' }));
+      setDocEdit(null);
+      notify('Removed');
+      onChanged?.();
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
   const saveEmail = async (e) => {
     e.preventDefault();
     try {
@@ -311,7 +327,11 @@ export default function DealView({ id, me, isAdmin, onClose, onChanged }) {
                       {[['number', 'Number'], ['date', 'Date', 'date'], ['campaign', 'Campaign'], ['campaignType', 'Campaign type'], ['description', 'Description'], ['amount', 'Total (₹)'], ['basic', 'Basic amount (₹)'], ['gst', 'GST (₹)'], ['tdsRate', 'TDS deducted (e.g. 2%)'], ['status', 'Status'], ['link', 'Link (Drive)'], ['remarks', 'Remarks']].map(([k, l, type]) => (
                         <label key={k} className={['remarks', 'link', 'description'].includes(k) ? 'dv-wide' : ''}>{l}<input type={type || 'text'} value={docEdit[k]} onChange={(e) => setDocEdit({ ...docEdit, [k]: e.target.value })} /></label>
                       ))}
-                      <div className="dv-row dv-wide"><button className="dv-btn" disabled={busy}>Save</button><button type="button" className="dv-btn ghost" onClick={() => setDocEdit(null)}>Cancel</button></div>
+                      <div className="dv-row dv-wide">
+                        <button className="dv-btn" disabled={busy}>Save</button>
+                        <button type="button" className="dv-btn ghost" onClick={() => setDocEdit(null)}>Cancel</button>
+                        <button type="button" className="dv-btn ghost" style={{ marginLeft: 'auto', color: '#b42318' }} disabled={busy} onClick={() => removeDoc(x)}><LuTrash2 /> Remove</button>
+                      </div>
                     </form>
                   )}
                 </div>

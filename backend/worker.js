@@ -370,7 +370,9 @@ export function pickEmail(campaign, contact, step) {
 
 async function sendStep(enr, campaign) {
   const contact = await Contact.findById(enr.contact);
-  const blocked = !contact || ['replied', 'unsubscribed', 'bounced'].includes(contact.status) ||
+  // someone at a company that is already our client (account / old client) gets no cold outreach
+  const client = contact?.companyId && (await Company.exists({ _id: contact.companyId, stage: { $in: ['account', 'old_client'] } }));
+  const blocked = !contact || client || ['replied', 'unsubscribed', 'bounced'].includes(contact.status) ||
     (await Suppression.exists({ email: contact.email, reason: { $in: ['unsubscribed', 'bounced'] } }));
   if (blocked) {
     await Enrollment.updateOne({ _id: enr._id }, { $set: { status: contact?.status === 'replied' ? 'replied' : 'stopped' } });
